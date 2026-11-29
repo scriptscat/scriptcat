@@ -1,13 +1,52 @@
-import type { Deferred } from "@App/pkg/utils/utils";
-import { deferred } from "@App/pkg/utils/utils";
-
 let sessionRuleIdsPromise: Promise<Set<number>> | null = null;
 let sessionRuleIds: Set<number> | null = null;
 
 let SESSION_RULE_ID_BEGIN = 10000;
 export const LIMIT_SESSION_RULES =
   process.env.VI_TESTING === "true" ? 1234 : chrome.declarativeNetRequest.MAX_NUMBER_OF_SESSION_RULES - 300;
-let lockSessionRuleCreation: Deferred<void> | null = null;
+
+type SessionRuleWaiter = {
+  resolve: () => void;
+  reject: (error: unknown) => void;
+  signal?: AbortSignal;
+  abort?: () => void;
+};
+
+const sessionRuleWaiters: SessionRuleWaiter[] = [];
+
+const abortError = () => Object.assign(new Error("GM XHR was canceled"), { name: "AbortError" });
+
+const waitForSessionRuleSlot = (signal?: AbortSignal): Promise<void> => {
+  if (signal?.aborted) return Promise.reject(abortError());
+
+  return new Promise<void>((resolve, reject) => {
+    const waiter: SessionRuleWaiter = { resolve, reject, signal };
+    if (signal) {
+      waiter.abort = () => {
+        const index = sessionRuleWaiters.indexOf(waiter);
+        if (index < 0) return;
+        sessionRuleWaiters.splice(index, 1);
+        signal.removeEventListener("abort", waiter.abort!);
+        reject(abortError());
+      };
+      signal.addEventListener("abort", waiter.abort, { once: true });
+    }
+    sessionRuleWaiters.push(waiter);
+  });
+};
+
+const wakeSessionRuleWaiter = () => {
+  while (sessionRuleWaiters.length > 0) {
+    const waiter = sessionRuleWaiters.shift()!;
+    waiter.signal?.removeEventListener("abort", waiter.abort!);
+    if (waiter.signal?.aborted) {
+      waiter.reject(abortError());
+      continue;
+    }
+    waiter.resolve();
+    return;
+  }
+};
 
 export const getSessionRuleIds = async (): Promise<Set<number>> => {
   if (!sessionRuleIdsPromise) {
@@ -33,29 +72,28 @@ export const getSessionRuleIds = async (): Promise<Set<number>> => {
   return ruleIds;
 };
 
-export const removeSessionRuleIdEntry = (ruleId: number) => {
+export const removeSessionRuleIdEntry = (ruleId: number, rewindCounter = true) => {
   if (ruleId <= 10000) {
     throw new Error("removeSessionRuleIdEntry cannot remove ids not created by nextSessionRuleId");
   }
   if (sessionRuleIds) {
     if (sessionRuleIds.delete(ruleId) === true) {
-      if (ruleId <= SESSION_RULE_ID_BEGIN + 1) {
+      if (rewindCounter && ruleId <= SESSION_RULE_ID_BEGIN + 1) {
         SESSION_RULE_ID_BEGIN = ruleId - 1;
       }
-      // 唤醒所有等待者: 每个等待者会在 while 循环内重新判定 size 并决定是继续分配还是再次等待
-      // 这样 "1 次释放 => 1 个等待者通过"，避免 N 个等待者同时放行再次撑爆上限
-      lockSessionRuleCreation?.resolve();
-      lockSessionRuleCreation = null;
+      // 只唤醒一个等待者，避免多个请求同时争抢刚释放的配额。
+      wakeSessionRuleWaiter();
     }
   }
 };
 
-export const nextSessionRuleId = async () => {
+export const nextSessionRuleId = async (signal?: AbortSignal) => {
   const ruleIds = await getSessionRuleIds();
+  if (signal?.aborted) throw abortError();
   // 用 while 循环反复判定上限: 等待者被唤醒后如果 slot 已被其他等待者抢占，会再次进入等待
   while (ruleIds.size + 1 > LIMIT_SESSION_RULES) {
-    if (!lockSessionRuleCreation) lockSessionRuleCreation = deferred<void>();
-    await lockSessionRuleCreation.promise;
+    if (signal?.aborted) throw abortError();
+    await waitForSessionRuleSlot(signal);
   }
   let id;
   do {
