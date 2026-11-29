@@ -1,4 +1,8 @@
 import { type TMessageCommAction } from "@Packages/message/types";
+import { DNRHeaderModifierGate } from "./dnr_header_modifier_gate";
+import type { DNRHeaderModifier } from "./dnr_header_modifier_lifecycle";
+
+export const dnrHeaderModifierGate = new DNRHeaderModifierGate();
 
 export const scXhrRequests = new Map<string, string>(); // 关联SC后台发出的 xhr/fetch 的 requestId
 export const redirectedUrls = new Map<string, string>(); // 关联SC后台发出的 xhr/fetch 的 redirectUrl
@@ -12,13 +16,7 @@ export const headersReceivedMap = new Map<
   { responseHeaders: chrome.webRequest.HttpHeader[] | undefined | null; statusCode: number | null }
 >();
 // 特殊方式处理：以 DNR Rule per request 方式处理 header 修改 (e.g. cookie, unsafeHeader)
-export const headerModifierMap = new Map<
-  string,
-  {
-    rule: chrome.declarativeNetRequest.Rule;
-    redirectNotManual: boolean;
-  }
->();
+export const headerModifierMap = new Map<string, DNRHeaderModifier>();
 
 export class SWRequestResultParams {
   resultParamFinalUrl: string = "";

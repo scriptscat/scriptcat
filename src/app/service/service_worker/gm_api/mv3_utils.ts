@@ -1,4 +1,3 @@
-import { stackAsyncTask } from "@App/pkg/utils/async_queue";
 import { isFirefox } from "@App/pkg/utils/utils";
 import { type FetchXHR } from "@App/pkg/utils/xhr/fetch_xhr";
 import { scXhrRequests } from "./gm_xhr";
@@ -70,7 +69,67 @@ type SetupParams = {
 type SendContext = {
   markerID: string;
   url: string;
+  signal?: AbortSignal;
+  isCancelled?: () => boolean;
 };
+
+type QueuedSend = {
+  run: () => Promise<unknown>;
+  resolve: (value: unknown) => void;
+  reject: (error: unknown) => void;
+  signal?: AbortSignal;
+  abort?: () => void;
+};
+
+const abortError = () => Object.assign(new Error("GM XHR was canceled"), { name: "AbortError" });
+
+class CancellableSendQueue {
+  private readonly waiting: QueuedSend[] = [];
+  private running = false;
+
+  enqueue<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) return Promise.reject(abortError());
+
+    return new Promise<T>((resolve, reject) => {
+      const item: QueuedSend = { run, resolve: resolve as (value: unknown) => void, reject, signal };
+      if (signal) {
+        item.abort = () => {
+          const index = this.waiting.indexOf(item);
+          if (index < 0) return;
+          this.waiting.splice(index, 1);
+          signal.removeEventListener("abort", item.abort!);
+          reject(abortError());
+        };
+        signal.addEventListener("abort", item.abort, { once: true });
+      }
+      this.waiting.push(item);
+      void this.drain();
+    });
+  }
+
+  private async drain(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      while (this.waiting.length > 0) {
+        const item = this.waiting.shift()!;
+        item.signal?.removeEventListener("abort", item.abort!);
+        if (item.signal?.aborted) {
+          item.reject(abortError());
+          continue;
+        }
+        try {
+          item.resolve(await item.run());
+        } catch (error) {
+          item.reject(error);
+        }
+      }
+    } finally {
+      this.running = false;
+      if (this.waiting.length > 0) void this.drain();
+    }
+  }
+}
 
 export interface GmXhrRequestLinker {
   setup(params: SetupParams): void;
@@ -95,6 +154,7 @@ const resolver = (o: TbgMarkerMapEntry) => {
 
 export class FirefoxWebRequestLinker implements GmXhrRequestLinker {
   private readonly currentOrigin: string = new URL(chrome.runtime.getURL("/")).origin;
+  private readonly sendQueue = new CancellableSendQueue();
   setup({ cleanupOnAPIError }: SetupParams) {
     chrome.webRequest.onBeforeRequest.addListener(
       (details) => {
@@ -134,25 +194,32 @@ export class FirefoxWebRequestLinker implements GmXhrRequestLinker {
   async send(
     baseXHR: FetchXHR | XMLHttpRequest,
     data: XMLHttpRequestBodyInit | null | undefined,
-    { markerID, url }: SendContext
+    { markerID, url, signal, isCancelled }: SendContext
   ) {
     // Send data (if any)
     if (!markerID) return baseXHR.send(data);
-    const fn = (resolve: any, _reject: any) => {
-      const wURL = normalizeBackgroundRequestUrl(url);
-      const o: TbgMarkerMapEntry = {
-        url: wURL,
-        markerID,
-        resolvePromise: resolve,
-      };
-      bgMarkerMap.delete(markerID);
-      bgMarkerMap.delete(wURL);
-      bgMarkerMap.set(markerID, o);
-      bgMarkerMap.set(wURL, o);
-      // Send data (if any)
-      o.r = baseXHR.send(data);
-    };
-    return await stackAsyncTask("bg_gm_xhr_queue", () => new Promise(fn));
+    return this.sendQueue.enqueue(
+      () =>
+        new Promise<unknown>((resolve, reject) => {
+          if (isCancelled?.()) {
+            reject(abortError());
+            return;
+          }
+          const wURL = normalizeBackgroundRequestUrl(url);
+          const o: TbgMarkerMapEntry = {
+            url: wURL,
+            markerID,
+            resolvePromise: resolve,
+          };
+          bgMarkerMap.delete(markerID);
+          bgMarkerMap.delete(wURL);
+          bgMarkerMap.set(markerID, o);
+          bgMarkerMap.set(wURL, o);
+          // Send data (if any)
+          o.r = baseXHR.send(data);
+        }),
+      signal
+    );
   }
 }
 
