@@ -110,3 +110,54 @@ export const toScriptInstallUrl = (url: string): string => {
   }
   return url;
 };
+
+const FORK_CODE = /^\/scripts\/(\d+)(?:-[^/]*)?\/(?:code\/)?[^/]+\.js$/;
+const SCRIPTCAT_CODE = /^\/scripts\/code\/(\d+)\/[^/]+\.js$/;
+const OPENUSERJS_INSTALL = /^\/install\/([^/]+)\/([^/]+)\.user\.js$/;
+const GITHUB_RAW = /^\/([^/]+)\/([^/]+)\/.+/;
+const GITHUB_FILE = /^\/([^/]+)\/([^/]+)\/(?:raw|releases)\/.+/;
+const GIST_RAW = /^\/([^/]+)\/([0-9a-f]+)\/raw(?:\/.*)?$/;
+const FORK_SITES: Record<string, { site: string; home: string }> = {
+  "greasyfork.org": { site: "Greasy Fork", home: "greasyfork.org" },
+  "update.greasyfork.org": { site: "Greasy Fork", home: "greasyfork.org" },
+  "sleazyfork.org": { site: "Sleazy Fork", home: "sleazyfork.org" },
+  "update.sleazyfork.org": { site: "Sleazy Fork", home: "sleazyfork.org" },
+};
+
+/**
+ * 由脚本安装地址反推它在发布站点上的详情页，与 {@link toScriptInstallUrl} 方向相反。
+ * 只认安装地址而不读 @homepage：作者自填的主页可能是引流站，用户要的是能看评论、更新记录、安装量的原始发布页（#1869）。
+ * 识别不了的地址返回 undefined，不做猜测。
+ */
+export const toScriptSourcePage = (installUrl: string | undefined): { site: string; url: string } | undefined => {
+  let u: URL;
+  try {
+    u = new URL(installUrl || "");
+  } catch {
+    return undefined;
+  }
+  const fork = FORK_SITES[u.hostname];
+  if (fork) {
+    const m = FORK_CODE.exec(u.pathname);
+    return m ? { site: fork.site, url: `https://${fork.home}/scripts/${m[1]}` } : undefined;
+  }
+  let m: RegExpExecArray | null = null;
+  switch (u.hostname) {
+    case "scriptcat.org":
+      m = SCRIPTCAT_CODE.exec(u.pathname);
+      return m ? { site: "ScriptCat", url: `https://scriptcat.org/script-show-page/${m[1]}` } : undefined;
+    case "openuserjs.org":
+      m = OPENUSERJS_INSTALL.exec(u.pathname);
+      return m ? { site: "OpenUserJS", url: `https://openuserjs.org/scripts/${m[1]}/${m[2]}` } : undefined;
+    case "raw.githubusercontent.com":
+      m = GITHUB_RAW.exec(u.pathname);
+      return m ? { site: "GitHub", url: `https://github.com/${m[1]}/${m[2]}` } : undefined;
+    case "github.com":
+      m = GITHUB_FILE.exec(u.pathname);
+      return m ? { site: "GitHub", url: `https://github.com/${m[1]}/${m[2]}` } : undefined;
+    case "gist.githubusercontent.com":
+      m = GIST_RAW.exec(u.pathname);
+      return m ? { site: "Gist", url: `https://gist.github.com/${m[1]}/${m[2]}` } : undefined;
+  }
+  return undefined;
+};

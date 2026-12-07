@@ -10,7 +10,7 @@ import {
 import { scriptClient, synchronizeClient, type ScriptLoading } from "@App/pages/store/features/script";
 import { notify } from "@App/pages/components/ui/toast";
 import { Switch } from "@App/pages/components/ui/switch";
-import { Badge } from "@App/pages/components/ui/badge";
+import { Badge, badgeVariants } from "@App/pages/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@App/pages/components/ui/tooltip";
 import { Button } from "@App/pages/components/ui/button";
 import { EmptyState } from "@App/pages/components/ui/empty-state";
@@ -30,6 +30,7 @@ import {
   Check,
   Clock,
   Ellipsis,
+  ExternalLink,
   House,
   Settings2,
   UploadCloud,
@@ -58,6 +59,7 @@ import {
   AlertDialogTitle,
 } from "@App/pages/components/ui/alert-dialog";
 import { preloadUserConfig } from "./preload";
+import { toScriptSourcePage } from "@App/pkg/utils/url-utils";
 import { nextTimeDisplay } from "@App/pkg/utils/cron";
 import { useSystemConfig } from "@App/pages/options/hooks/useSystemConfig";
 
@@ -426,6 +428,7 @@ export function ScriptRowActionSlots({
   const requestDelete = () => (trashEnabled === true ? onDelete(script) : setConfirmDelete(true));
   const home = getScriptHomePage(script.metadata);
   const support = getScriptSupportUrl(script.metadata);
+  const sourcePage = toScriptSourcePage(script.origin);
   const isBackground = script.type !== SCRIPT_TYPE_NORMAL;
   const isRunning = script.runStatus === SCRIPT_RUN_STATUS_RUNNING;
   const preloadUserConfigValues = () => void preloadUserConfig(script).catch(() => undefined);
@@ -509,11 +512,17 @@ export function ScriptRowActionSlots({
               <Ellipsis className="w-3.5 h-3.5" />
             </ActionButton>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-44">
+          <DropdownMenuContent align="end" className="min-w-44">
             <DropdownMenuItem onClick={openEditor}>
               <Pencil />
               {t("edit")}
             </DropdownMenuItem>
+            {sourcePage && (
+              <DropdownMenuItem onClick={() => openExternalUrl(sourcePage.url)}>
+                <ExternalLink />
+                {t("script:view_on_site", { site: sourcePage.site })}
+              </DropdownMenuItem>
+            )}
             {home && (
               <DropdownMenuItem onClick={() => openExternalUrl(home)}>
                 <House />
@@ -607,6 +616,28 @@ export const SourceTag = React.memo(
         <Badge variant="secondary" className="shrink-0 text-[10px] px-1.5 py-0 cursor-default">
           {t("script:source_local_script")}
         </Badge>
+      );
+    }
+    const sourcePage = toScriptSourcePage(script.origin);
+    if (sourcePage) {
+      return (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label={t("script:view_on_site", { site: sourcePage.site })}
+              onClick={() => openExternalUrl(sourcePage.url)}
+              className={cn(
+                badgeVariants({ variant: "success" }),
+                "shrink-0 cursor-pointer gap-0.5 px-1.5 py-0 text-[10px] hover:underline"
+              )}
+            >
+              {sourcePage.site}
+              <ExternalLink aria-hidden className="size-2.5" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>{decodeURIComponent(script.origin)}</TooltipContent>
+        </Tooltip>
       );
     }
     return (

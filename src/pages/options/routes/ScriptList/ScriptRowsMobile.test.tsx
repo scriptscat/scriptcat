@@ -163,6 +163,18 @@ describe("移动端脚本行", () => {
     openSpy.mockRestore();
   });
 
+  it("从脚本站安装的脚本，面板出现「在站点查看」，点击打开发布页", () => {
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    const fromGitHub = { ...script, origin: "https://raw.githubusercontent.com/owner/repo/main/a.user.js" };
+    renderWithRouterTooltip(<ScriptRowsMobile {...baseProps} scriptList={[fromGitHub]} />);
+    tapRow();
+
+    fireEvent.click(within(sheet()).getByText(t("script:view_on_site", { site: "GitHub" })));
+
+    expect(openSpy).toHaveBeenCalledWith("https://github.com/owner/repo", "_blank");
+    openSpy.mockRestore();
+  });
+
   it("面板里的导出按单个脚本导出", () => {
     renderWithRouterTooltip(<ScriptRowsMobile {...baseProps} />);
     tapRow();

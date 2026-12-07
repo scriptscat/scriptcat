@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { prettyUrl, toScriptInstallUrl } from "./url-utils";
+import { prettyUrl, toScriptInstallUrl, toScriptSourcePage } from "./url-utils";
 
 describe.concurrent("prettyUrl", () => {
   describe.concurrent("Domain / Punycode Handling", () => {
@@ -345,6 +345,65 @@ describe.concurrent("toScriptInstallUrl", () => {
       "not a url",
     ]) {
       expect(toScriptInstallUrl(url)).toBe(url);
+    }
+  });
+});
+
+describe.concurrent("toScriptSourcePage", () => {
+  it.concurrent("脚本站安装链接按脚本 ID 反推详情页", () => {
+    expect(toScriptSourcePage("https://update.greasyfork.org/scripts/419215/AutoPager.user.js")).toEqual({
+      site: "Greasy Fork",
+      url: "https://greasyfork.org/scripts/419215",
+    });
+    expect(toScriptSourcePage("https://greasyfork.org/scripts/419215-autopager/code/AutoPager.user.js")).toEqual({
+      site: "Greasy Fork",
+      url: "https://greasyfork.org/scripts/419215",
+    });
+    expect(toScriptSourcePage("https://update.sleazyfork.org/scripts/12345/Example.user.js")).toEqual({
+      site: "Sleazy Fork",
+      url: "https://sleazyfork.org/scripts/12345",
+    });
+    expect(toScriptSourcePage("https://scriptcat.org/scripts/code/2827/%E8%84%9A%E6%9C%AC.user.js")).toEqual({
+      site: "ScriptCat",
+      url: "https://scriptcat.org/script-show-page/2827",
+    });
+    expect(toScriptSourcePage("https://openuserjs.org/install/someone/My_Script.user.js")).toEqual({
+      site: "OpenUserJS",
+      url: "https://openuserjs.org/scripts/someone/My_Script",
+    });
+  });
+
+  it.concurrent("GitHub 与 Gist 的原始文件链接指向仓库 / Gist 页面", () => {
+    expect(toScriptSourcePage("https://raw.githubusercontent.com/owner/repo/main/dist/a.user.js")).toEqual({
+      site: "GitHub",
+      url: "https://github.com/owner/repo",
+    });
+    expect(toScriptSourcePage("https://github.com/owner/repo/raw/main/a.user.js")).toEqual({
+      site: "GitHub",
+      url: "https://github.com/owner/repo",
+    });
+    expect(toScriptSourcePage("https://github.com/owner/repo/releases/latest/download/a.user.js")).toEqual({
+      site: "GitHub",
+      url: "https://github.com/owner/repo",
+    });
+    expect(toScriptSourcePage("https://gist.githubusercontent.com/someone/0123abcd/raw/a.user.js")).toEqual({
+      site: "Gist",
+      url: "https://gist.github.com/someone/0123abcd",
+    });
+  });
+
+  it.concurrent("识别不了的来源不给详情页，避免猜错", () => {
+    for (const origin of [
+      undefined,
+      "",
+      "not a url",
+      "https://example.com/scripts/1/a.user.js",
+      "https://greasyfork.org/zh-CN/scripts/419215-autopager",
+      "https://scriptcat.org/zh-CN/script-show-page/2827",
+      "https://github.com/owner",
+      "http://localhost:8080/a.user.js",
+    ]) {
+      expect(toScriptSourcePage(origin)).toBeUndefined();
     }
   });
 });
