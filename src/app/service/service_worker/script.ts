@@ -66,7 +66,12 @@ export type TCheckScriptUpdateOption = Partial<
   { checkType: "user"; noUpdateCheck?: number } | ({ checkType: "system" } & Record<string, any>)
 >;
 
-export type TOpenBatchUpdatePageOption = { q: string; dontCheckNow: boolean };
+export type TOpenBatchUpdatePageOption = {
+  q: string;
+  dontCheckNow: boolean;
+  /** 只展示这些脚本的检查结果；缺省为全部 */
+  uuids?: string[];
+};
 
 export type TScriptInstallParam = {
   script: Script; // 脚本信息（包含脚本的基础元数据）
@@ -1295,14 +1300,26 @@ export class ScriptService {
   }
 
   async openBatchUpdatePage(opts: TOpenBatchUpdatePageOption) {
-    const { q, dontCheckNow } = opts;
+    const { q, dontCheckNow, uuids } = opts;
     const p = q ? `?${q}` : "";
-    const pageUrl = chrome.runtime.getURL(`/src/batchupdate.html${p}`);
+    // 范围放在 hash 而不是 query：页面全局只开一个，复用时只改 hash 是同文档导航，
+    // 不会把正在进行的批量更新连同页面一起刷掉
+    const hash = uuids?.length ? `#uuids=${uuids.join(",")}` : "";
+    const pageUrl = chrome.runtime.getURL(`/src/batchupdate.html${p}${hash}`);
     const pageBaseUrl = chrome.runtime.getURL("/src/batchupdate.html");
     const existing = await chrome.tabs.query({ url: `${pageBaseUrl}*` });
     const existingTab = existing.find((tab) => typeof tab.id === "number");
     if (existingTab?.id !== undefined) {
-      await chrome.tabs.update(existingTab.id, { active: true });
+      const props: chrome.tabs.UpdateProperties = { active: true };
+      if (existingTab.url !== undefined) {
+        const current = new URL(existingTab.url);
+        if (current.hash !== hash) {
+          // 清空范围也要留一个空 hash：去掉 hash 的 URL 会被当成新文档重新加载
+          current.hash = "";
+          props.url = `${current.href}${hash || "#"}`;
+        }
+      }
+      await chrome.tabs.update(existingTab.id, props);
       if (typeof existingTab.windowId === "number") {
         await chrome.windows.update(existingTab.windowId, { focused: true });
       }

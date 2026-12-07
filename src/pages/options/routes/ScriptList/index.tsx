@@ -271,24 +271,25 @@ export default function ScriptList() {
   }, [selectedUuids, deleteScripts]);
 
   const handleBatchCheckUpdate = useCallback(() => {
-    // 没有更新地址的脚本服务端会直接跳过；先在这里筛掉，提示里的数量才是真正检查的数量
-    const targets = scriptList.filter((s) => selectedUuids.has(s.uuid) && s.checkUpdateUrl);
-    if (targets.length === 0) {
+    // 没有更新地址的脚本不会进检查结果，带进更新页只会显示成「已检查」却什么都没查
+    const uuids = scriptList.filter((s) => selectedUuids.has(s.uuid) && s.checkUpdateUrl).map((s) => s.uuid);
+    if (uuids.length === 0) {
       notify.info(t("script:batch_check_update_none"));
       return;
     }
-    const id = notify.loading(t("script:batch_check_update_checking", { count: targets.length }));
-    void Promise.allSettled(targets.map((s) => scriptClient.requestCheckUpdate(s.uuid))).then((results) => {
-      const failed = results.filter((r) => r.status === "rejected").length;
-      const found = results.filter((r) => r.status === "fulfilled" && r.value).length;
-      if (failed > 0) {
-        notify.error(t("script:batch_check_update_failed", { count: failed }), { id });
-      } else if (found > 0) {
-        notify.success(t("script:batch_check_update_found", { count: found }), { id });
-      } else {
-        notify.success(t("script:batch_check_update_latest", { count: targets.length }), { id });
+    // 结果统一交给批量更新页呈现：逐个检查会为每个有新版本的脚本各开一个安装页（#1878）。
+    // 更新页的数据是一次全量检查，用户刚点了检查，不能复用 10 分钟内的旧结果，所以先开页、再强制重查
+    void (async () => {
+      try {
+        await scriptClient.openBatchUpdatePage({ q: "", dontCheckNow: true, uuids });
+        const res = await scriptClient.checkScriptUpdate({ checkType: "user" });
+        if (res?.ok) return;
+        // busy 表示已有一次检查在跑，它结束时更新页会自己刷新，不算失败
+        if (res?.reason !== "busy") notify.error(t("install:updatepage.check_failed"));
+      } catch (e) {
+        notify.error(`${t("install:updatepage.check_failed")}: ${e instanceof Error ? e.message : String(e)}`);
       }
-    });
+    })();
   }, [scriptList, selectedUuids, t]);
 
   // 按列表中的 sort 升序取出选中脚本的 uuid（导出/置顶均需保持显示顺序）
