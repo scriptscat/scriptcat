@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { randomUUID } from "crypto";
 import { initTestEnv } from "@Tests/utils";
 import { ScriptService } from "./script";
@@ -802,6 +802,68 @@ describe("ScriptService.deleteScripts —— 回收站关闭时直接销毁", ()
  * selfMetadata 是「用户对脚本自带 @metadata 的覆盖」。
  * undefined 表示撤销覆盖(生效值回落脚本自带 metadata)，空数组表示用户显式清空，两者语义不同。
  */
+describe("ScriptService.openBatchUpdatePage —— 全局唯一的批量更新页", () => {
+  const base = chrome.runtime.getURL("/src/batchupdate.html");
+  const tabsUpdate = vi.fn((_id: number, _props: chrome.tabs.UpdateProperties) => Promise.resolve({}));
+  const windowsUpdate = vi.fn(() => Promise.resolve({}));
+  const originalQuery = chrome.tabs.query;
+  const withExistingTab = (url: string | null) =>
+    Object.assign(chrome.tabs, {
+      query: () => Promise.resolve(url === null ? [] : [{ id: 7, windowId: 3, url }]),
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.assign(chrome.tabs, { update: tabsUpdate });
+    Object.defineProperty(chrome, "windows", { value: { update: windowsUpdate }, configurable: true });
+  });
+
+  afterEach(() => {
+    Object.assign(chrome.tabs, { query: originalQuery });
+    Reflect.deleteProperty(chrome.tabs, "update");
+    Reflect.deleteProperty(chrome, "windows");
+  });
+
+  it("没有已开的更新页时新开一个，选中的脚本写进 hash", async () => {
+    withExistingTab(null);
+    const { service } = buildService();
+
+    await service.openBatchUpdatePage({ q: "", dontCheckNow: true, uuids: ["u1", "u2"] });
+
+    expect(h.openInCurrentTab).toHaveBeenCalledWith(`${base}#uuids=u1,u2`);
+    expect(tabsUpdate).not.toHaveBeenCalled();
+  });
+
+  it("复用已开的更新页时只改 hash（保留原有 query），不新开标签页", async () => {
+    withExistingTab(`${base}?site=example.com`);
+    const { service } = buildService();
+
+    await service.openBatchUpdatePage({ q: "", dontCheckNow: true, uuids: ["u1"] });
+
+    expect(h.openInCurrentTab).not.toHaveBeenCalled();
+    expect(tabsUpdate).toHaveBeenCalledWith(7, { active: true, url: `${base}?site=example.com#uuids=u1` });
+    expect(windowsUpdate).toHaveBeenCalledWith(3, { focused: true });
+  });
+
+  it("不带筛选再次打开时清掉上一次留下的筛选，页面回到全部更新", async () => {
+    withExistingTab(`${base}#uuids=u1`);
+    const { service } = buildService();
+
+    await service.openBatchUpdatePage({ q: "site=example.com", dontCheckNow: true });
+
+    expect(tabsUpdate).toHaveBeenCalledWith(7, { active: true, url: `${base}#` });
+  });
+
+  it("筛选没变时只聚焦，不触发任何导航", async () => {
+    withExistingTab(`${base}?site=example.com`);
+    const { service } = buildService();
+
+    await service.openBatchUpdatePage({ q: "site=example.com", dontCheckNow: true });
+
+    expect(tabsUpdate).toHaveBeenCalledWith(7, { active: true });
+  });
+});
+
 describe("ScriptClient 站点范围消息", () => {
   it("排除已匹配站点时应发送对应操作与站点规则", async () => {
     const sendMessage = vi.fn().mockResolvedValue({ data: true });

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { t } from "@App/locales/locales";
 import { initTestLanguage } from "@Tests/initTestLanguage";
@@ -202,6 +202,56 @@ describe("批量更新 Hook useBatchUpdate 站点优先级(?site=)", () => {
     expect([...result.current.selected]).toEqual(["c"]);
 
     window.history.replaceState({}, "", "/");
+  });
+});
+
+describe("批量更新 Hook useBatchUpdate 限定脚本范围(#uuids=)", () => {
+  const setHash = (hash: string) => {
+    window.history.replaceState({}, "", `/${hash}`);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  };
+  const noUpdate = (uuid: string) => ({ uuid, checkUpdate: false }) as TBatchUpdateRecord;
+
+  afterEach(() => window.history.replaceState({}, "", "/"));
+
+  it("hash 带 uuids 时只列出这些脚本，已检查数也只计范围内的脚本", async () => {
+    window.history.replaceState({}, "", "/#uuids=a,c,d");
+    const d = mkRecord("d", "2.0.0");
+    const ignoredD = { ...d, script: { ...d.script, ignoreVersion: "2.0.0" } } as TBatchUpdateRecord;
+
+    const { result } = renderHook(() => useBatchUpdate());
+    await act(async () => {});
+    await runCheck([mkRecord("a"), mkRecord("b"), noUpdate("c"), ignoredD, mkRecord("e")]);
+
+    await waitFor(() => expect(result.current.updates.map((u) => u.uuid)).toEqual(["a"]));
+    expect(result.current.ignored.map((u) => u.uuid)).toEqual(["d"]);
+    expect(result.current.totalChecked).toBe(3);
+  });
+
+  it("页面内主动检查完成的提示只计范围内的更新", async () => {
+    window.history.replaceState({}, "", "/#uuids=a");
+    const { result } = renderHook(() => useBatchUpdate());
+    await act(async () => {});
+
+    act(() => result.current.onCheckNow());
+    await runCheck([mkRecord("a"), mkRecord("b")]);
+
+    expect(h.toastSuccess).toHaveBeenCalledWith(t("install:updatepage.toast_found", { count: 1 }));
+  });
+
+  it("同一页面被复用时随 hash 切换范围，清空后回到全部更新", async () => {
+    window.history.replaceState({}, "", "/#uuids=a");
+    const { result } = renderHook(() => useBatchUpdate());
+    await act(async () => {});
+    await runCheck([mkRecord("a"), mkRecord("b")]);
+    await waitFor(() => expect(result.current.updates.map((u) => u.uuid)).toEqual(["a"]));
+
+    act(() => setHash("#uuids=b"));
+    expect(result.current.updates.map((u) => u.uuid)).toEqual(["b"]);
+
+    act(() => setHash("#"));
+    expect(result.current.updates.map((u) => u.uuid)).toEqual(["a", "b"]);
+    expect(result.current.totalChecked).toBe(2);
   });
 });
 

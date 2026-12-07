@@ -44,6 +44,15 @@ function parseSite(): string {
   return new URLSearchParams(window.location.search).get("site") || "";
 }
 
+/**
+ * 解析 URL hash 上的 uuids 参数（从脚本列表勾选后打开时带上）：只展示这些脚本的结果，null 为不限。
+ * 用 hash 而不是 query：页面全局复用同一个标签页，换范围只改 hash，不能刷新页面。
+ */
+function parseScope(): Set<string> | null {
+  const uuids = new URLSearchParams(window.location.hash.slice(1)).get("uuids");
+  return uuids ? new Set(uuids.split(",")) : null;
+}
+
 /** 批量更新页面的数据与交互逻辑 */
 export function useBatchUpdate(): BatchUpdateViewProps {
   const { t } = useTranslation();
@@ -58,6 +67,9 @@ export function useBatchUpdate(): BatchUpdateViewProps {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   // 触发本次更新页的当前网址：命中该站点的更新在列表中优先靠前。整页生命周期内不变。
   const [site] = useState(parseSite);
+  const [scope, setScope] = useState(parseScope);
+  // applyReload 的完成提示要按当前范围计数，但不能因范围变化重建订阅
+  const scopeRef = useRef(scope);
 
   const [rowStates, setRowStates] = useState<Record<string, RowState>>({});
   const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null);
@@ -133,7 +145,8 @@ export function useBatchUpdate(): BatchUpdateViewProps {
         // 仅对用户主动发起的检查在完成后给出 toast 反馈（后台/系统检查不打扰）
         if (finished && userCheckPendingRef.current && list) {
           userCheckPendingRef.current = false;
-          const { updates } = categorize(list);
+          const inScope = scopeRef.current;
+          const { updates } = categorize(inScope ? list.filter((r) => inScope.has(r.uuid)) : list);
           notify.success(
             updates.length > 0
               ? t("install:updatepage.toast_found", { count: updates.length })
@@ -199,14 +212,29 @@ export function useBatchUpdate(): BatchUpdateViewProps {
     };
   }, []);
 
+  useEffect(() => {
+    scopeRef.current = scope;
+  }, [scope]);
+
+  useEffect(() => {
+    const onHashChange = () => setScope(parseScope());
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  const scopedRecords = useMemo(
+    () => (scope ? records.filter((record) => scope.has(record.uuid)) : records),
+    [records, scope]
+  );
+
   const { updates, ignored } = useMemo(() => {
-    const grouped = categorize(records, site);
+    const grouped = categorize(scopedRecords, site);
     if (dismissed.size === 0) return grouped;
     return {
       updates: grouped.updates.filter((u) => !dismissed.has(u.uuid)),
       ignored: grouped.ignored.filter((u) => !dismissed.has(u.uuid)),
     };
-  }, [records, site, dismissed]);
+  }, [scopedRecords, site, dismissed]);
 
   useEffect(() => {
     itemsRef.current = new Map([...updates, ...ignored].map((item) => [item.uuid, item]));
@@ -504,7 +532,7 @@ export function useBatchUpdate(): BatchUpdateViewProps {
     site,
     updates,
     ignored,
-    totalChecked: records.length,
+    totalChecked: scopedRecords.length,
     checktime,
     // 本地空窗期与服务端广播的检查中状态对页面是同一件事，合成一个对外的忙态
     checking: checking || pendingCheck,

@@ -53,7 +53,7 @@ vi.mock("@App/pages/store/features/script", () => ({
   requestStopScript: vi.fn(),
   requestFilterResult: vi.fn(() => Promise.resolve([])),
   sortScript: vi.fn(),
-  scriptClient: { requestCheckUpdate: vi.fn() },
+  scriptClient: { requestCheckUpdate: vi.fn(), openBatchUpdatePage: vi.fn(), checkScriptUpdate: vi.fn() },
   valueClient: { getScriptValue },
 }));
 
@@ -155,8 +155,10 @@ describe("脚本列表删除接口调用", () => {
   });
 });
 
-describe("批量检查更新的反馈", () => {
+describe("批量检查更新", () => {
   const checkUpdate = vi.mocked(scriptClient.requestCheckUpdate);
+  const openBatchUpdatePage = vi.mocked(scriptClient.openBatchUpdatePage);
+  const checkScriptUpdate = vi.mocked(scriptClient.checkScriptUpdate);
   const withUrl = (uuid: string) => ({
     uuid,
     name: uuid,
@@ -176,48 +178,50 @@ describe("批量检查更新的反馈", () => {
       withUrl("u2"),
       { uuid: "u3", name: "u3", metadata: {}, sort: 0 },
     ] as unknown as ScriptLoading[];
-    vi.mocked(notify.loading).mockReturnValue("toast-1");
+    openBatchUpdatePage.mockResolvedValue(true);
+    checkScriptUpdate.mockResolvedValue({ ok: true, targetSites: [], fresh: true, checktime: 1 });
   });
 
-  it("只检查有更新地址的脚本，开始即提示进行中，结束后报告发现的新版本数", async () => {
-    checkUpdate.mockImplementation((uuid) => Promise.resolve(uuid === "u1") as never);
+  // #1878：逐个检查时每个有新版本的脚本都会各开一个安装页
+  it("只打开一个批量更新页并限定为有更新地址的选中脚本，随后强制重新检查，不再逐个打开安装页", async () => {
     selectAndCheck();
 
-    expect(checkUpdate.mock.calls.map(([uuid]) => uuid)).toEqual(["u1", "u2"]);
-    expect(notify.loading).toHaveBeenCalledWith(t("script:batch_check_update_checking", { count: 2 }));
-    await waitFor(() =>
-      expect(notify.success).toHaveBeenCalledWith(t("script:batch_check_update_found", { count: 1 }), { id: "toast-1" })
-    );
+    await waitFor(() => expect(checkScriptUpdate).toHaveBeenCalledWith({ checkType: "user" }));
+    expect(openBatchUpdatePage).toHaveBeenCalledTimes(1);
+    expect(openBatchUpdatePage).toHaveBeenCalledWith({ q: "", dontCheckNow: true, uuids: ["u1", "u2"] });
+    expect(checkUpdate).not.toHaveBeenCalled();
+    expect(notify.error).not.toHaveBeenCalled();
   });
 
-  it("全部已是最新时报告检查了多少个脚本", async () => {
-    checkUpdate.mockResolvedValue(false as never);
+  it("检查失败时提示失败，而不是让用户对着没有变化的更新页", async () => {
+    checkScriptUpdate.mockResolvedValue({ ok: false, err: "network" });
     selectAndCheck();
 
-    await waitFor(() =>
-      expect(notify.success).toHaveBeenCalledWith(t("script:batch_check_update_latest", { count: 2 }), {
-        id: "toast-1",
-      })
-    );
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(t("install:updatepage.check_failed")));
   });
 
-  it("有请求失败时报告失败数，而不是说成已是最新", async () => {
-    checkUpdate.mockImplementation(
-      (uuid) => (uuid === "u1" ? Promise.reject(new Error("x")) : Promise.resolve(false)) as never
-    );
+  it("已有检查在进行时不算失败：那次检查完成后更新页会自行刷新", async () => {
+    checkScriptUpdate.mockResolvedValue({ ok: false, reason: "busy", err: "busy" });
     selectAndCheck();
 
-    await waitFor(() =>
-      expect(notify.error).toHaveBeenCalledWith(t("script:batch_check_update_failed", { count: 1 }), { id: "toast-1" })
-    );
-    expect(notify.success).not.toHaveBeenCalled();
+    await waitFor(() => expect(checkScriptUpdate).toHaveBeenCalled());
+    await act(async () => {});
+    expect(notify.error).not.toHaveBeenCalled();
   });
 
-  it("选中的脚本都没有更新地址时直接说明，不发起检查", () => {
+  it("更新页没能打开时提示失败且不发起检查", async () => {
+    openBatchUpdatePage.mockRejectedValue(new Error("tab"));
+    selectAndCheck();
+
+    await waitFor(() => expect(notify.error).toHaveBeenCalledWith(`${t("install:updatepage.check_failed")}: tab`));
+    expect(checkScriptUpdate).not.toHaveBeenCalled();
+  });
+
+  it("选中的脚本都没有更新地址时直接说明，不打开更新页", () => {
     mockScriptData.scriptList = [{ uuid: "u3", name: "u3", metadata: {}, sort: 0 }] as unknown as ScriptLoading[];
     selectAndCheck();
 
-    expect(checkUpdate).not.toHaveBeenCalled();
+    expect(openBatchUpdatePage).not.toHaveBeenCalled();
     expect(notify.info).toHaveBeenCalledWith(t("script:batch_check_update_none"));
   });
 });
