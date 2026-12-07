@@ -5,7 +5,8 @@ import { openInstallPageInNewTab } from "./utils";
 const SCRIPT_URL = "https://e2e.test/install-update.user.js";
 const TARGET_ORIGIN = "http://install-update.test";
 const SCRIPT_NAME = "E2E Install Update";
-const INSTALL_COMPLETE_PAGE = "https://docs.scriptcat.org/install-complete/";
+// 扩展按界面语言拼出地址（中文无前缀，其他语言如 /en/）
+const INSTALL_COMPLETE_PAGE = /^https:\/\/docs\.scriptcat\.org\/(?:[\w-]+\/)?install-complete\/$/;
 
 function scriptBody(version: string): string {
   return `// ==UserScript==
@@ -72,7 +73,11 @@ test.describe("安装与更新真实执行链路", () => {
     );
     // 文档站不能依赖真实网络：安装完成页是否跳转取决于它能否访问
     await context.route(INSTALL_COMPLETE_PAGE, (route) =>
-      route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html><body></body></html>" })
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: '<!doctype html><html><head><meta name="scriptcat-install-complete" content="1"></head><body></body></html>',
+      })
     );
 
     await installNewFromPage(await openInstallPage(context, extensionId));

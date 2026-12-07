@@ -190,18 +190,16 @@ const leaveInstallPage = () => {
   });
 };
 
-// 安装完成页在文档站上，网络不通时换过去只会停在浏览器的报错页，因此先探测一次，不可访问就照常离开。
+// 安装完成页在文档站上，换过去之前先确认它真的可用：网络不通时只会停在浏览器的报错页；
+// 而文档站对不存在的地址会以 200 返回「找不到页面」，状态码分辨不出来，所以要求页面带上这个标记。
 const COMPLETE_PAGE_PROBE_TIMEOUT_MS = 2000;
+const COMPLETE_PAGE_MARKER = "scriptcat-install-complete";
 const resolveInstallCompletePage = async (uuid: string): Promise<string | undefined> => {
   const url = await installCompleteClient.prepare(uuid);
   if (!url) return undefined;
   try {
-    const res = await fetch(url, {
-      method: "HEAD",
-      cache: "no-store",
-      signal: AbortSignal.timeout(COMPLETE_PAGE_PROBE_TIMEOUT_MS),
-    });
-    return res.ok ? url : undefined;
+    const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(COMPLETE_PAGE_PROBE_TIMEOUT_MS) });
+    return res.ok && (await res.text()).includes(COMPLETE_PAGE_MARKER) ? url : undefined;
   } catch {
     // 探测失败即视为不可访问，交给调用方走原来的离开方式
     return undefined;

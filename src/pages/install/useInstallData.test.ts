@@ -413,6 +413,10 @@ describe("useInstallData 数据流编排", () => {
 
   describe("安装新脚本成功后换成文档站的安装完成页", () => {
     const COMPLETE_PAGE = "https://docs.scriptcat.org/install-complete/";
+    // 文档站构建产物经 HTML 压缩后属性不带引号；安装完成页带这个 meta，找不到页面的 404 页没有
+    const COMPLETE_PAGE_HTML =
+      "<html><head><meta data-rh=true name=scriptcat-install-complete content=1 /></head></html>";
+    const NOT_FOUND_HTML = "<html><head><title>找不到页面 | ScriptCat</title></head></html>";
 
     /** 安装后走完离开定时器，返回各种离开方式的调用情况 */
     const installAndLeave = async (result: Awaited<ReturnType<typeof setupReady>>, opts = {}) => {
@@ -434,19 +438,21 @@ describe("useInstallData 数据流编排", () => {
     it("扩展返回了安装完成页且页面可访问时，在当前标签页替换为该页，不再返回上一页", async () => {
       const result = await setupReady();
       (installCompleteClient.prepare as Mock).mockResolvedValueOnce(COMPLETE_PAGE);
-      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(COMPLETE_PAGE_HTML));
 
       const { replaceSpy, backSpy } = await installAndLeave(result);
 
       expect(installCompleteClient.prepare).toHaveBeenCalledWith("s-uuid");
-      expect(fetchSpy).toHaveBeenCalledWith(COMPLETE_PAGE, expect.objectContaining({ method: "HEAD" }));
+      expect(fetchSpy).toHaveBeenCalledWith(COMPLETE_PAGE, expect.objectContaining({ cache: "no-store" }));
       expect(replaceSpy).toHaveBeenCalledWith(COMPLETE_PAGE);
       expect(backSpy).not.toHaveBeenCalled();
     });
 
     it.each([
       ["网络不通", () => Promise.reject(new TypeError("Failed to fetch"))],
-      ["页面返回错误状态", () => Promise.resolve(new Response(null, { status: 502 }))],
+      ["页面返回错误状态", () => Promise.resolve(new Response(COMPLETE_PAGE_HTML, { status: 502 }))],
+      // 文档站对不存在的地址直接以 200 返回「找不到页面」，只看状态码会把用户带到 404 页
+      ["文档站还没有安装完成页（200 的找不到页面）", () => Promise.resolve(new Response(NOT_FOUND_HTML))],
     ])("%s时照常返回上一页，不把用户带到报错页", async (_name, respond) => {
       const result = await setupReady();
       (installCompleteClient.prepare as Mock).mockResolvedValueOnce(COMPLETE_PAGE);
