@@ -201,16 +201,34 @@ describe("批量检查更新的反馈", () => {
     );
   });
 
-  it("有请求失败时报告失败数，而不是说成已是最新", async () => {
+  it("有请求失败时报告失败数，并列出失败的脚本名和原因，而不是说成已是最新", async () => {
     checkUpdate.mockImplementation(
       (uuid) => (uuid === "u1" ? Promise.reject(new Error("x")) : Promise.resolve(false)) as never
     );
     selectAndCheck();
 
     await waitFor(() =>
-      expect(notify.error).toHaveBeenCalledWith(t("script:batch_check_update_failed", { count: 1 }), { id: "toast-1" })
+      expect(notify.error).toHaveBeenCalledWith(t("script:batch_check_update_failed", { count: 1 }), {
+        id: "toast-1",
+        description: "u1: x",
+      })
     );
     expect(notify.success).not.toHaveBeenCalled();
+  });
+
+  it("部分失败时仍报告其余脚本发现的新版本", async () => {
+    checkUpdate.mockImplementation(
+      (uuid) => (uuid === "u1" ? Promise.reject(new Error("404")) : Promise.resolve(true)) as never
+    );
+    selectAndCheck();
+
+    await waitFor(() =>
+      expect(notify.error).toHaveBeenCalledWith(t("script:batch_check_update_failed", { count: 1 }), {
+        id: "toast-1",
+        description: "u1: 404",
+      })
+    );
+    expect(notify.success).toHaveBeenCalledWith(t("script:batch_check_update_found", { count: 1 }));
   });
 
   it("选中的脚本都没有更新地址时直接说明，不发起检查", () => {

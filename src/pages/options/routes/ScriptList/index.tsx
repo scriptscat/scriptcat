@@ -38,6 +38,7 @@ import { useSystemConfig } from "@App/pages/options/hooks/useSystemConfig";
 import ScriptListMobile from "./ScriptListMobile";
 import TrashTable from "./TrashTable";
 import { notify } from "@App/pages/components/ui/toast";
+import { i18nName } from "@App/locales/locales";
 import { Button } from "@App/pages/components/ui/button";
 import { StateScreen } from "@App/pages/components/ui/state-screen";
 import { useUserConfigPreload } from "./preload";
@@ -279,10 +280,20 @@ export default function ScriptList() {
     }
     const id = notify.loading(t("script:batch_check_update_checking", { count: targets.length }));
     void Promise.allSettled(targets.map((s) => scriptClient.requestCheckUpdate(s.uuid))).then((results) => {
-      const failed = results.filter((r) => r.status === "rejected").length;
+      // results 与 targets 按索引一一对应：靠索引把失败映射回脚本名，用户才知道是哪几个、为什么失败
+      const failures = results.flatMap((r, i) =>
+        r.status === "rejected"
+          ? [`${i18nName(targets[i])}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`]
+          : []
+      );
       const found = results.filter((r) => r.status === "fulfilled" && r.value).length;
-      if (failed > 0) {
-        notify.error(t("script:batch_check_update_failed", { count: failed }), { id });
+      if (failures.length > 0) {
+        notify.error(t("script:batch_check_update_failed", { count: failures.length }), {
+          id,
+          description: failures.join("\n"),
+        });
+        // 失败与发现新版本不互斥：其余脚本的新版本不能被失败提示吞掉
+        if (found > 0) notify.success(t("script:batch_check_update_found", { count: found }));
       } else if (found > 0) {
         notify.success(t("script:batch_check_update_found", { count: found }), { id });
       } else {
