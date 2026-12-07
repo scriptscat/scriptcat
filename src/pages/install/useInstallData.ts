@@ -209,16 +209,13 @@ const resolveInstallCompletePage = async (uuid: string): Promise<string | undefi
 };
 
 const leaveToInstallCompletePage = (uuid: string) => {
-  const completePage = resolveInstallCompletePage(uuid);
-  setTimeout(() => {
-    completePage.then(
-      (url) => (url ? window.location.replace(url) : leaveInstallPage()),
-      (e) => {
-        console.error("prepare install complete page failed", e);
-        leaveInstallPage();
-      }
-    );
-  }, LEAVE_DELAY_MS);
+  // 查询与停留计时同时开始；失败处理必须立即挂上，不能等停留结束，否则查询失败会先被当成未处理的 rejection
+  const completePage = resolveInstallCompletePage(uuid).catch((e) => {
+    console.error("prepare install complete page failed", e);
+    return undefined;
+  });
+  const stay = new Promise((resolve) => setTimeout(resolve, LEAVE_DELAY_MS));
+  void Promise.all([completePage, stay]).then(([url]) => (url ? window.location.replace(url) : leaveInstallPage()));
 };
 
 let keepAliveTimer: ReturnType<typeof setInterval> | undefined;
