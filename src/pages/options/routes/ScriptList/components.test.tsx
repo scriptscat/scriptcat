@@ -47,6 +47,7 @@ import {
   ScriptListEmpty,
   ScriptRowActionSlots,
   scriptTypeLabel,
+  SourceTag,
   UpdateTimeCell,
 } from "./components";
 
@@ -236,6 +237,30 @@ describe("ScriptRowActionSlots 宽窄两套排布", () => {
     openSpy.mockRestore();
   });
 
+  it("从脚本站安装的脚本，更多菜单出现「在站点查看」，点击打开发布页而非 @homepage", () => {
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    renderSlots({
+      origin: "https://update.greasyfork.org/scripts/419215/AutoPager.user.js",
+      metadata: { homepage: ["https://author.example"] },
+    });
+    openMore();
+
+    const item = screen.getByRole("menuitem", { name: t("script:view_on_site", { site: "Greasy Fork" }) });
+    expect(item.querySelector("img")?.getAttribute("src")).toMatch(/assets\/logo\/gf\.png$/);
+    fireEvent.click(item);
+
+    expect(openSpy).toHaveBeenCalledWith("https://greasyfork.org/scripts/419215", "_blank");
+    openSpy.mockRestore();
+  });
+
+  it("安装来源识别不了时更多菜单不出现「在站点查看」", () => {
+    renderSlots({ origin: "https://example.com/a.user.js" });
+    openMore();
+
+    expect(screen.queryByText(/Greasy Fork|ScriptCat|GitHub/)).toBeNull();
+    expect(screen.getAllByRole("menuitem").map((el) => el.textContent)).toEqual([t("edit"), t("export"), t("delete")]);
+  });
+
   it("含反馈链接时宽排布出现反馈按钮，点击打开新标签", () => {
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
     renderSlots({ metadata: { support: ["https://support"] } });
@@ -378,6 +403,50 @@ describe("ScriptRowActionSlots 宽窄两套排布", () => {
     fireEvent.click(screen.getByText(t("export")));
 
     expect(exportScripts).toHaveBeenCalledWith(["u1"]);
+  });
+});
+
+describe("SourceTag 来源徽章", () => {
+  const renderTag = (over: Record<string, unknown>) =>
+    renderWithTooltip(<SourceTag script={{ uuid: "u1", name: "脚本A", metadata: {}, ...over } as never} />);
+
+  it("从脚本站安装时显示站点名，点击在新标签打开该脚本的发布页", () => {
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    renderTag({ origin: "https://scriptcat.org/scripts/code/2827/a.user.js" });
+
+    fireEvent.click(screen.getByRole("button", { name: t("script:view_on_site", { site: "ScriptCat" }) }));
+
+    expect(screen.getByText("ScriptCat")).toBeInTheDocument();
+    expect(openSpy).toHaveBeenCalledWith("https://scriptcat.org/script-show-page/2827", "_blank");
+    openSpy.mockRestore();
+  });
+
+  it("站点有本地 logo 时徽章前显示 logo，没有的站点只显示站点名", () => {
+    renderTag({ origin: "https://update.greasyfork.org/scripts/1/a.user.js" });
+    const gf = screen.getByRole("button", { name: t("script:view_on_site", { site: "Greasy Fork" }) });
+    expect(gf.querySelector("img")?.getAttribute("src")).toMatch(/assets\/logo\/gf\.png$/);
+
+    cleanup();
+    renderTag({ origin: "https://openuserjs.org/install/someone/a.user.js" });
+    const oujs = screen.getByRole("button", { name: t("script:view_on_site", { site: "OpenUserJS" }) });
+    expect(oujs.querySelector("img")).toBeNull();
+  });
+
+  it("识别不了的安装来源仍显示「脚本链接」，且不可点击", () => {
+    renderTag({ origin: "https://example.com/a.user.js" });
+
+    expect(screen.getByText(t("script:source_script_link"))).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("订阅安装的脚本优先显示「订阅链接」，即使安装来源可识别", () => {
+    renderTag({
+      subscribeUrl: "https://example.com/sub.user.sub.js",
+      origin: "https://update.greasyfork.org/scripts/1/a.user.js",
+    });
+
+    expect(screen.getByText(t("script:source_subscribe_link"))).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });
 

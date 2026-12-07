@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import {
   Bug,
   Download,
+  ExternalLink,
   GripVertical,
   House,
   Pencil,
@@ -49,6 +50,7 @@ import {
 import { useSystemConfig } from "@App/pages/options/hooks/useSystemConfig";
 import { i18nName } from "@App/locales/locales";
 import { versionDisplay } from "@App/pages/utils";
+import { toScriptSourcePage } from "@App/pkg/utils/url-utils";
 import {
   EnableSwitch,
   RunStatusBadge,
@@ -59,6 +61,7 @@ import {
   openExternalUrl,
   ScriptListEmpty,
   scriptTypeLabel,
+  SourceSiteIcon,
 } from "./components";
 
 import type { DragEndEvent } from "@dnd-kit/core";
@@ -405,6 +408,7 @@ function ScriptActionSheet({
   const name = i18nName(script);
   const home = getScriptHomePage(script.metadata);
   const support = getScriptSupportUrl(script.metadata);
+  const sourcePage = toScriptSourcePage(script.origin);
   const isBackground = script.type !== SCRIPT_TYPE_NORMAL;
   const isRunning = script.runStatus === SCRIPT_RUN_STATUS_RUNNING;
 
@@ -432,6 +436,12 @@ function ScriptActionSheet({
         <MobileActionSheetItem onSelect={() => navigate(`/?cloud=${script.uuid}`)}>
           <UploadCloud />
           {t("editor:upload_to_cloud")}
+        </MobileActionSheetItem>
+      )}
+      {sourcePage && (
+        <MobileActionSheetItem onSelect={() => openExternalUrl(sourcePage.url)}>
+          <SourceSiteIcon site={sourcePage.site} className="size-4" fallback={<ExternalLink />} />
+          {t("script:view_on_site", { site: sourcePage.site })}
         </MobileActionSheetItem>
       )}
       {home && (
