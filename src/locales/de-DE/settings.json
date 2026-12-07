@@ -94,7 +94,7 @@
   "check_script_code_quality": "Skriptcode-Qualität und Fehler prüfen",
   "script_run_env": {
     "title": "Laufzeitumgebung",
-    "all": "Alle Bezeichnungen",
+    "all": "Alle Tabs",
     "normal-tabs": "Normale Tabs",
     "incognito-tabs": "Inkognito-Tabs"
   },
