@@ -169,7 +169,9 @@ describe("移动端脚本行", () => {
     renderWithRouterTooltip(<ScriptRowsMobile {...baseProps} scriptList={[fromGitHub]} />);
     tapRow();
 
-    fireEvent.click(within(sheet()).getByText(t("script:view_on_site", { site: "GitHub" })));
+    const item = within(sheet()).getByText(t("script:view_on_site", { site: "GitHub" }));
+    expect(item.closest("button")?.querySelector("img")?.getAttribute("src")).toMatch(/assets\/logo\/github\.png$/);
+    fireEvent.click(item);
 
     expect(openSpy).toHaveBeenCalledWith("https://github.com/owner/repo", "_blank");
     openSpy.mockRestore();

@@ -245,7 +245,9 @@ describe("ScriptRowActionSlots 宽窄两套排布", () => {
     });
     openMore();
 
-    fireEvent.click(screen.getByText(t("script:view_on_site", { site: "Greasy Fork" })));
+    const item = screen.getByRole("menuitem", { name: t("script:view_on_site", { site: "Greasy Fork" }) });
+    expect(item.querySelector("img")?.getAttribute("src")).toMatch(/assets\/logo\/gf\.png$/);
+    fireEvent.click(item);
 
     expect(openSpy).toHaveBeenCalledWith("https://greasyfork.org/scripts/419215", "_blank");
     openSpy.mockRestore();
@@ -417,6 +419,17 @@ describe("SourceTag 来源徽章", () => {
     expect(screen.getByText("ScriptCat")).toBeInTheDocument();
     expect(openSpy).toHaveBeenCalledWith("https://scriptcat.org/script-show-page/2827", "_blank");
     openSpy.mockRestore();
+  });
+
+  it("站点有本地 logo 时徽章前显示 logo，没有的站点只显示站点名", () => {
+    renderTag({ origin: "https://update.greasyfork.org/scripts/1/a.user.js" });
+    const gf = screen.getByRole("button", { name: t("script:view_on_site", { site: "Greasy Fork" }) });
+    expect(gf.querySelector("img")?.getAttribute("src")).toMatch(/assets\/logo\/gf\.png$/);
+
+    cleanup();
+    renderTag({ origin: "https://openuserjs.org/install/someone/a.user.js" });
+    const oujs = screen.getByRole("button", { name: t("script:view_on_site", { site: "OpenUserJS" }) });
+    expect(oujs.querySelector("img")).toBeNull();
   });
 
   it("识别不了的安装来源仍显示「脚本链接」，且不可点击", () => {

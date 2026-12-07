@@ -519,7 +519,7 @@ export function ScriptRowActionSlots({
             </DropdownMenuItem>
             {sourcePage && (
               <DropdownMenuItem onClick={() => openExternalUrl(sourcePage.url)}>
-                <ExternalLink />
+                <SourceSiteIcon site={sourcePage.site} className="size-4" fallback={<ExternalLink />} />
                 {t("script:view_on_site", { site: sourcePage.site })}
               </DropdownMenuItem>
             )}
@@ -595,6 +595,36 @@ export const getScriptHomePage = (metadata?: SCMetadata) =>
 // supportURL 约定指向问题反馈页，与主页分开展示；@support 是它的同义写法
 export const getScriptSupportUrl = (metadata?: SCMetadata) => firstSafeUrl(metadata, ["supporturl", "support"]);
 
+// 只用随扩展打包的 logo，不远程拉站点图标；gf / github 是黑色单色图，暗色主题下反色，否则看不见。
+// ScriptCat 不用 assets/logo.png：开发版和 beta 构建里那张会被替换成 beta 标识。
+const SOURCE_SITE_LOGOS: Record<string, { path: string; mono: boolean }> = {
+  "Greasy Fork": { path: "assets/logo/gf.png", mono: true },
+  ScriptCat: { path: "assets/logo/scriptcat.png", mono: false },
+  GitHub: { path: "assets/logo/github.png", mono: true },
+  Gist: { path: "assets/logo/github.png", mono: true },
+};
+
+export function SourceSiteIcon({
+  site,
+  className,
+  fallback = null,
+}: {
+  site: string;
+  className?: string;
+  fallback?: React.ReactNode;
+}) {
+  const logo = SOURCE_SITE_LOGOS[site];
+  if (!logo) return fallback;
+  return (
+    <img
+      src={chrome.runtime.getURL(logo.path)}
+      alt=""
+      aria-hidden
+      className={cn("shrink-0", logo.mono && "dark:invert", className)}
+    />
+  );
+}
+
 // ========== SourceTag ==========
 export const SourceTag = React.memo(
   ({ script }: { script: ScriptLoading }) => {
@@ -629,9 +659,10 @@ export const SourceTag = React.memo(
               onClick={() => openExternalUrl(sourcePage.url)}
               className={cn(
                 badgeVariants({ variant: "success" }),
-                "shrink-0 cursor-pointer gap-0.5 px-1.5 py-0 text-[10px] hover:underline"
+                "shrink-0 cursor-pointer gap-1 px-1.5 py-0 text-[10px] hover:underline"
               )}
             >
+              <SourceSiteIcon site={sourcePage.site} className="size-3" />
               {sourcePage.site}
               <ExternalLink aria-hidden className="size-2.5" />
             </button>

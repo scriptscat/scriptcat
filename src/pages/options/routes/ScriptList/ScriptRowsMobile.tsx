@@ -61,6 +61,7 @@ import {
   openExternalUrl,
   ScriptListEmpty,
   scriptTypeLabel,
+  SourceSiteIcon,
 } from "./components";
 
 import type { DragEndEvent } from "@dnd-kit/core";
@@ -439,7 +440,7 @@ function ScriptActionSheet({
       )}
       {sourcePage && (
         <MobileActionSheetItem onSelect={() => openExternalUrl(sourcePage.url)}>
-          <ExternalLink />
+          <SourceSiteIcon site={sourcePage.site} className="size-4" fallback={<ExternalLink />} />
           {t("script:view_on_site", { site: sourcePage.site })}
         </MobileActionSheetItem>
       )}
