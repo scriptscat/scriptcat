@@ -588,6 +588,15 @@ export class SystemConfig {
     this._set("trash_enabled", val);
   }
 
+  /** 安装新脚本成功后，把安装页换成文档站的安装完成页 */
+  getInstallCompletePage() {
+    return this._get<boolean>("install_complete_page", true);
+  }
+
+  setInstallCompletePage(val: boolean) {
+    this._set("install_complete_page", val);
+  }
+
   /** 回收站保留天数。0 表示永不自动清理 */
   getTrashRetentionDays() {
     return this._get<number>("trash_retention_days", 30);

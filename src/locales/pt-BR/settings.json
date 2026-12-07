@@ -155,6 +155,8 @@
   "trash_retention_never": "Nunca",
   "trash_enabled": "Ativar lixeira",
   "trash_enabled_desc": "Os scripts excluídos vão primeiro para a lixeira e podem ser restaurados a qualquer momento. Quando ela está desativada, excluir um script o remove permanentemente de imediato.",
+  "install_complete_page": "Mostrar recomendações após a instalação",
+  "install_complete_page_desc": "Após instalar um novo script, a aba atual abre a página de instalação concluída no site de documentação do ScriptCat, mostrando o script recém-instalado e scripts recomendados. Quando desativado, você volta direto para a página original.",
   "trash_retention_custom": "Personalizado",
   "trash_retention_days_unit": "dias",
   "sync_view_logs": "Ver logs",

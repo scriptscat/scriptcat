@@ -5,6 +5,7 @@ import { openInstallPageInNewTab } from "./utils";
 const SCRIPT_URL = "https://e2e.test/install-update.user.js";
 const TARGET_ORIGIN = "http://install-update.test";
 const SCRIPT_NAME = "E2E Install Update";
+const INSTALL_COMPLETE_PAGE = "https://docs.scriptcat.org/install-complete/";
 
 function scriptBody(version: string): string {
   return `// ==UserScript==
@@ -29,7 +30,17 @@ async function openInstallPage(context: BrowserContext, extensionId: string): Pr
   return page;
 }
 
-async function installFromPage(page: Page): Promise<void> {
+// 全新安装成功后，安装页在同一标签页换成文档站的安装完成页
+async function installNewFromPage(page: Page): Promise<void> {
+  await Promise.all([
+    page.waitForURL(INSTALL_COMPLETE_PAGE, { timeout: 10_000 }),
+    page.getByTestId("install-primary").click(),
+  ]);
+  await page.close();
+}
+
+// 更新已有脚本不打开安装完成页，安装页直接关闭
+async function updateFromPage(page: Page): Promise<void> {
   await Promise.all([page.waitForEvent("close", { timeout: 10_000 }), page.getByTestId("install-primary").click()]);
 }
 
@@ -44,7 +55,10 @@ async function expectExecutedVersion(context: BrowserContext, version: string): 
 }
 
 test.describe("安装与更新真实执行链路", () => {
-  test("从安装页安装 v1 后应执行，并可从同一来源更新到 v2", async ({ context, extensionId }) => {
+  test("从安装页安装 v1 后转到安装完成页并执行，可从同一来源更新到 v2 并关闭安装页", async ({
+    context,
+    extensionId,
+  }) => {
     let version = "1.0.0";
     await context.route(SCRIPT_URL, (route) =>
       route.fulfill({
@@ -56,15 +70,19 @@ test.describe("安装与更新真实执行链路", () => {
     await context.route(`${TARGET_ORIGIN}/**`, (route) =>
       route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html><body></body></html>" })
     );
+    // 文档站不能依赖真实网络：安装完成页是否跳转取决于它能否访问
+    await context.route(INSTALL_COMPLETE_PAGE, (route) =>
+      route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html><body></body></html>" })
+    );
 
-    await installFromPage(await openInstallPage(context, extensionId));
+    await installNewFromPage(await openInstallPage(context, extensionId));
     await expectExecutedVersion(context, "1.0.0");
 
     version = "2.0.0";
     const updatePage = await openInstallPage(context, extensionId);
     await expect(updatePage.getByTestId("version-old")).toHaveText("v1.0.0");
     await expect(updatePage.getByTestId("version-new")).toHaveText("v2.0.0");
-    await installFromPage(updatePage);
+    await updateFromPage(updatePage);
     await expectExecutedVersion(context, "2.0.0");
   });
 });

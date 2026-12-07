@@ -31,6 +31,20 @@ declare namespace App {
     isInstalled(name: string, namespace: string, callback: (res: IsInstalledResponse | undefined) => unknown): void;
   };
 
+  /** 只在文档站上额外暴露，供安装完成页使用 */
+  export type ExternalScriptCatInstallComplete = {
+    getInstallCompleteInfo(): Promise<InstallCompleteInfo | undefined>;
+    getInstallCompletePage(): Promise<boolean>;
+    setInstallCompletePage(enabled: boolean): Promise<void>;
+  };
+
+  export type InstallCompleteInfo = {
+    name: string;
+    version: string;
+    allSites: boolean;
+    hosts: string[];
+  };
+
   export type IsInstalledResponse =
     | {
         installed: true;

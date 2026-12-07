@@ -510,6 +510,17 @@ export class LogClient extends Client {
   }
 }
 
+export class InstallCompleteClient extends Client {
+  constructor(msgSender: MessageSend) {
+    super(msgSender, "serviceWorker/installComplete");
+  }
+
+  /** 返回安装完成页地址；用户关闭了该页面时为 undefined */
+  prepare(uuid: string): Promise<string | undefined> {
+    return this.do("prepare", uuid);
+  }
+}
+
 export class SystemClient extends Client {
   constructor(msgSender: MessageSend) {
     super(msgSender, "serviceWorker/system");
