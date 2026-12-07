@@ -21,6 +21,7 @@ import type { SystemConfig } from "@App/pkg/config/config";
 import type { TDeleteScript, TEnableScript, TInstallScript, TScriptRunStatus } from "../queue";
 import type WebNavigationMock from "@Packages/chrome-extension-mock/web_navigation";
 import type ExtensionMock from "@Packages/chrome-extension-mock/extension";
+import type PermissionsMock from "@Packages/chrome-extension-mock/permissions";
 
 initTestEnv();
 
@@ -660,6 +661,39 @@ describe("PopupService getPopupData 页面可达性（脚本猫无法触及的�
 
     expect(result.pageStatus).toBe("file-access-denied");
     expect(result.scriptList.map((s) => s.uuid)).toEqual([uuid]);
+  });
+
+  it("未注入且浏览器收回了本站访问权限时应返回 site-access-denied，并列出匹配脚本（#1873）", async () => {
+    (chrome.permissions as unknown as PermissionsMock).__setGrantedPermissions([], []);
+    const uuid = "allsite";
+    const { service } = createService({
+      runtime: { getPopupPageScriptMatchingResultByUrl: matchOne(uuid) },
+      scriptDAO: { gets: vi.fn().mockResolvedValue([createScript(uuid)]) },
+    });
+
+    const result = await service.getPopupData({ tabId: 1, url: WEB_URL });
+
+    expect(result.pageStatus).toBe("site-access-denied");
+    expect(result.scriptList.map((s) => s.uuid)).toEqual([uuid]);
+  });
+
+  it("本站访问权限已被授予但未注入时仍返回 not-injected", async () => {
+    (chrome.permissions as unknown as PermissionsMock).__setGrantedPermissions([], ["https://example.com/*"]);
+    const { service } = createService();
+
+    const result = await service.getPopupData({ tabId: 1, url: WEB_URL });
+
+    expect(result.pageStatus).toBe("not-injected");
+  });
+
+  it("已收到 content script 报到时，不以 permissions.contains 否定已注入的事实", async () => {
+    (chrome.permissions as unknown as PermissionsMock).__setGrantedPermissions([], []);
+    const { service } = createService();
+    await firePageLoad(service, 1, WEB_URL);
+
+    const result = await service.getPopupData({ tabId: 1, url: WEB_URL });
+
+    expect(result.pageStatus).toBe("ok");
   });
 
   it("未注入且全局脚本开关已关闭时应指出开关，而不是让用户白刷新", async () => {

@@ -8,6 +8,7 @@
   "page_in_blacklist": "Geçerli sayfa kara listeye alındığından betik kullanılamaz",
   "page_restricted": "Tarayıcı, uzantıların bu sayfada betik çalıştırmasına izin vermiyor",
   "page_file_access_denied": "Yerel dosyalarda betik çalıştırmak için uzantı ayrıntıları sayfasında “Dosya URL’lerine erişime izin ver” seçeneğini açın",
+  "page_site_access_denied": "Tarayıcı ScriptCat'in bu siteye erişmesine izin vermedi — tarayıcının uzantılar menüsünden izin verin",
   "page_not_injected": "Bu sayfada henüz betik çalışmıyor — sayfayı yenileyin",
   "page_userscripts_unavailable": "Tarayıcının kullanıcı betiği özelliği etkin değil, bu nedenle bu sayfada betikler çalışamaz",
   "page_scripts_disabled": "Betikler genel olarak kapalı; yukarıdaki anahtarı açıp sayfayı yeniden yükleyin",

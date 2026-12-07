@@ -190,6 +190,7 @@ export type GMUnRegisterMenuCommandParam = [TScriptMenuItemKey];
  * - file-access-denied: 本地文件页，但未开启「允许访问文件网址」
  * - userscripts-unavailable: 浏览器的 UserScripts API 不可用（未开开发者模式 / 未授权 / 版本过低）
  * - scripts-disabled: 用户关闭了全局「启用脚本」开关
+ * - site-access-denied: 浏览器收回了脚本猫对本站的访问权限（站点访问设为「点击时」或被关闭），需用户在扩展菜单中允许
  * - not-injected: 可注入但本 tab 没有 content script 报到（页面比扩展旧、被企业策略拦下等），刷新即可
  */
 export type TPopupPageStatus =
@@ -199,6 +200,7 @@ export type TPopupPageStatus =
   | "file-access-denied"
   | "userscripts-unavailable"
   | "scripts-disabled"
+  | "site-access-denied"
   | "not-injected";
 
 /** 脚本菜单的完整信息 */

@@ -467,6 +467,10 @@ export class PopupService {
     // 放在注入证据之后才不会误伤实际能运行的页面。
     if (isExtensionStoreUrl(url)) return "restricted";
     if (kind === "file" && !(await chrome.extension.isAllowedFileSchemeAccess())) return "file-access-denied";
+    // 浏览器可把 host_permissions 收回（如 Edge 更新后），此时 chrome.userScripts 注册的脚本不会注入该站点（#1873）。
+    if (kind === "web" && !(await chrome.permissions.contains({ origins: [`${new URL(url).origin}/*`] }))) {
+      return "site-access-denied";
+    }
     return "not-injected";
   }
 
