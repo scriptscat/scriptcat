@@ -40,6 +40,7 @@
 | `pt-BR` | Português (Brasil) | [terminology-pt-BR.md](./references/terminology-pt-BR.md) |
 | `ko-KR` | 한국어 | [terminology-ko-KR.md](./references/terminology-ko-KR.md) |
 | `it-IT` | Italiano | [terminology-it-IT.md](./references/terminology-it-IT.md) |
+| `ar-SA` | العربية | [terminology-ar-SA.md](./references/terminology-ar-SA.md) |
 
 > `en-US` 是运行时的回退语言（fallback），也是新翻译的模板。其措辞应被刻意校准而非将含糊或不通顺的英文直接传播到其他 locale。
 
