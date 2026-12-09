@@ -209,14 +209,14 @@ describe("通用分区-安装完成页", () => {
     mockConfig({ language: "zh-CN" });
     render(<GeneralSection register={() => () => {}} />);
 
-    expect(await screen.findByRole("switch", { name: "安装完成后显示推荐页" })).toBeChecked();
+    expect(await screen.findByRole("switch", { name: "显示安装完成页" })).toBeChecked();
   });
 
   it("关闭开关后写入 install_complete_page=false", async () => {
     mockConfig({ language: "zh-CN", install_complete_page: true });
     render(<GeneralSection register={() => () => {}} />);
 
-    fireEvent.click(await screen.findByRole("switch", { name: "安装完成后显示推荐页" }));
+    fireEvent.click(await screen.findByRole("switch", { name: "显示安装完成页" }));
 
     expect(set).toHaveBeenCalledWith("install_complete_page", false);
   });
