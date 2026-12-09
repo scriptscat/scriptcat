@@ -1067,13 +1067,13 @@ test.describe("GM API", () => {
 (async () => {
   if (location.pathname !== "/sc1870/runner") return;
   const run = crypto.randomUUID();
-  const makeRequest = (id, value, suffix = "", redirect = "manual") => new Promise((resolve, reject) => {
+  const makeRequest = (id, value, suffix = "", redirect = "manual", anonymous = true) => new Promise((resolve, reject) => {
     GM_xmlhttpRequest({
       method: "GET",
       url: location.origin + "/sc1870/echo" + suffix,
       timeout: 10000,
       redirect,
-      anonymous: true,
+      anonymous,
       headers: { "X-SC1870-Id": id, "X-SC1870-Run": run },
       ...(value ? { cookie: "sc1870_probe=" + value } : {}),
       onload: response => resolve({ id, value, status: response.status, body: JSON.parse(response.responseText) }),
@@ -1092,9 +1092,13 @@ test.describe("GM API", () => {
   const before = await sequential("before");
   const replies = [...before];
   for (let burst = 0; burst < 4; burst++) {
-    replies.push(...await Promise.all(["A", "B", ""].map((value, index) =>
-      makeRequest("burst-" + burst + "-" + index, value)
-    )));
+    replies.push(...await Promise.all([
+      ...["A", "B", ""].map((value, index) => makeRequest("burst-" + burst + "-" + index, value)),
+      // 非匿名且站点无 Cookie：请求头修改是匿名请求的子集，不能命中它们的 Cookie 修改
+      makeRequest("burst-" + burst + "-plain", "", "", "manual", false),
+      // 以同一 URL 为前缀的更长 URL：不能按子串命中上面几条规则
+      makeRequest("burst-" + burst + "-prefixed", "", "?prefixed=1", "manual", false),
+    ]));
   }
   const distinctStarted = performance.now();
   const distinct = await Promise.all(["A", "B", ""].map((value, index) =>
@@ -1118,7 +1122,7 @@ test.describe("GM API", () => {
     const result = await page.locator("html").getAttribute("data-sc1870-result");
     const { run, replies, records, distinctElapsedMs } = JSON.parse(result!);
 
-    expect(replies).toHaveLength(21);
+    expect(replies).toHaveLength(29);
     expect(records).toHaveLength(replies.length);
     console.log(`[#1870] distinct default-follow burst: ${Math.round(distinctElapsedMs)} ms`);
     for (const reply of replies) {

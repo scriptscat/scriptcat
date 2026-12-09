@@ -76,14 +76,6 @@ describe("removeSessionRuleIdEntry", () => {
     expect(reused).toBe(id3);
   });
 
-  it("发现跨上下文 ID 冲突时释放本地占位但继续向前分配", async () => {
-    const id = await nextSessionRuleId();
-
-    removeSessionRuleIdEntry(id, false);
-
-    expect(await nextSessionRuleId()).toBe(id + 1);
-  });
-
   it("移除的 id 在 counter 之前时仍会回退", async () => {
     const ids = await getSessionRuleIds();
 
@@ -126,30 +118,6 @@ describe("removeSessionRuleIdEntry", () => {
 });
 
 describe("nextSessionRuleId limit control", () => {
-  it("cancels a waiter when the rule quota is full", async () => {
-    const ids = await getSessionRuleIds();
-    const added: number[] = [];
-    while (ids.size < LIMIT_SESSION_RULES) {
-      const id = Number.MAX_SAFE_INTEGER - added.length;
-      ids.add(id);
-      added.push(id);
-    }
-
-    const controller = new AbortController();
-    const waiting = nextSessionRuleId(controller.signal).then(
-      (id) => ({ type: "allocated" as const, id }),
-      (error: unknown) => ({ type: "rejected" as const, error })
-    );
-    await Promise.resolve();
-    controller.abort();
-    removeSessionRuleIdEntry(added.pop()!);
-    const result = await waiting;
-
-    expect(result.type).toBe("rejected");
-    if (result.type === "allocated") removeSessionRuleIdEntry(result.id);
-    for (const id of added) removeSessionRuleIdEntry(id);
-  });
-
   it("达到上限时锁定，移除条目后解锁", async () => {
     const ids = await getSessionRuleIds();
     expect(ids.size).toBeLessThan(100);

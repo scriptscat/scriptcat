@@ -1,118 +1,42 @@
 type HeaderModification = Pick<chrome.declarativeNetRequest.ModifyHeaderInfo, "header" | "operation" | "value">;
 
-type Lease = {
-  signatures: Map<string, string>;
-  requestMethod: string;
-  resolve: (release: () => void) => void;
-  reject: (error: unknown) => void;
-  signal?: AbortSignal;
-  abort?: () => void;
-};
+type Lease = { key: string; signature: string };
+type Waiter = Lease & { grant: (release: () => void) => void };
 
-let nextAppendSignatureId = 0;
-
-const signatureFor = (modifications: readonly HeaderModification[]) => {
-  if (modifications.length === 0) return new Map([["*", ""]]);
-  const actions = new Map<string, Array<[HeaderModification["operation"], string | undefined]>>();
-  for (const { header, operation, value } of modifications) {
-    const name = header.toLowerCase();
-    const entries = actions.get(name) || [];
-    entries.push([operation, value]);
-    actions.set(name, entries);
-  }
-  return new Map(
-    [...actions].map(([name, entries]) => [
-      name,
-      `${JSON.stringify(entries)}${entries.some(([operation]) => operation === "append") ? `:${++nextAppendSignatureId}` : ""}`,
-    ])
-  );
-};
-
-const conflicts = (left: Lease, right: Lease) => {
-  if (left.requestMethod !== right.requestMethod) return false;
-
-  const leftHasNoRule = left.signatures.has("*");
-  const rightHasNoRule = right.signatures.has("*");
-  if (leftHasNoRule || rightHasNoRule) return !(leftHasNoRule && rightHasNoRule);
-
-  for (const [header, signature] of left.signatures) {
-    const other = right.signatures.get(header);
-    if (other !== undefined && other !== signature) return true;
-  }
-  return false;
-};
-
-const abortError = () => Object.assign(new Error("GM XHR header modification was canceled"), { name: "AbortError" });
-
-/** DNR 的 urlFilter 按子串匹配，因此只有请求方法不同才能安全缩小锁的范围。 */
+/**
+ * DNR 规则的匹配条件只有 URL / method / tab，没有请求级身份：规则生效期间，同一 URL 与 method 的其他后台请求
+ * 也会命中它的请求头修改（#1870）。因此同一 key 下只允许请求头修改完全相同的请求并存，其余按到达顺序排队。
+ * 只多改一个请求头也算不同，否则另一请求会被这条多出来的修改波及。
+ */
 export class DNRHeaderModifierGate {
   private readonly active = new Set<Lease>();
-  private readonly waiting: Lease[] = [];
-  private failure: unknown;
+  private waiting: Waiter[] = [];
 
-  acquire(
-    modifications: readonly HeaderModification[],
-    requestMethod: string,
-    signal?: AbortSignal
-  ): Promise<() => void> {
-    const signatures = signatureFor(modifications);
-    if (signatures.size === 0) return Promise.resolve(() => undefined);
-    if (this.failure) return Promise.reject(this.failure);
-    if (signal?.aborted) return Promise.reject(abortError());
-
-    return new Promise((resolve, reject) => {
-      const lease: Lease = { signatures, requestMethod, resolve, reject, signal };
-      if (signal) {
-        lease.abort = () => {
-          const index = this.waiting.indexOf(lease);
-          if (index < 0) return;
-          this.waiting.splice(index, 1);
-          signal.removeEventListener("abort", lease.abort!);
-          reject(abortError());
-          this.drain();
-        };
-        signal.addEventListener("abort", lease.abort, { once: true });
-      }
-      this.waiting.push(lease);
+  acquire(key: string, modifications: readonly HeaderModification[]): Promise<() => void> {
+    const signature = JSON.stringify(
+      modifications.map(({ header, operation, value }) => [header.toLowerCase(), operation, value])
+    );
+    return new Promise((grant) => {
+      this.waiting.push({ key, signature, grant });
       this.drain();
     });
   }
 
-  poison(error: unknown): void {
-    if (this.failure) return;
-    this.failure = error;
-    for (const lease of this.waiting.splice(0)) {
-      lease.signal?.removeEventListener("abort", lease.abort!);
-      lease.reject(error);
-    }
-  }
-
-  private drain(): void {
-    for (let index = 0; index < this.waiting.length; ) {
-      const lease = this.waiting[index];
-      const conflictsWithActive = [...this.active].some((active) => conflicts(lease, active));
-      const conflictsWithEarlierWaiter = this.waiting.slice(0, index).some((earlier) => conflicts(lease, earlier));
-      if (this.failure || conflictsWithActive || conflictsWithEarlierWaiter) {
-        if (this.failure) {
-          this.waiting.splice(index, 1);
-          lease.signal?.removeEventListener("abort", lease.abort!);
-          lease.reject(this.failure);
-        } else {
-          index++;
-        }
+  private drain() {
+    const conflicts = (a: Lease, b: Lease) => a.key === b.key && a.signature !== b.signature;
+    const stillWaiting: Waiter[] = [];
+    for (const waiter of this.waiting) {
+      // 与更早的等待者冲突也要继续等，避免兼容当前持有者的后来者一直插队
+      if ([...this.active, ...stillWaiting].some((other) => conflicts(waiter, other))) {
+        stillWaiting.push(waiter);
         continue;
       }
-
-      this.waiting.splice(index, 1);
-      lease.signal?.removeEventListener("abort", lease.abort!);
-      this.active.add(lease);
-      let released = false;
-      lease.resolve(() => {
-        if (released) return;
-        released = true;
-        this.active.delete(lease);
+      this.active.add(waiter);
+      waiter.grant(() => {
+        this.active.delete(waiter);
         this.drain();
       });
     }
+    this.waiting = stillWaiting;
   }
 }

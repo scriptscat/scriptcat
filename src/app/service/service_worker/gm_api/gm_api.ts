@@ -46,18 +46,16 @@ import i18n from "@App/locales/locales";
 import { encodeRValue, type TKeyValuePair } from "@App/pkg/utils/message_value";
 import { createObjectURL } from "../../offscreen/client";
 import type { GMXhrStrategy } from "./gm_xhr";
-import { settleDNRHeaderModifier } from "./dnr_header_modifier_lifecycle";
 import {
   GMXhrFetchStrategy,
   GMXhrXhrStrategy,
-  dnrHeaderModifierGate,
   nwErrorResultPromises,
   nwErrorResults,
   redirectedUrls,
   scXhrRequests,
   SWRequestResultParams,
 } from "./gm_xhr";
-import { headerModifierMap, headersReceivedMap } from "./gm_xhr";
+import { dnrHeaderModifierGate, headerModifierMap, headersReceivedMap } from "./gm_xhr";
 import { BgGMXhr } from "@App/pkg/utils/xhr/bg_gm_xhr";
 import { mightPrepareSetClipboard, setClipboard } from "../clipboard";
 import { nativePageWindowOpen } from "../../offscreen/gm_api";
@@ -79,7 +77,12 @@ void GMAgentOPFSApi;
 import { nextSessionRuleId, removeSessionRuleIdEntry } from "./dnr_id_controller";
 import type { DownloadCallback } from "../download";
 import { detachDownloadCallback, startDownload } from "../download";
-import { isRequestInitiatorOriginMatched, gmXhrRequestLinker, type IWebRequestDetails } from "./mv3_utils";
+import {
+  exactUrlFilter,
+  isRequestInitiatorOriginMatched,
+  gmXhrRequestLinker,
+  type IWebRequestDetails,
+} from "./mv3_utils";
 import { INTERNAL_DNR_PRIORITY } from "../dnr_rule_ids";
 
 let generatedUniqueMarkerIDs = "";
@@ -102,23 +105,24 @@ const generateUniqueMarkerID = () => {
 };
 
 type OnBeforeSendHeadersOptions = `${chrome.webRequest.OnBeforeSendHeadersOptions}`;
-type OnSendHeadersOptions = `${chrome.webRequest.OnSendHeadersOptions}`;
 type ReceiveHeaderOptions = `${chrome.webRequest.OnHeadersReceivedOptions}` &
   `${chrome.webRequest.OnResponseStartedOptions}`;
 
-// 删除关联与 DNR。只有确认浏览器规则已移除后才释放冲突头锁和 rule ID。
-const headersSettled = (markerID: string): Promise<void> => {
-  return settleDNRHeaderModifier(
-    markerID,
-    headerModifierMap,
-    chrome.declarativeNetRequest,
-    removeSessionRuleIdEntry,
-    (error) => dnrHeaderModifierGate.poison(error)
-  );
-};
-
-const settleHeaders = (markerID: string) => {
-  void headersSettled(markerID).catch((error) => console.error("Failed to settle GM XHR DNR rule:", error));
+// 删除关联与DNR: 不再处理 headerModifier 时清空 Map 关联 及 浏览器 Session Rule，之后才放行同 URL 的后续请求
+const headersSettled = (markerID: string) => {
+  const modifier = headerModifierMap.get(markerID);
+  if (!modifier) return;
+  headerModifierMap.delete(markerID);
+  const ruleID = modifier.rule.id;
+  modifier.ruleUpdate
+    .then(() => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleID] }))
+    .then(
+      () => removeSessionRuleIdEntry(ruleID),
+      // removeRuleIds 失败: 浏览器里仍保留该规则，本地不释放 ruleID 避免复用。
+      // 仍然放行后续请求：一直占着会让同 URL 的请求永久挂起，代价是它们可能命中这条残留规则
+      (e) => console.error("chrome.declarativeNetRequest.updateSessionRules:", e)
+    )
+    .finally(modifier.release);
 };
 
 const cleanupOnAPIError = (requestId: string) => {
@@ -130,7 +134,7 @@ const cleanupOnAPIError = (requestId: string) => {
   nwErrorResultPromises.delete(markerID);
   scXhrRequests.delete(markerID);
   headersReceivedMap.delete(markerID);
-  settleHeaders(markerID); // 处理完毕
+  headersSettled(markerID); // 处理完毕
 };
 
 // GMExternalDependencies接口定义
@@ -725,12 +729,7 @@ export default class GMApi {
   }
 
   // 根据header生成dnr规则
-  async buildDNRRule(
-    markerID: string,
-    params: GMSend.XHRDetails,
-    sender: IGetSender,
-    signal?: AbortSignal
-  ): Promise<boolean> {
+  async buildDNRRule(markerID: string, params: GMSend.XHRDetails, sender: IGetSender): Promise<boolean> {
     // 添加请求header
     const headers = params.headers || (params.headers = {});
     const { anonymous, cookie } = params;
@@ -807,56 +806,44 @@ export default class GMApi {
       }
     }
 
-    let requestMethod = (params.method || "GET").toLowerCase() as chrome.declarativeNetRequest.RequestMethod;
-    if (!supportedRequestMethods.has(requestMethod)) {
-      requestMethod = "other" as chrome.declarativeNetRequest.RequestMethod;
-    }
-    const redirectNotManual = params.redirect !== "manual";
-    const releaseGate = await dnrHeaderModifierGate.acquire(modifyReqHeaders, requestMethod, signal);
-    if (signal?.aborted) {
-      releaseGate();
-      throw Object.assign(new Error("GM XHR was canceled"), { name: "AbortError" });
-    }
-    if (modifyReqHeaders.length === 0) {
-      headerModifierMap.set(markerID, { redirectNotManual, releaseGate });
-      return true;
-    }
-
-    let ruleId: number | undefined;
-    let installAttempted = false;
-    try {
-      ruleId = await nextSessionRuleId(signal);
-      if (signal?.aborted) throw Object.assign(new Error("GM XHR was canceled"), { name: "AbortError" });
-      const rule = {
-        id: ruleId,
-        action: {
-          type: "modifyHeaders",
-          requestHeaders: modifyReqHeaders,
-        },
-        priority: INTERNAL_DNR_PRIORITY,
-        condition: {
-          resourceTypes: ["xmlhttprequest"],
-          urlFilter: params.url,
-          requestMethods: [requestMethod],
-          // excludedTabIds: excludedTabIds,
-          tabIds: [chrome.tabs.TAB_ID_NONE], // 只限于后台 service_worker / offscreen
-        },
-      } as chrome.declarativeNetRequest.Rule;
-      installAttempted = true;
-      await chrome.declarativeNetRequest.updateSessionRules({ addRules: [rule] });
-      headerModifierMap.set(markerID, { rule, redirectNotManual, releaseGate, ruleUpdate: Promise.resolve() });
-    } catch (error) {
-      if (ruleId !== undefined) {
-        if (!installAttempted) {
-          removeSessionRuleIdEntry(ruleId);
-        } else {
-          const rules = await chrome.declarativeNetRequest.getSessionRules().catch(() => undefined);
-          const idStillInUse = rules?.some((rule) => rule.id === ruleId);
-          removeSessionRuleIdEntry(ruleId, idStillInUse === false);
-        }
+    if (modifyReqHeaders.length > 0) {
+      let requestMethod = (params.method || "GET").toLowerCase() as chrome.declarativeNetRequest.RequestMethod;
+      if (!supportedRequestMethods.has(requestMethod)) {
+        requestMethod = "other" as chrome.declarativeNetRequest.RequestMethod;
       }
-      releaseGate();
-      throw error;
+      const redirectNotManual = params.redirect !== "manual";
+
+      const urlFilter = exactUrlFilter(params.url);
+      const release = await dnrHeaderModifierGate.acquire(`${requestMethod} ${urlFilter}`, modifyReqHeaders);
+      let ruleId: number | undefined;
+      try {
+        ruleId = await nextSessionRuleId();
+        const rule = {
+          id: ruleId,
+          action: {
+            type: "modifyHeaders",
+            requestHeaders: modifyReqHeaders,
+          },
+          priority: INTERNAL_DNR_PRIORITY,
+          condition: {
+            resourceTypes: ["xmlhttprequest"],
+            urlFilter,
+            requestMethods: [requestMethod],
+            // excludedTabIds: excludedTabIds,
+            tabIds: [chrome.tabs.TAB_ID_NONE], // 只限于后台 service_worker / offscreen
+          },
+        } as chrome.declarativeNetRequest.Rule;
+        await chrome.declarativeNetRequest.updateSessionRules({
+          removeRuleIds: [ruleId],
+          addRules: [rule],
+        });
+        headerModifierMap.set(markerID, { rule, redirectNotManual, release, ruleUpdate: Promise.resolve() });
+      } catch (e) {
+        // addRules 失败: 释放 ruleId 与占位，避免永久占位导致限额锁死、同 URL 请求挂起
+        if (ruleId !== undefined) removeSessionRuleIdEntry(ruleId);
+        release();
+        throw e;
+      }
     }
     return true;
   }
@@ -1017,10 +1004,8 @@ export default class GMApi {
     }
 
     let isConnDisconnected = false;
-    const dnrWaitController = new AbortController();
     msgConn.onDisconnect(() => {
       isConnDisconnected = true;
-      dnrWaitController.abort();
     });
 
     // 关联自己生成的请求id与chrome.webRequest的请求id
@@ -1054,11 +1039,7 @@ export default class GMApi {
       }
 
       // 添加请求header, 处理unsafe hearder
-      await this.buildDNRRule(markerID, details, sender, dnrWaitController.signal);
-      if (isConnDisconnected) {
-        await headersSettled(markerID);
-        return;
-      }
+      await this.buildDNRRule(markerID, details, sender);
       // let finalUrl = "";
       // 等待response
 
@@ -1082,7 +1063,7 @@ export default class GMApi {
         if (reqId) scXhrRequests.delete(reqId);
         scXhrRequests.delete(markerID);
         headersReceivedMap.delete(markerID);
-        settleHeaders(markerID); // 处理完毕
+        headersSettled(markerID); // 处理完毕
       };
       let strategy: GMXhrStrategy | undefined = undefined;
       if (useFetch) {
@@ -1099,11 +1080,6 @@ export default class GMApi {
       } else {
         // 再发送到offscreen, 处理请求
         const offscreenCon = await connect(this.msgSender, "offscreen/gmApi/xmlHttpRequest", details);
-        if (isConnDisconnected) {
-          offscreenCon.disconnect();
-          await headersSettled(markerID);
-          return;
-        }
         offscreenCon.onMessage((msg) => {
           // 发送到content
           let data = msg.data;
@@ -1128,13 +1104,14 @@ export default class GMApi {
             msgConn.sendMessage(msg);
           }
         });
-        // 关闭连接
-        msgConn.onDisconnect(offscreenCon.disconnect.bind(offscreenCon));
+        // 关闭连接。断开后 offscreen 的 onloadend 不会再传回来，在这里收尾，否则同 URL 的后续请求会一直等它的 gate 占位
+        msgConn.onDisconnect(() => {
+          offscreenCon.disconnect();
+          loadendCleanUp();
+        });
       }
     } catch (e: any) {
-      await headersSettled(markerID).catch((cleanupError) =>
-        console.error("Failed to clean up GM XHR after setup error:", cleanupError)
-      );
+      headersSettled(markerID);
       const errorMsg = `GM_xmlhttpRequest ERROR: ${e?.message || e || "Unknown Error"}`;
       if (!isConnDisconnected) {
         msgConn.sendMessage({
@@ -1672,11 +1649,9 @@ export default class GMApi {
       }
     );
     const reqOpt: OnBeforeSendHeadersOptions[] = ["requestHeaders"];
-    const sendOpt: OnSendHeadersOptions[] = ["requestHeaders"];
     const respOpt: ReceiveHeaderOptions[] = ["responseHeaders"];
     if (!isFirefox()) {
       reqOpt.push("extraHeaders");
-      sendOpt.push("extraHeaders");
       respOpt.push("extraHeaders");
     }
 
@@ -1695,7 +1670,7 @@ export default class GMApi {
           nwErrorResults.set(markerID, details.error);
           nwErrorResultPromises.get(markerID)?.();
 
-          settleHeaders(markerID); // 错误发生，不处理 header modifiers
+          headersSettled(markerID); // 错误发生，不处理 header modifiers
         }
       },
       {
@@ -1781,26 +1756,30 @@ export default class GMApi {
       reqOpt
     );
 
+    // redirect: "manual" 不会再发出请求，请求头发出后就可以移除规则、放行同 URL 的后续请求；
+    // 跟随重定向时规则要留到 onResponseStarted，以便在 onHeadersReceived 中改写给重定向目标
     chrome.webRequest.onSendHeaders.addListener(
       (details) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
           console.error("chrome.runtime.lastError in chrome.webRequest.onSendHeaders:", lastError);
+          // webRequest API 出错不进行后续处理
           cleanupOnAPIError(details?.requestId);
           return undefined;
         }
-        if (!isInitiatedBySC(details)) return undefined;
-        const markerID = scXhrRequests.get(details.requestId);
-        const modifier = markerID ? headerModifierMap.get(markerID) : undefined;
-        if (markerID && modifier && !modifier.redirectNotManual) settleHeaders(markerID);
+        if (isInitiatedBySC(details)) {
+          const markerID = scXhrRequests.get(details.requestId);
+          if (markerID && headerModifierMap.get(markerID)?.redirectNotManual === false) {
+            headersSettled(markerID);
+          }
+        }
         return undefined;
       },
       {
         urls: ["<all_urls>"],
         types: ["xmlhttprequest"],
-        tabId: chrome.tabs.TAB_ID_NONE,
-      },
-      sendOpt
+        tabId: chrome.tabs.TAB_ID_NONE, // 只限于后台 service_worker / offscreen
+      }
     );
 
     chrome.webRequest.onHeadersReceived.addListener(
@@ -1824,7 +1803,7 @@ export default class GMApi {
 
           // 判断请求是否与gmXhrRequest关联
           const modifier = headerModifierMap.get(markerID);
-          if (modifier?.rule && !modifier.settlement) {
+          if (modifier) {
             const { rule, redirectNotManual } = modifier;
             // 判断是否重定向
             let location = "";
@@ -1852,8 +1831,9 @@ export default class GMApi {
                 ...rule,
                 condition: {
                   ...rule.condition,
-                  // 修改匹配链接
-                  urlFilter: location,
+                  // 修改匹配链接。替换后的规则仍占着原 URL 的 gate，没有按目标 URL 排队：
+                  // 同时直接请求该目标 URL 且请求头不同的请求仍可能命中它（不含 cookie），与 #1870 之前相同
+                  urlFilter: exactUrlFilter(location),
                 },
                 action: {
                   ...rule.action,
@@ -1864,15 +1844,14 @@ export default class GMApi {
                 },
               };
               modifier.rule = newRule;
-              modifier.ruleUpdate = (modifier.ruleUpdate || Promise.resolve()).then(() =>
-                chrome.declarativeNetRequest.updateSessionRules({
-                  removeRuleIds: [rule.id],
-                  addRules: [newRule],
-                })
-              );
-              void modifier.ruleUpdate.catch((error) =>
-                console.error("chrome.declarativeNetRequest.updateSessionRules:", error)
-              );
+              modifier.ruleUpdate = modifier.ruleUpdate
+                .then(() =>
+                  chrome.declarativeNetRequest.updateSessionRules({
+                    removeRuleIds: [rule.id],
+                    addRules: [newRule],
+                  })
+                )
+                .catch((e) => console.error("chrome.declarativeNetRequest.updateSessionRules:", e));
               return;
             }
           }
@@ -1908,7 +1887,7 @@ export default class GMApi {
             });
           }
 
-          settleHeaders(markerID); // onResponseStarted 已触发，headers 已固定
+          headersSettled(markerID); // onResponseStarted 已触发，headers 已固定
         }
       },
       {

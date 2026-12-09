@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { ChromiumHeaderMarkerLinker, FirefoxWebRequestLinker, normalizeBackgroundRequestUrl } from "./mv3_utils";
+import {
+  ChromiumHeaderMarkerLinker,
+  FirefoxWebRequestLinker,
+  exactUrlFilter,
+  normalizeBackgroundRequestUrl,
+} from "./mv3_utils";
 import { scXhrRequests } from "./gm_xhr";
 
 describe("GM XHR request linker", () => {
@@ -25,6 +30,14 @@ describe("GM XHR request linker", () => {
     expect(normalizeBackgroundRequestUrl("https://user:pass@example.com/api/search?a=4&q=two")).toBe(
       "https://example.com/api/search?a=4&q=two"
     );
+  });
+
+  it("DNR urlFilter 首尾锚定到规范化后的完整 URL，不再按子串命中更长的 URL", () => {
+    expect(exactUrlFilter("https://user:pass@Example.com:443/api?q=1#frag")).toBe(
+      "|https://user:pass@example.com/api?q=1#frag|"
+    );
+    // URL 中间的 | 在 urlFilter 语法里是锚点，改用通配 * 匹配
+    expect(exactUrlFilter("https://example.com/a?x=1|2")).toBe("|https://example.com/a?x=1*2|");
   });
 
   it("adds Chromium marker header before the request is sent", () => {
@@ -100,59 +113,6 @@ describe("GM XHR request linker", () => {
 
       expect(scXhrRequests.get(RID_1)).toBe(markerID);
       expect(scXhrRequests.get(markerID)).toBe(RID_1);
-    } finally {
-      //@ts-ignore
-      chrome.runtime.__mockGetURLToExtensionTest = false;
-    }
-  });
-
-  it("does not dispatch a Firefox request canceled while waiting for the marker queue", async () => {
-    //@ts-ignore
-    chrome.runtime.__mockGetURLToExtensionTest = true;
-    const firstRequestId = "9471";
-    const documentUrl = chrome.runtime.getURL("/_generated_background_page.html");
-    try {
-      const linker = new FirefoxWebRequestLinker();
-      linker.setup({ cleanupOnAPIError: () => undefined });
-
-      const firstXHR = { send: vi.fn().mockReturnValue("first-sent") } as unknown as XMLHttpRequest;
-      const canceledXHR = { send: vi.fn().mockReturnValue("canceled-sent") } as unknown as XMLHttpRequest;
-      const firstUrl = "https://example.com/api/first";
-      const canceledUrl = "https://example.com/api/canceled";
-      const first = linker.send(firstXHR, null, { markerID: "MARKER::first", url: firstUrl });
-      const controller = new AbortController();
-      let isCancelled = false;
-      const canceled = linker.send(canceledXHR, null, {
-        markerID: "MARKER::canceled",
-        url: canceledUrl,
-        signal: controller.signal,
-        isCancelled: () => isCancelled,
-      });
-      let canceledBeforeFirstRequest = false;
-      void canceled.catch(() => {
-        canceledBeforeFirstRequest = true;
-      });
-      isCancelled = true;
-      controller.abort();
-      await expect(canceled).rejects.toMatchObject({ name: "AbortError" });
-      const wasCancelledBeforeFirstRequest = canceledBeforeFirstRequest;
-
-      const wbr = chrome.webRequest.onBeforeRequest as any;
-      wbr.EE.emit("onBeforeRequest", {
-        tabId: -1,
-        requestId: firstRequestId,
-        url: firstUrl,
-        documentUrl,
-        originUrl: documentUrl,
-        timeStamp: Date.now(),
-      });
-
-      await expect(first).resolves.toBe("first-sent");
-      expect(wasCancelledBeforeFirstRequest).toBe(true);
-      expect(firstXHR.send).toHaveBeenCalledExactlyOnceWith(null);
-      expect(canceledXHR.send).not.toHaveBeenCalled();
-      scXhrRequests.delete(firstRequestId);
-      scXhrRequests.delete("MARKER::first");
     } finally {
       //@ts-ignore
       chrome.runtime.__mockGetURLToExtensionTest = false;

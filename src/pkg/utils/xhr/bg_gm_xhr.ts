@@ -143,7 +143,6 @@ export class BgGMXhr {
   private taskId: string;
 
   private isConnDisconnected: boolean = false;
-  private readonly abortController = new AbortController();
 
   constructor(
     private details: GMSend.XHRDetails,
@@ -230,7 +229,7 @@ export class BgGMXhr {
     stackAsyncTask(this.taskId, async () => {
       await this.strategy?.fixMsg(msg);
       if (eventType === "loadend") {
-        this.notifyLoaded();
+        this.onloaded?.();
       }
       if (this.isConnDisconnected) return;
       this.msgConn.sendMessage(msg);
@@ -238,13 +237,6 @@ export class BgGMXhr {
   }
 
   private onloaded: (() => void) | undefined;
-  private didNotifyLoaded = false;
-
-  private notifyLoaded() {
-    if (this.didNotifyLoaded) return;
-    this.didNotifyLoaded = true;
-    this.onloaded?.();
-  }
 
   onLoaded(fn: () => void) {
     this.onloaded = fn;
@@ -486,15 +478,7 @@ export class BgGMXhr {
         rawData = new Blob([rawData], { type: "application/octet-stream" });
       }
 
-      if (this.isConnDisconnected) {
-        throw Object.assign(new Error("GM XHR was canceled"), { name: "AbortError" });
-      }
-      await gmXhrRequestLinker.send(baseXHR, rawData ?? null, {
-        markerID: this.markerID,
-        url,
-        signal: this.abortController.signal,
-        isCancelled: () => this.isConnDisconnected,
-      });
+      await gmXhrRequestLinker.send(baseXHR, rawData ?? null, { markerID: this.markerID, url });
     };
 
     await prepareXHR();
@@ -502,17 +486,17 @@ export class BgGMXhr {
 
   private readonly handleDisconnect = () => {
     this.isConnDisconnected = true;
-    this.abortController.abort();
     this.abort?.();
     // console.warn("msgConn.onDisconnect");
   };
 
   do() {
-    this.msgConn.onDisconnect(this.handleDisconnect);
     this.bgXhrRequestFn().catch((e: any) => {
       this.abort?.();
-      this.notifyLoaded();
+      // 请求未能发出时不会有 loadend，在这里收尾以释放 DNR 规则和 gate 占位
+      this.onloaded?.();
       console.error(e);
     });
+    this.msgConn.onDisconnect(this.handleDisconnect);
   }
 }
