@@ -182,13 +182,13 @@ describe("ScriptService.listenerScriptInstall —— 安装入口只负责打开
     });
   });
 
-  it("不再用 DNR 重定向安装：清掉旧版本留下的动态规则，也不注册安装重定向", async () => {
+  it("不再用 DNR 重定向安装：不注册也不改动任何 DNR 规则", async () => {
     const dynamic = vi.spyOn(chrome.declarativeNetRequest, "updateDynamicRules");
     const session = vi.spyOn(chrome.declarativeNetRequest, "updateSessionRules");
 
     service.listenerScriptInstall();
 
-    expect(dynamic).toHaveBeenCalledWith({ removeRuleIds: [1, 2] }, expect.any(Function));
+    expect(dynamic).not.toHaveBeenCalled();
     expect(session).not.toHaveBeenCalled();
   });
 });

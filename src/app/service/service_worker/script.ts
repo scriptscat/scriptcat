@@ -109,16 +109,6 @@ export class ScriptService {
 
   listenerScriptInstall() {
     const installPageURL = chrome.runtime.getURL("src/install.html");
-    // 旧版本用 DNR 把脚本链接重定向到安装页，动态规则会跨版本保留：1 是旧的重定向规则，2 是安装失败后放行单个地址的规则
-    chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [1, 2] }, () => {
-      if (chrome.runtime.lastError) {
-        console.error(
-          "chrome.runtime.lastError in chrome.declarativeNetRequest.updateDynamicRules:",
-          chrome.runtime.lastError
-        );
-      }
-    });
-
     // 网页上的脚本链接：不抢原标签页，在新标签页打开安装页（与其他脚本管理器共存时原标签页交给对方）
     const navigation = listenScriptInstallNavigation(
       async (scriptUrl, openerTabId) => {
