@@ -22,6 +22,7 @@ import type { TDeleteScript, TEnableScript, TInstallScript, TScriptRunStatus } f
 import type WebNavigationMock from "@Packages/chrome-extension-mock/web_navigation";
 import type ExtensionMock from "@Packages/chrome-extension-mock/extension";
 import type PermissionsMock from "@Packages/chrome-extension-mock/permissions";
+import type ScriptingMock from "@Packages/chrome-extension-mock/scripting";
 
 initTestEnv();
 
@@ -525,6 +526,8 @@ describe("PopupService getPopupData 页面可达性（脚本猫无法触及的�
   const WEB_URL = "https://example.com/";
   // 与 webNavigation 同理：@types/chrome 的 callback 重载会让 vi.spyOn 取到返回 void 的那一个
   const extensionMock = chrome.extension as unknown as ExtensionMock;
+  const scriptingMock = chrome.scripting as unknown as ScriptingMock;
+  const webNavigationMock = chrome.webNavigation as unknown as WebNavigationMock;
   const matchOne = (uuid: string) => vi.fn().mockResolvedValue(new Map([[uuid, { uuid, effective: true }]]));
 
   /** 模拟 content script 报到：顶层 frame 载入事件 */
@@ -686,6 +689,37 @@ describe("PopupService getPopupData 页面可达性（脚本猫无法触及的�
     const result = await service.getPopupData({ tabId: 1, url: WEB_URL });
 
     expect(result.pageStatus).toBe("not-injected");
+  });
+
+  it("站点权限仍在、但用户设置了不允许扩展在本站运行（executeScript 被拦）时应返回 site-access-denied（#1873）", async () => {
+    vi.spyOn(scriptingMock, "executeScript").mockRejectedValue(new Error("Blocked"));
+    const { service } = createService();
+
+    const result = await service.getPopupData({ tabId: 1, url: WEB_URL });
+
+    expect(result.pageStatus).toBe("site-access-denied");
+  });
+
+  it("页面本身加载失败（错误页）时不归咎于站点权限，仍返回 not-injected", async () => {
+    vi.spyOn(webNavigationMock, "getFrame").mockResolvedValue({
+      errorOccurred: true,
+    } as chrome.webNavigation.GetFrameResultDetails);
+    vi.spyOn(scriptingMock, "executeScript").mockRejectedValue(new Error("Frame with ID 0 is showing error page"));
+    const { service } = createService();
+
+    const result = await service.getPopupData({ tabId: 1, url: WEB_URL });
+
+    expect(result.pageStatus).toBe("not-injected");
+  });
+
+  it("站点访问被收回时直接判定，不等待 executeScript（「点击时」模式下它会挂起等用户点击）", async () => {
+    (chrome.permissions as unknown as PermissionsMock).__setGrantedPermissions([], []);
+    vi.spyOn(scriptingMock, "executeScript").mockReturnValue(new Promise(() => {}));
+    const { service } = createService();
+
+    const result = await service.getPopupData({ tabId: 1, url: WEB_URL });
+
+    expect(result.pageStatus).toBe("site-access-denied");
   });
 
   it("已收到 content script 报到时，不以 permissions.contains 否定已注入的事实", async () => {

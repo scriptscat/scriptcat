@@ -5,4 +5,8 @@ export default class WebNavigation {
   ): Promise<chrome.webNavigation.GetAllFrameResultDetails[] | null> {
     return Promise.resolve([]);
   }
+
+  getFrame(_details: chrome.webNavigation.GetFrameDetails): Promise<chrome.webNavigation.GetFrameResultDetails | null> {
+    return Promise.resolve(null);
+  }
 }
