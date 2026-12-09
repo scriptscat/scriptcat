@@ -37,6 +37,7 @@ import type { SearchEngineConfig } from "@App/app/service/agent/core/tools/searc
 import type {
   ScriptService,
   TCheckScriptUpdateOption,
+  TCheckUpdateResult,
   TOpenBatchUpdatePageOption,
   TRestoreResult,
   TScriptInstallParam,
@@ -243,7 +244,7 @@ export class ScriptClient extends Client {
   }
 
   requestCheckUpdate(uuid: string) {
-    return this.do("requestCheckUpdate", uuid);
+    return this.do<TCheckUpdateResult>("requestCheckUpdate", uuid);
   }
 
   sortScript(data: { before: string[]; after: string[] }) {

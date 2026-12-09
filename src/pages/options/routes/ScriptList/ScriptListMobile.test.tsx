@@ -5,6 +5,7 @@ import { initTestLanguage } from "@Tests/initTestLanguage";
 import { t } from "@App/locales/locales";
 import { mockMatchMedia } from "@Tests/mockMatchMedia";
 import { renderWithRouter } from "@Tests/renderWithThemeRouter";
+import { renderWithCheckUpdate } from "@Tests/checkUpdateHarness";
 import { useIsMobile } from "@App/pages/components/use-is-mobile";
 import ScriptListMobile from "./ScriptListMobile";
 import ScriptList from "./index";
@@ -170,7 +171,7 @@ const props = {
 
 describe("ScriptListMobile 移动版", () => {
   it("渲染移动搜索框,且不渲染表格/卡片视图切换", () => {
-    const { getByTestId, queryByTestId } = renderWithRouter(<ScriptListMobile {...props} />);
+    const { getByTestId, queryByTestId } = renderWithCheckUpdate(<ScriptListMobile {...props} />);
     expect(getByTestId("mobile-search")).toBeInTheDocument();
     expect(queryByTestId("view-toggle")).toBeNull();
   });
@@ -178,7 +179,7 @@ describe("ScriptListMobile 移动版", () => {
   it("已安装与回收站应各自保留独立搜索关键字", () => {
     mockTrashCount.value = 1;
     const installedSearch = { keyword: "已安装关键词", type: "auto" as const };
-    renderWithRouter(<ScriptListMobile {...props} searchRequest={installedSearch} />);
+    renderWithCheckUpdate(<ScriptListMobile {...props} searchRequest={installedSearch} />);
 
     expect(screen.getByTestId("mobile-search")).toHaveAttribute("data-keyword", "已安装关键词");
     fireEvent.click(screen.getByRole("button", { name: /回收站/ }));
@@ -323,7 +324,7 @@ describe("ScriptListMobile 空状态接线", () => {
   });
 
   it("没有搜索与筛选时行列表处于非筛选态", () => {
-    renderWithRouter(<ScriptListMobile {...props} />);
+    renderWithCheckUpdate(<ScriptListMobile {...props} />);
     expect(screen.getByTestId("script-rows-mobile")).toHaveAttribute("data-filtered", "false");
   });
 });
@@ -332,7 +333,7 @@ describe("移动端多选模式", () => {
   const oneScript = [{ uuid: "u1", name: "示例脚本" }] as never;
 
   it("顶栏入口进入多选：顶栏换成取消/已选数/全选，底部出现批量操作条", () => {
-    renderWithRouter(<ScriptListMobile {...props} scriptList={oneScript} />);
+    renderWithCheckUpdate(<ScriptListMobile {...props} scriptList={oneScript} />);
 
     fireEvent.click(screen.getByRole("button", { name: t("script:multi_select") }));
 
@@ -349,7 +350,7 @@ describe("移动端多选模式", () => {
 
   it("回收站开启时，批量删除直接执行并退出多选，不弹确认", async () => {
     const onBatchDelete = vi.fn();
-    renderWithRouter(<ScriptListMobile {...props} scriptList={oneScript} onBatchDelete={onBatchDelete} />);
+    renderWithCheckUpdate(<ScriptListMobile {...props} scriptList={oneScript} onBatchDelete={onBatchDelete} />);
     await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: t("script:multi_select") }));
 
@@ -363,7 +364,7 @@ describe("移动端多选模式", () => {
   it("回收站关闭时，批量删除先弹「此操作无法撤销」确认", async () => {
     get.mockImplementation((key: string) => Promise.resolve(key === "trash_enabled" ? false : 30));
     const onBatchDelete = vi.fn();
-    renderWithRouter(<ScriptListMobile {...props} scriptList={oneScript} onBatchDelete={onBatchDelete} />);
+    renderWithCheckUpdate(<ScriptListMobile {...props} scriptList={oneScript} onBatchDelete={onBatchDelete} />);
     await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: t("script:multi_select") }));
 
@@ -376,7 +377,7 @@ describe("移动端多选模式", () => {
 
   it("退出多选恢复原搜索栏并清空选择", () => {
     const clearSelection = vi.fn();
-    renderWithRouter(<ScriptListMobile {...props} scriptList={oneScript} clearSelection={clearSelection} />);
+    renderWithCheckUpdate(<ScriptListMobile {...props} scriptList={oneScript} clearSelection={clearSelection} />);
 
     fireEvent.click(screen.getByRole("button", { name: t("script:multi_select") }));
     fireEvent.click(screen.getByLabelText(t("editor:cancel")));
@@ -387,7 +388,7 @@ describe("移动端多选模式", () => {
   });
 
   it("列表在多选期间被清空时退回普通视图，不留下悬空的批量操作条", () => {
-    const { rerender } = renderWithRouter(<ScriptListMobile {...props} scriptList={oneScript} />);
+    const { rerender } = renderWithCheckUpdate(<ScriptListMobile {...props} scriptList={oneScript} />);
     fireEvent.click(screen.getByRole("button", { name: t("script:multi_select") }));
     expect(document.querySelector('[data-slot="mobile-batch-bar"]')).not.toBeNull();
 
@@ -398,7 +399,7 @@ describe("移动端多选模式", () => {
   });
 
   it("空列表时多选入口不可用", () => {
-    renderWithRouter(<ScriptListMobile {...props} />);
+    renderWithCheckUpdate(<ScriptListMobile {...props} />);
 
     expect(screen.getByRole("button", { name: t("script:multi_select") })).toBeDisabled();
   });

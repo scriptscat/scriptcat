@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import type { SCRIPT_STATUS, SCMetadata } from "@App/app/repo/scripts";
 import {
   SCRIPT_STATUS_ENABLE,
@@ -7,7 +7,7 @@ import {
   SCRIPT_TYPE_NORMAL,
   SCRIPT_TYPE_CRONTAB,
 } from "@App/app/repo/scripts";
-import { scriptClient, synchronizeClient, type ScriptLoading } from "@App/pages/store/features/script";
+import { synchronizeClient, type ScriptLoading } from "@App/pages/store/features/script";
 import { notify } from "@App/pages/components/ui/toast";
 import { Switch } from "@App/pages/components/ui/switch";
 import { Badge, badgeVariants } from "@App/pages/components/ui/badge";
@@ -20,6 +20,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { cn } from "@App/pkg/utils/cn";
 import { getNameAvatarTone, NameAvatar } from "@App/pages/components/NameAvatar";
+import { describeFailure, useCheckUpdate, useCheckUpdateEntry } from "./checkUpdate";
 import {
   Bug,
   Globe,
@@ -27,6 +28,7 @@ import {
   Play,
   Square,
   CircleArrowUp,
+  CircleAlert,
   Check,
   Clock,
   Ellipsis,
@@ -279,85 +281,105 @@ export function RunStatusBadge({ runStatus }: { runStatus?: string }) {
 }
 
 // ========== UpdateTimeCell ==========
-// 检查更新就近放在「最后更新」列：默认常驻可见的刷新图标（不再 opacity-0 隐藏），
-// 点击后依次进入 检查中 → 已是最新（2s 后恢复）/ 存在新版本 状态。
-type CheckUpdateState = "idle" | "checking" | "latest" | "has-update";
-
+// 检查更新就近放在「最后更新」列：默认常驻可见的刷新图标（不再 opacity-0 隐藏）。
+// 状态来自本页的检查更新仓库，单个检查与批量检查都会反映到这里：
+// 检查中 → 已是最新（短暂提示后恢复）/ 存在新版本 / 检查失败（点击查看详情，旁边的刷新图标重试）。
 export const UpdateTimeCell = React.memo(({ script, emphasized }: { script: ScriptLoading; emphasized?: boolean }) => {
   const { t } = useTranslation();
-  const [state, setState] = useState<CheckUpdateState>("idle");
+  const { checkOne, openDetails } = useCheckUpdate();
+  const entry = useCheckUpdateEntry(script.uuid);
+  const phase = entry?.phase;
 
   const handleCheck = useCallback(() => {
-    if (state === "checking" || !script.checkUpdateUrl) return;
-    setState("checking");
-    scriptClient
-      .requestCheckUpdate(script.uuid)
-      // res 为 true 时已自动打开更新页，并就近提示「存在新版本」；为 false 表示已是最新版本
-      .then((res) => setState(res ? "has-update" : "latest"))
-      .catch((e) => {
-        setState("idle");
-        notify.error(`${t("script:update_check_failed")}: ${e}`);
-      });
-  }, [state, script.uuid, script.checkUpdateUrl, t]);
-
-  // 「已是最新」短暂提示后恢复默认
-  useEffect(() => {
-    if (state !== "latest") return;
-    const id = setTimeout(() => setState("idle"), 2000);
-    return () => clearTimeout(id);
-  }, [state]);
+    if (script.checkUpdateUrl) checkOne(script.uuid);
+  }, [checkOne, script.uuid, script.checkUpdateUrl]);
 
   const time = script.updatetime ? semTime(new Date(script.updatetime)) : "-";
-  const checkType = state === "has-update" ? 1 : script.checkUpdateUrl && state !== "latest" ? 2 : 0;
+  const refreshButton = (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={t("check_update")}
+          onClick={handleCheck}
+          className="text-muted-foreground opacity-60 transition-opacity hover:text-foreground hover:opacity-100"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent>{t("check_update")}</TooltipContent>
+    </Tooltip>
+  );
+
+  let main: React.ReactNode;
+  let showRefresh = false;
+  if (phase === "checking") {
+    main = (
+      <span role="status" className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-muted-foreground">
+        <RefreshCw className="w-3 h-3 animate-spin" />
+        {t("script:update_check.checking")}
+      </span>
+    );
+  } else if (phase === "latest") {
+    main = (
+      <span className="inline-flex items-center gap-1 text-xs text-success">
+        <Check className="w-3 h-3" />
+        {t("script:latest_version")}
+      </span>
+    );
+  } else if (phase === "found") {
+    /* 检查到新版本：直接取代时间展示「存在新版本」入口，点击可再次触发更新 */
+    main = (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label={t("check_update")}
+            onClick={handleCheck}
+            className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-primary hover:underline"
+          >
+            <CircleArrowUp className="w-3 h-3" />
+            {t("script:new_version_available")}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>{t("check_update")}</TooltipContent>
+      </Tooltip>
+    );
+  } else if (entry?.phase === "failed") {
+    main = (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            onClick={() => openDetails({ focusUuid: script.uuid })}
+            className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-destructive hover:underline"
+          >
+            <CircleAlert className="w-3 h-3" />
+            {t("script:update_check.failed")}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>
+          {t("script:update_check.failed_tooltip", { reason: describeFailure(entry.reason, t).title })}
+        </TooltipContent>
+      </Tooltip>
+    );
+    showRefresh = true;
+  } else {
+    // 强调用前景色加粗而非主色：主色在本列表示可点击（旁边的「存在新版本」入口就是主色）
+    main = (
+      <span className={cn("text-xs", emphasized ? "font-medium text-foreground" : "text-muted-foreground")}>
+        {time}
+      </span>
+    );
+    showRefresh = !!script.checkUpdateUrl;
+  }
 
   return (
     <div className="flex items-center gap-1.5">
       <span className="inline-flex w-4">{/*fixed-width*/}</span>
-      {state === "latest" ? (
-        <span className="inline-flex items-center gap-1 text-xs text-success">
-          <Check className="w-3 h-3" />
-          {t("script:latest_version")}
-        </span>
-      ) : checkType === 1 ? (
-        /* 检查到新版本：直接取代时间展示「存在新版本」入口，点击可再次触发更新 */
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={t("check_update")}
-              onClick={handleCheck}
-              className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-primary hover:underline"
-            >
-              <CircleArrowUp className="w-3 h-3" />
-              {t("script:new_version_available")}
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>{t("check_update")}</TooltipContent>
-        </Tooltip>
-      ) : (
-        // 强调用前景色加粗而非主色：主色在本列表示可点击（旁边的「存在新版本」入口就是主色）
-        <span className={cn("text-xs", emphasized ? "font-medium text-foreground" : "text-muted-foreground")}>
-          {time}
-        </span>
-      )}
-      {/* 固定宽度槽位：仅放无更新时的小刷新图标，其余状态留空占位以保持列对齐 */}
-      <span className="inline-flex w-4">
-        {checkType === 2 && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={t("check_update")}
-                onClick={handleCheck}
-                className="text-muted-foreground opacity-60 transition-opacity hover:text-foreground hover:opacity-100"
-              >
-                <RefreshCw className={cn("w-3.5 h-3.5", state === "checking" && "animate-spin")} />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>{t("check_update")}</TooltipContent>
-          </Tooltip>
-        )}
-      </span>
+      {main}
+      {/* 固定宽度槽位：放空闲与失败时的小刷新图标，其余状态留空占位以保持列对齐 */}
+      <span className="inline-flex w-4">{showRefresh && refreshButton}</span>
     </div>
   );
 });

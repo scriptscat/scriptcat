@@ -26,8 +26,58 @@
   "batch_check_update_checking": "{{count}} betik için güncellemeler denetleniyor…",
   "batch_check_update_found": "{{count}} betik için güncelleme bulundu",
   "batch_check_update_latest": "{{count}} betik denetlendi · Tümü güncel",
-  "batch_check_update_failed": "{{count}} betik için güncelleme denetimi başarısız oldu",
   "batch_check_update_none": "Seçili betiklerin hiçbirinde güncelleme URL'si yok",
+  "update_check": {
+    "checking": "Denetleniyor",
+    "failed": "Denetim başarısız",
+    "failed_tooltip": "{{reason}} · Ayrıntılar için tıklayın",
+    "view_details": "Ayrıntıları görüntüle",
+    "view_failure": "Hata ayrıntılarını görüntüle",
+    "batch_button": "Denetleniyor {{done}}/{{total}}",
+    "progress_found": "{{count}} betikte güncelleme var",
+    "progress_failed": "{{count}} başarısız",
+    "done_failed": "Denetim tamamlandı: {{failed}} başarısız",
+    "done_failed_found": "Denetim tamamlandı: {{failed}} başarısız, {{found}} betikte güncelleme var",
+    "failed_marked": "Başarısız betikler listede işaretlendi",
+    "details_title": "Güncelleme denetimi başarısız",
+    "details_summary": "{{total}} betik denetlendi: {{found}} betikte güncelleme var, {{latest}} betik güncel",
+    "details_footer": "Yeniden denemesi başarılı olan betikler bu listeden kaldırılır",
+    "retry": "Yeniden dene",
+    "retrying": "Yeniden deneniyor",
+    "retry_all": "Tümünü yeniden dene",
+    "retry_group": "{{count}} betiği yeniden dene",
+    "expand": "{{count}} tane daha göster",
+    "collapse": "Daha az göster",
+    "open_url": "Güncelleme URL'sini aç",
+    "edit_script": "Betiği düzenle",
+    "all_resolved": "Tüm betikler başarıyla denetlendi",
+    "reason": {
+      "network": {
+        "title": "Sunucuya ulaşılamıyor",
+        "hint": "Genellikle bir ağ veya proxy sorunudur. Sorun giderildiğinde grubu yeniden deneyin."
+      },
+      "http_404": {
+        "title": "Güncelleme URL'si bulunamadı (HTTP 404)",
+        "hint": "Betik kaldırılmış veya taşınmış olabilir. Güncelleme URL'sini düzenleyicide değiştirebilirsiniz."
+      },
+      "http": {
+        "title": "Güncelleme URL'si hata döndürdü (HTTP {{status}})",
+        "hint": "Sunucuda bir sorun var. Daha sonra yeniden deneyin."
+      },
+      "html": {
+        "title": "Güncelleme URL'si bir web sayfası döndürdü",
+        "hint": "Oturum açmanız gerekebilir: URL'yi tarayıcıda açıp oturum açın, ardından yeniden deneyin."
+      },
+      "invalid": {
+        "title": "Güncelleme URL'si geçerli bir betik değil",
+        "hint": "Betik bilgileri okunamadı. Güncelleme URL'sini düzenleyicide kontrol edin."
+      },
+      "unknown": {
+        "title": "Diğer hatalar",
+        "hint": "Her betiğin yanında hata mesajı gösterilir. Daha sonra yeniden deneyin."
+      }
+    }
+  },
   "new_version_available": "Yeni Sürüm Mevcut",
   "latest_version": "Son Sürüm",
   "update_check_failed": "Güncelleme Denetimi Başarısız",

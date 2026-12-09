@@ -26,8 +26,58 @@
   "batch_check_update_checking": "{{count}} Skripte werden auf Updates geprüft…",
   "batch_check_update_found": "Updates für {{count}} Skripte gefunden",
   "batch_check_update_latest": "{{count}} Skripte geprüft · Alle aktuell",
-  "batch_check_update_failed": "Update-Prüfung für {{count}} Skripte fehlgeschlagen",
   "batch_check_update_none": "Keines der ausgewählten Skripte hat eine Update-URL",
+  "update_check": {
+    "checking": "Wird geprüft",
+    "failed": "Prüfung fehlgeschlagen",
+    "failed_tooltip": "{{reason}} · Für Details klicken",
+    "view_details": "Details anzeigen",
+    "view_failure": "Fehlerdetails anzeigen",
+    "batch_button": "Wird geprüft {{done}}/{{total}}",
+    "progress_found": "{{count}} mit Updates",
+    "progress_failed": "{{count}} fehlgeschlagen",
+    "done_failed": "Prüfung abgeschlossen: {{failed}} fehlgeschlagen",
+    "done_failed_found": "Prüfung abgeschlossen: {{failed}} fehlgeschlagen, {{found}} mit Updates",
+    "failed_marked": "Fehlgeschlagene Skripte sind in der Liste markiert",
+    "details_title": "Update-Prüfung fehlgeschlagen",
+    "details_summary": "{{total}} Skripte geprüft: {{found}} mit Updates, {{latest}} aktuell",
+    "details_footer": "Skripte verschwinden aus dieser Liste, sobald ein erneuter Versuch gelingt",
+    "retry": "Erneut versuchen",
+    "retrying": "Wird wiederholt",
+    "retry_all": "Alle wiederholen",
+    "retry_group": "{{count}} wiederholen",
+    "expand": "{{count}} weitere anzeigen",
+    "collapse": "Weniger anzeigen",
+    "open_url": "Update-URL öffnen",
+    "edit_script": "Skript bearbeiten",
+    "all_resolved": "Alle Skripte erfolgreich geprüft",
+    "reason": {
+      "network": {
+        "title": "Server nicht erreichbar",
+        "hint": "Meist ein Netzwerk- oder Proxy-Problem. Wiederholen Sie die Gruppe, sobald es behoben ist."
+      },
+      "http_404": {
+        "title": "Update-URL nicht gefunden (HTTP 404)",
+        "hint": "Das Skript wurde möglicherweise entfernt oder verschoben. Sie können die Update-URL im Editor ändern."
+      },
+      "http": {
+        "title": "Update-URL meldet einen Fehler (HTTP {{status}})",
+        "hint": "Der Server hat Probleme. Versuchen Sie es später erneut."
+      },
+      "html": {
+        "title": "Update-URL liefert eine Webseite",
+        "hint": "Möglicherweise ist eine Anmeldung nötig: Öffnen Sie die URL im Browser, melden Sie sich an und versuchen Sie es erneut."
+      },
+      "invalid": {
+        "title": "Update-URL ist kein gültiges Skript",
+        "hint": "Es konnten keine Skriptinformationen gelesen werden. Prüfen Sie die Update-URL im Editor."
+      },
+      "unknown": {
+        "title": "Sonstige Fehler",
+        "hint": "Bei jedem Skript wird die Fehlermeldung angezeigt. Versuchen Sie es später erneut."
+      }
+    }
+  },
   "new_version_available": "Neue Version verfügbar",
   "latest_version": "Neueste Version",
   "update_check_failed": "Update-Überprüfung fehlgeschlagen",

@@ -26,8 +26,58 @@
   "batch_check_update_checking": "正在檢查 {{count}} 個腳本的更新…",
   "batch_check_update_found": "發現 {{count}} 個腳本有新版本",
   "batch_check_update_latest": "已檢查 {{count}} 個腳本，皆為最新版本",
-  "batch_check_update_failed": "{{count}} 個腳本檢查更新失敗",
   "batch_check_update_none": "選取的腳本都沒有更新網址，無法檢查更新",
+  "update_check": {
+    "checking": "檢查中",
+    "failed": "檢查失敗",
+    "failed_tooltip": "{{reason}} · 點擊查看詳情",
+    "view_details": "查看詳情",
+    "view_failure": "查看失敗詳情",
+    "batch_button": "檢查中 {{done}}/{{total}}",
+    "progress_found": "已發現 {{count}} 個新版本",
+    "progress_failed": "{{count}} 個失敗",
+    "done_failed": "檢查完成：{{failed}} 個失敗",
+    "done_failed_found": "檢查完成：{{failed}} 個失敗，{{found}} 個有新版本",
+    "failed_marked": "失敗的腳本已在清單中標示",
+    "details_title": "檢查更新失敗",
+    "details_summary": "本次檢查 {{total}} 個腳本：{{found}} 個有新版本，{{latest}} 個已是最新版本",
+    "details_footer": "重試成功的腳本會從這裡移除",
+    "retry": "重試",
+    "retrying": "重試中",
+    "retry_all": "全部重試",
+    "retry_group": "重試 {{count}} 個",
+    "expand": "展開其餘 {{count}} 個",
+    "collapse": "收合",
+    "open_url": "開啟更新網址",
+    "edit_script": "編輯腳本",
+    "all_resolved": "所有腳本皆已檢查通過",
+    "reason": {
+      "network": {
+        "title": "無法連線至伺服器",
+        "hint": "通常是網路或代理伺服器問題，恢復後整組重試即可"
+      },
+      "http_404": {
+        "title": "更新網址不存在（HTTP 404）",
+        "hint": "腳本可能已下架或更換網址，可在編輯器中修改更新網址"
+      },
+      "http": {
+        "title": "更新網址回傳錯誤（HTTP {{status}}）",
+        "hint": "伺服器暫時發生錯誤，請稍後重試"
+      },
+      "html": {
+        "title": "更新網址回傳的是網頁",
+        "hint": "可能需要登入：在瀏覽器中開啟網址並登入後再重試"
+      },
+      "invalid": {
+        "title": "更新網址的內容不是有效的腳本",
+        "hint": "無法讀取腳本資訊，可在編輯器中檢查更新網址"
+      },
+      "unknown": {
+        "title": "其他錯誤",
+        "hint": "每個腳本後方會顯示具體的錯誤訊息，可稍後重試"
+      }
+    }
+  },
   "new_version_available": "有新版本",
   "latest_version": "已經是最新版本",
   "update_check_failed": "檢查更新失敗",

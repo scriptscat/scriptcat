@@ -26,8 +26,58 @@
   "batch_check_update_checking": "Verifica degli aggiornamenti per {{count}} script…",
   "batch_check_update_found": "Aggiornamenti trovati per {{count}} script",
   "batch_check_update_latest": "Verificati {{count}} script · Tutti aggiornati",
-  "batch_check_update_failed": "Verifica degli aggiornamenti non riuscita per {{count}} script",
   "batch_check_update_none": "Nessuno degli script selezionati ha un URL di aggiornamento",
+  "update_check": {
+    "checking": "Verifica in corso",
+    "failed": "Verifica non riuscita",
+    "failed_tooltip": "{{reason}} · Fai clic per i dettagli",
+    "view_details": "Visualizza dettagli",
+    "view_failure": "Visualizza dettagli dell'errore",
+    "batch_button": "Verifica {{done}}/{{total}}",
+    "progress_found": "{{count}} con aggiornamenti",
+    "progress_failed": "{{count}} non riusciti",
+    "done_failed": "Verifica completata: {{failed}} non riusciti",
+    "done_failed_found": "Verifica completata: {{failed}} non riusciti, {{found}} con aggiornamenti",
+    "failed_marked": "Gli script non riusciti sono evidenziati nell'elenco",
+    "details_title": "Verifica degli aggiornamenti non riuscita",
+    "details_summary": "Verificati {{total}} script: {{found}} con aggiornamenti, {{latest}} aggiornati",
+    "details_footer": "Gli script escono da questo elenco quando un nuovo tentativo riesce",
+    "retry": "Riprova",
+    "retrying": "Nuovo tentativo",
+    "retry_all": "Riprova tutti",
+    "retry_group": "Riprova {{count}}",
+    "expand": "Mostra altri {{count}}",
+    "collapse": "Mostra meno",
+    "open_url": "Apri URL di aggiornamento",
+    "edit_script": "Modifica script",
+    "all_resolved": "Tutti gli script verificati correttamente",
+    "reason": {
+      "network": {
+        "title": "Impossibile raggiungere il server",
+        "hint": "Di solito è un problema di rete o di proxy. Riprova il gruppo dopo averlo risolto."
+      },
+      "http_404": {
+        "title": "URL di aggiornamento non trovato (HTTP 404)",
+        "hint": "Lo script potrebbe essere stato rimosso o spostato. Puoi modificare l'URL di aggiornamento nell'editor."
+      },
+      "http": {
+        "title": "L'URL di aggiornamento ha restituito un errore (HTTP {{status}})",
+        "hint": "Il server ha dei problemi. Riprova più tardi."
+      },
+      "html": {
+        "title": "L'URL di aggiornamento ha restituito una pagina web",
+        "hint": "Potrebbe essere necessario accedere: apri l'URL nel browser, accedi e poi riprova."
+      },
+      "invalid": {
+        "title": "L'URL di aggiornamento non è uno script valido",
+        "hint": "Impossibile leggere le informazioni dello script. Controlla l'URL di aggiornamento nell'editor."
+      },
+      "unknown": {
+        "title": "Altri errori",
+        "hint": "Ogni script mostra il proprio messaggio di errore. Riprova più tardi."
+      }
+    }
+  },
   "new_version_available": "Nuova versione disponibile",
   "latest_version": "Versione più recente",
   "update_check_failed": "Verifica degli aggiornamenti non riuscita",

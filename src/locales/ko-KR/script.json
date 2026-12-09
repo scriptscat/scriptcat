@@ -26,8 +26,58 @@
   "batch_check_update_checking": "스크립트 {{count}}개의 업데이트 확인 중…",
   "batch_check_update_found": "스크립트 {{count}}개에 새 버전이 있습니다",
   "batch_check_update_latest": "스크립트 {{count}}개 확인 · 모두 최신 버전입니다",
-  "batch_check_update_failed": "스크립트 {{count}}개의 업데이트 확인에 실패했습니다",
   "batch_check_update_none": "선택한 스크립트에 업데이트 URL이 없습니다",
+  "update_check": {
+    "checking": "확인 중",
+    "failed": "확인 실패",
+    "failed_tooltip": "{{reason}} · 클릭하여 자세히 보기",
+    "view_details": "자세히 보기",
+    "view_failure": "실패 내용 보기",
+    "batch_button": "확인 중 {{done}}/{{total}}",
+    "progress_found": "새 버전 {{count}}개",
+    "progress_failed": "실패 {{count}}개",
+    "done_failed": "확인 완료: {{failed}}개 실패",
+    "done_failed_found": "확인 완료: {{failed}}개 실패, {{found}}개 새 버전 있음",
+    "failed_marked": "실패한 스크립트는 목록에 표시되어 있습니다",
+    "details_title": "업데이트 확인 실패",
+    "details_summary": "스크립트 {{total}}개 확인: 새 버전 {{found}}개, 최신 버전 {{latest}}개",
+    "details_footer": "다시 시도에 성공한 스크립트는 이 목록에서 사라집니다",
+    "retry": "다시 시도",
+    "retrying": "다시 시도 중",
+    "retry_all": "모두 다시 시도",
+    "retry_group": "{{count}}개 다시 시도",
+    "expand": "{{count}}개 더 보기",
+    "collapse": "접기",
+    "open_url": "업데이트 URL 열기",
+    "edit_script": "스크립트 편집",
+    "all_resolved": "모든 스크립트 확인에 성공했습니다",
+    "reason": {
+      "network": {
+        "title": "서버에 연결할 수 없음",
+        "hint": "대개 네트워크 또는 프록시 문제입니다. 문제가 해결되면 그룹 전체를 다시 시도하세요."
+      },
+      "http_404": {
+        "title": "업데이트 URL을 찾을 수 없음 (HTTP 404)",
+        "hint": "스크립트가 삭제되었거나 이동되었을 수 있습니다. 에디터에서 업데이트 URL을 변경할 수 있습니다."
+      },
+      "http": {
+        "title": "업데이트 URL에서 오류 반환 (HTTP {{status}})",
+        "hint": "서버에 문제가 있습니다. 잠시 후 다시 시도하세요."
+      },
+      "html": {
+        "title": "업데이트 URL이 웹 페이지를 반환함",
+        "hint": "로그인이 필요할 수 있습니다. 브라우저에서 URL을 열어 로그인한 후 다시 시도하세요."
+      },
+      "invalid": {
+        "title": "업데이트 URL이 올바른 스크립트가 아님",
+        "hint": "스크립트 정보를 읽을 수 없습니다. 에디터에서 업데이트 URL을 확인하세요."
+      },
+      "unknown": {
+        "title": "기타 오류",
+        "hint": "각 스크립트에 오류 메시지가 표시됩니다. 잠시 후 다시 시도하세요."
+      }
+    }
+  },
   "new_version_available": "새 버전이 있습니다",
   "latest_version": "최신 버전입니다",
   "update_check_failed": "업데이트 확인에 실패했습니다",

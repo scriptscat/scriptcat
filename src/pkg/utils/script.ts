@@ -97,27 +97,45 @@ export interface FetchScriptProgress {
 // 未声明 @updateURL/@downloadURL 时，由安装地址推算检查更新用的 meta.js 地址
 export const deriveMetaUrl = (url: string) => url.replace("user.js", "meta.js");
 
+export type ScriptSourceErrorKind = "network" | "http" | "html" | "invalid";
+
+// 取脚本源失败的可区分原因：检查更新据此按原因给出处理建议（#1872）。
+// message 沿用原有文本，不依赖类型的调用方行为不变
+export class ScriptSourceError extends Error {
+  readonly kind: ScriptSourceErrorKind;
+  readonly status?: number;
+
+  constructor(kind: ScriptSourceErrorKind, message: string, options?: { status?: number; cause?: unknown }) {
+    super(message, { cause: options?.cause });
+    this.name = "ScriptSourceError";
+    this.kind = kind;
+    this.status = options?.status;
+  }
+}
+
 // 从网址取得脚本代码
 export async function fetchScriptBody(
   url: string,
   signal?: AbortSignal,
   onProgress?: (info: FetchScriptProgress) => void
 ): Promise<string> {
-  const resp = await fetch(url, {
-    signal,
-    // 以脚本来源作为 referrer(部分站点据此做反盗链);Origin/Accept-Encoding 是
-    // 禁止修改的请求头,浏览器会忽略,故不在此设置,由浏览器自行协商
-    referrer: new URL(url).origin + "/",
-    headers: {
-      "Cache-Control": "no-cache",
-    },
-  });
+  // 以脚本来源作为 referrer(部分站点据此做反盗链);Origin/Accept-Encoding 是
+  // 禁止修改的请求头,浏览器会忽略,故不在此设置,由浏览器自行协商
+  const referrer = new URL(url).origin + "/";
+  let resp: Response;
+  try {
+    resp = await fetch(url, { signal, referrer, headers: { "Cache-Control": "no-cache" } });
+  } catch (e) {
+    // 主动中止不是网络故障，交给调用方按中止处理
+    if (signal?.aborted) throw e;
+    throw new ScriptSourceError("network", e instanceof Error ? e.message : String(e), { cause: e });
+  }
   if (resp.status !== 200) {
-    throw new Error("fetch script info failed");
+    throw new ScriptSourceError("http", "fetch script info failed", { status: resp.status });
   }
   const contentType = resp.headers.get("content-type");
   if (contentType?.includes("text/html")) {
-    throw new Error("url is html");
+    throw new ScriptSourceError("html", "url is html");
   }
   // 无进度回调或环境不支持流式读取时,沿用一次性读取(保留原行为)
   if (!onProgress || !resp.body) {

@@ -26,8 +26,58 @@
   "batch_check_update_checking": "Đang kiểm tra cập nhật cho {{count}} tập lệnh…",
   "batch_check_update_found": "Tìm thấy bản cập nhật cho {{count}} tập lệnh",
   "batch_check_update_latest": "Đã kiểm tra {{count}} tập lệnh · Tất cả đều là mới nhất",
-  "batch_check_update_failed": "Kiểm tra cập nhật thất bại với {{count}} tập lệnh",
   "batch_check_update_none": "Các tập lệnh đã chọn không có URL cập nhật",
+  "update_check": {
+    "checking": "Đang kiểm tra",
+    "failed": "Kiểm tra thất bại",
+    "failed_tooltip": "{{reason}} · Nhấp để xem chi tiết",
+    "view_details": "Xem chi tiết",
+    "view_failure": "Xem chi tiết lỗi",
+    "batch_button": "Đang kiểm tra {{done}}/{{total}}",
+    "progress_found": "{{count}} có bản cập nhật",
+    "progress_failed": "{{count}} thất bại",
+    "done_failed": "Kiểm tra xong: {{failed}} thất bại",
+    "done_failed_found": "Kiểm tra xong: {{failed}} thất bại, {{found}} có bản cập nhật",
+    "failed_marked": "Các script thất bại đã được đánh dấu trong danh sách",
+    "details_title": "Kiểm tra cập nhật thất bại",
+    "details_summary": "Đã kiểm tra {{total}} script: {{found}} có bản cập nhật, {{latest}} đã là mới nhất",
+    "details_footer": "Script sẽ được gỡ khỏi danh sách này khi thử lại thành công",
+    "retry": "Thử lại",
+    "retrying": "Đang thử lại",
+    "retry_all": "Thử lại tất cả",
+    "retry_group": "Thử lại {{count}} script",
+    "expand": "Hiện thêm {{count}}",
+    "collapse": "Thu gọn",
+    "open_url": "Mở URL cập nhật",
+    "edit_script": "Sửa script",
+    "all_resolved": "Tất cả script đã được kiểm tra thành công",
+    "reason": {
+      "network": {
+        "title": "Không thể kết nối đến máy chủ",
+        "hint": "Thường do sự cố mạng hoặc proxy. Hãy thử lại cả nhóm sau khi khắc phục."
+      },
+      "http_404": {
+        "title": "Không tìm thấy URL cập nhật (HTTP 404)",
+        "hint": "Script có thể đã bị gỡ hoặc chuyển đi. Bạn có thể sửa URL cập nhật trong trình soạn thảo."
+      },
+      "http": {
+        "title": "URL cập nhật trả về lỗi (HTTP {{status}})",
+        "hint": "Máy chủ đang gặp sự cố. Hãy thử lại sau."
+      },
+      "html": {
+        "title": "URL cập nhật trả về một trang web",
+        "hint": "Có thể cần đăng nhập: mở URL trong trình duyệt, đăng nhập rồi thử lại."
+      },
+      "invalid": {
+        "title": "URL cập nhật không phải là script hợp lệ",
+        "hint": "Không đọc được thông tin script. Hãy kiểm tra URL cập nhật trong trình soạn thảo."
+      },
+      "unknown": {
+        "title": "Lỗi khác",
+        "hint": "Mỗi script đều hiển thị thông báo lỗi riêng. Hãy thử lại sau."
+      }
+    }
+  },
   "new_version_available": "Phiên bản mới có sẵn",
   "latest_version": "Phiên bản mới nhất",
   "update_check_failed": "Kiểm tra cập nhật thất bại",

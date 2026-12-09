@@ -26,8 +26,58 @@
   "batch_check_update_checking": "Checking {{count}} scripts for updates…",
   "batch_check_update_found": "Updates found for {{count}} scripts",
   "batch_check_update_latest": "Checked {{count}} scripts · All up to date",
-  "batch_check_update_failed": "Update check failed for {{count}} scripts",
   "batch_check_update_none": "None of the selected scripts has an update URL",
+  "update_check": {
+    "checking": "Checking",
+    "failed": "Check failed",
+    "failed_tooltip": "{{reason}} · Click for details",
+    "view_details": "View details",
+    "view_failure": "View failure details",
+    "batch_button": "Checking {{done}}/{{total}}",
+    "progress_found": "{{count}} with updates",
+    "progress_failed": "{{count}} failed",
+    "done_failed": "Check finished: {{failed}} failed",
+    "done_failed_found": "Check finished: {{failed}} failed, {{found}} with updates",
+    "failed_marked": "Failed scripts are marked in the list",
+    "details_title": "Update check failed",
+    "details_summary": "Checked {{total}} scripts: {{found}} with updates, {{latest}} up to date",
+    "details_footer": "Scripts leave this list once a retry succeeds",
+    "retry": "Retry",
+    "retrying": "Retrying",
+    "retry_all": "Retry all",
+    "retry_group": "Retry {{count}}",
+    "expand": "Show {{count}} more",
+    "collapse": "Show less",
+    "open_url": "Open update URL",
+    "edit_script": "Edit script",
+    "all_resolved": "All scripts checked successfully",
+    "reason": {
+      "network": {
+        "title": "Can't reach the server",
+        "hint": "Usually a network or proxy problem. Retry the group once it's fixed."
+      },
+      "http_404": {
+        "title": "Update URL not found (HTTP 404)",
+        "hint": "The script may have been removed or moved. You can change its update URL in the editor."
+      },
+      "http": {
+        "title": "Update URL returned an error (HTTP {{status}})",
+        "hint": "The server is having trouble. Try again later."
+      },
+      "html": {
+        "title": "Update URL returned a web page",
+        "hint": "It may require signing in: open the URL in your browser, sign in, then retry."
+      },
+      "invalid": {
+        "title": "Update URL isn't a valid script",
+        "hint": "No script information could be read. Check the update URL in the editor."
+      },
+      "unknown": {
+        "title": "Other errors",
+        "hint": "Each script shows its error message. Try again later."
+      }
+    }
+  },
   "new_version_available": "New Version Available",
   "latest_version": "Latest Version",
   "update_check_failed": "Update Check Failed",
