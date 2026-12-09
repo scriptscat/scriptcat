@@ -115,23 +115,17 @@ export class ScriptService {
 
   listenerScriptInstall() {
     const installPageURL = chrome.runtime.getURL("src/install.html");
-    // 网页上的脚本链接：不抢原标签页，在新标签页打开安装页（与其他脚本管理器共存时原标签页交给对方）
-    // 安装页按地址自行加载：Skill 包走这条路，地址无效时也由它显示错误
-    const openInstallPageByAddress = (scriptUrl: string, openerTabId: number) =>
-      openInCurrentTab(`${installPageURL}?url=${scriptUrl}`, openerTabId);
+    // 网页上的脚本链接：能拿到原标签页就地显示安装页，原标签页被其他脚本管理器拿走时在新标签页打开
     const browserType = getBrowserType();
     const navigation = listenScriptInstallNavigation(
-      {
-        open: async (scriptUrl, openerTabId) => {
-          // Skill 包由安装页按地址自行处理，不经后台预取
-          if (isSkillInstallUrl(scriptUrl)) {
-            await openInstallPageByAddress(scriptUrl, openerTabId);
-            return true;
-          }
-          const res = await this.openInstallPageByUrl(scriptUrl, { source: "user", byWebRequest: true }, openerTabId);
-          return res.success;
-        },
-        openInvalid: openInstallPageByAddress,
+      async (scriptUrl, openerTabId) => {
+        // Skill 包由安装页按地址自行处理，不经后台预取
+        if (isSkillInstallUrl(scriptUrl)) {
+          await openInCurrentTab(`${installPageURL}?url=${scriptUrl}`, openerTabId);
+          return true;
+        }
+        const res = await this.openInstallPageByUrl(scriptUrl, { source: "user", byWebRequest: true }, openerTabId);
+        return res.success;
       },
       // DNR 响应头条件自 Chrome 128 起支持
       { skill: EnableAgent, responseStage: !!browserType.chrome && browserType.chromeVersion >= 128 }

@@ -2,11 +2,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { listenScriptInstallNavigation } from "./script_install_navigation";
 import { scriptInstallUrlRules } from "@App/pkg/utils/script_install_url";
 import {
-  INSTALL_ALLOW_RULE_ID_MAX,
-  INSTALL_ALLOW_RULE_ID_MIN,
+  INSTALL_GUARD_RULE_ID_MIN,
   INSTALL_REDIRECT_RULE_ID_MAX,
   INSTALL_REDIRECT_RULE_ID_MIN,
-  INTERNAL_DNR_PRIORITY,
+  INTERNAL_DNR_GUARD_PRIORITY,
 } from "./dnr_rule_ids";
 
 type Listener = (details: any) => void;
@@ -57,6 +56,7 @@ const installFakeBrowser = () => {
         calls.goBack.push(id);
       },
       remove: async (id: number) => void calls.remove.push(id),
+      onRemoved: event("tabRemoved"),
     },
   });
   return {
@@ -75,9 +75,9 @@ const installFakeBrowser = () => {
       tabUrls.set(tabId, url);
       fire("commit", { tabId, url, frameId });
     },
-    /** 另一个扩展用 tabs.update 把标签页换走 */
-    replaceTab(tabId: number, url: string) {
-      tabUrls.set(tabId, url);
+    closeTab(tabId: number) {
+      tabUrls.delete(tabId);
+      fire("tabRemoved", tabId);
     },
     restore() {
       for (const [key, d] of Object.entries(originals)) {
@@ -89,21 +89,21 @@ const installFakeBrowser = () => {
 };
 
 const SCRIPT = "https://example.com/demo.user.js";
-const LANDING = `chrome-extension://${chrome.runtime.id}/src/install_landing.html`;
+const INSTALL_PAGE = `chrome-extension://${chrome.runtime.id}/src/install.html`;
+const IN_PLACE = `${INSTALL_PAGE}?url=${SCRIPT}`;
+const TM_PAGE = `https://www.tampermonkey.net/script_installation.php#url=${SCRIPT}`;
+const VM_PAGE = "chrome-extension://violentmonkey/confirm/index.html#abc";
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-describe("listenScriptInstallNavigation —— 脚本链接在新标签页打开安装页，原标签页不露出脚本源码", () => {
+describe("listenScriptInstallNavigation —— 抢到原标签页就地显示安装页，原标签页落到别处时才在新标签页打开", () => {
   let browser: ReturnType<typeof installFakeBrowser>;
   let open: ReturnType<typeof vi.fn<(url: string, tabId: number) => Promise<boolean>>>;
-  let openInvalid: ReturnType<typeof vi.fn<(url: string, tabId: number) => Promise<void>>>;
   let watcher: ReturnType<typeof listenScriptInstallNavigation>;
-  const listen = (responseStage: boolean) =>
-    listenScriptInstallNavigation({ open, openInvalid }, { skill: false, responseStage });
+  const listen = (responseStage: boolean) => listenScriptInstallNavigation(open, { skill: false, responseStage });
 
   beforeEach(() => {
     browser = installFakeBrowser();
     open = vi.fn<(url: string, tabId: number) => Promise<boolean>>().mockResolvedValue(true);
-    openInvalid = vi.fn<(url: string, tabId: number) => Promise<void>>().mockResolvedValue(undefined);
     watcher = listen(true);
   });
 
@@ -111,37 +111,45 @@ describe("listenScriptInstallNavigation —— 脚本链接在新标签页打开
     browser.restore();
   });
 
-  it("点开脚本链接即打开安装页，并带上原标签页", () => {
-    browser.navigate(1, SCRIPT);
-    expect(open).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith(SCRIPT, 1);
-  });
+  describe("DNR 把脚本链接就地重定向到安装页", () => {
+    const registered = () =>
+      browser.calls.sessionRules.at(-1)!.addRules!.filter((r) => r.id <= INSTALL_REDIRECT_RULE_ID_MAX);
+    const guards = () => browser.calls.sessionRules.at(-1)!.addRules!.filter((r) => r.id >= INSTALL_GUARD_RULE_ID_MIN);
 
-  it("不是脚本链接、后台请求都不处理", () => {
-    browser.navigate(1, "https://example.com/");
-    browser.navigate(-1, SCRIPT);
-    expect(open).not.toHaveBeenCalled();
-  });
-
-  describe("用 DNR 把原标签页就地改到落地页，避免浏览器自己显示或下载脚本", () => {
-    const registered = () => browser.calls.sessionRules.at(-1)!.addRules!;
-
-    it("为每类脚本链接注册一条重定向到落地页的会话规则，与识别脚本链接的条件同源", () => {
+    it("为每类脚本链接注册一条重定向到安装页的会话规则，与识别脚本链接的条件同源", () => {
       const rules = registered();
       expect(
         rules.map((r) => [r.condition.regexFilter, r.condition.requestDomains, r.condition.excludedRequestDomains])
       ).toEqual(scriptInstallUrlRules({ skill: false }).map((r) => [r.pattern, r.domains, r.excludedDomains]));
       for (const rule of rules) {
-        expect(rule.action).toEqual({ type: "redirect", redirect: { extensionPath: "/src/install_landing.html" } });
+        expect(rule.id).toBeGreaterThanOrEqual(INSTALL_REDIRECT_RULE_ID_MIN);
+        expect(rule.id).toBeLessThanOrEqual(INSTALL_REDIRECT_RULE_ID_MAX);
+        // 第一个捕获组就是脚本地址，交给安装页
+        expect(rule.action).toEqual({ type: "redirect", redirect: { regexSubstitution: `${INSTALL_PAGE}?url=\\1` } });
         expect(rule.condition.resourceTypes).toEqual(["main_frame"]);
         expect(rule.condition.requestMethods).toEqual(["get"]);
         expect(rule.condition.isUrlFilterCaseSensitive).toBe(false);
+        expect(rule.condition.regexFilter).not.toMatch(/\(\?<?[=!]/);
       }
-      for (const { id } of rules) {
-        expect(id).toBeGreaterThanOrEqual(INSTALL_REDIRECT_RULE_ID_MIN);
-        expect(id).toBeLessThanOrEqual(INSTALL_REDIRECT_RULE_ID_MAX);
+      expect(browser.calls.sessionRules.at(-1)!.removeRuleIds).toEqual(
+        browser.calls.sessionRules.at(-1)!.addRules!.map((r) => r.id)
+      );
+    });
+
+    it("每条重定向配一条请求阶段的放行守卫，用户网络规则的 block 拦不下安装（与主干一致）", () => {
+      const rules = registered();
+      const allow = guards();
+      expect(allow.map((r) => r.id)).toEqual(
+        rules.map((r) => r.id - INSTALL_REDIRECT_RULE_ID_MIN + INSTALL_GUARD_RULE_ID_MIN)
+      );
+      for (const [i, guard] of allow.entries()) {
+        expect(guard.action).toEqual({ type: "allow" });
+        expect(guard.priority).toBe(INTERNAL_DNR_GUARD_PRIORITY);
+        // 守卫必须留在请求阶段，条件与重定向相同但不带响应头条件
+        const { responseHeaders, ...redirectCondition } = rules[i].condition;
+        expect(responseHeaders).toBeDefined();
+        expect(guard.condition).toEqual(redirectCondition);
       }
-      expect(browser.calls.sessionRules.at(-1)!.removeRuleIds).toEqual(rules.map((r) => r.id));
     });
 
     it("规则带响应头条件，在其他扩展的请求阶段重定向之后才裁决：不和其他脚本管理器抢", () => {
@@ -159,72 +167,101 @@ describe("listenScriptInstallNavigation —— 脚本链接在新标签页打开
       }
     });
 
-    it("规则的正则不含 DNR（RE2）不支持的环视", () => {
-      for (const rule of registered()) {
-        expect(rule.condition.regexFilter).not.toMatch(/\(\?<?[=!]/);
-      }
-    });
-
-    it("落地页由页面自己离开（install_landing/leave.ts），后台不去退回或关闭标签页", async () => {
+    it("原标签页被就地改到安装页时，不再另开安装页，也不动原标签页", async () => {
       browser.navigate(1, SCRIPT);
-      browser.redirect(1, SCRIPT, LANDING, true);
-      browser.commit(1, LANDING);
+      browser.redirect(1, SCRIPT, IN_PLACE, true);
+      browser.commit(1, IN_PLACE);
       await flush();
+      expect(open).not.toHaveBeenCalled();
       expect(browser.calls.goBack).toEqual([]);
       expect(browser.calls.remove).toEqual([]);
     });
 
-    it("地址不是有效脚本时，打开显示错误的安装页，免得用户点了链接却什么也看不到", async () => {
-      open.mockResolvedValueOnce(false);
+    it("就地打开的安装页随即被其他扩展的页面换走（Violentmonkey）时，在新标签页补开安装页（#1841）", async () => {
       browser.navigate(1, SCRIPT);
-      browser.redirect(1, SCRIPT, LANDING, true);
-      browser.commit(1, LANDING);
+      browser.redirect(1, SCRIPT, IN_PLACE, true);
+      browser.commit(1, IN_PLACE);
+      browser.commit(1, VM_PAGE);
       await flush();
-      expect(openInvalid).toHaveBeenCalledWith(SCRIPT, 1);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledWith(SCRIPT, 1);
     });
 
-    it("地址确认不是有效脚本后，本次会话不再把它改到落地页，其他管理器或用户再打开时能看到原文，错误也只提示一次", async () => {
-      open.mockResolvedValue(false);
-      const before = browser.calls.sessionRules.length;
+    it("就地打开的安装页之后去了普通网页（安装后退回、转到安装完成页）时，不补开", async () => {
       browser.navigate(1, SCRIPT);
-      browser.redirect(1, SCRIPT, LANDING, true);
+      browser.redirect(1, SCRIPT, IN_PLACE, true);
+      browser.commit(1, IN_PLACE);
+      browser.commit(1, "https://example.com/");
+      browser.commit(1, VM_PAGE);
       await flush();
-      expect(openInvalid).toHaveBeenCalledTimes(1);
-      const added = browser.calls.sessionRules.slice(before).flatMap((u) => u.addRules ?? []);
-      expect(added).toHaveLength(1);
-      const [allow] = added;
-      expect(allow.action.type).toBe("allow");
-      expect(allow.priority).toBeGreaterThan(INTERNAL_DNR_PRIORITY);
-      expect(allow.id).toBeGreaterThanOrEqual(INSTALL_ALLOW_RULE_ID_MIN);
-      expect(allow.id).toBeLessThanOrEqual(INSTALL_ALLOW_RULE_ID_MAX);
-      const re = new RegExp(allow.condition.regexFilter!);
-      expect(re.test(SCRIPT)).toBe(true);
-      expect(re.test(`${SCRIPT}?v=2`)).toBe(false);
-      expect(re.test("https://example.com/demoXuser.js")).toBe(false);
-
-      // 其他管理器几乎同时也把标签页导回这个地址、赶在放行规则生效前又被改到落地页
-      browser.navigate(1, SCRIPT);
-      browser.redirect(1, SCRIPT, LANDING, true);
-      await flush();
-      expect(openInvalid).toHaveBeenCalledTimes(1);
-      expect(browser.calls.sessionRules.slice(before).flatMap((u) => u.addRules ?? [])).toHaveLength(1);
+      expect(open).not.toHaveBeenCalled();
     });
 
-    it("不是被改到落地页（其他扩展接手）时，地址无效也不额外打开安装页", async () => {
-      open.mockResolvedValueOnce(false);
-      const tmPage = `https://www.tampermonkey.net/script_installation.php#url=${SCRIPT}`;
+    it("就地打开的安装页之后又换成脚本猫自己的页面时，不补开", async () => {
       browser.navigate(1, SCRIPT);
-      browser.redirect(1, SCRIPT, tmPage, false);
-      browser.commit(1, tmPage);
+      browser.redirect(1, SCRIPT, IN_PLACE, true);
+      browser.commit(1, IN_PLACE);
+      browser.commit(1, `chrome-extension://${chrome.runtime.id}/src/options.html`);
       await flush();
-      expect(openInvalid).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it("就地打开安装页的标签页关掉后，该标签页的记录随之清除", async () => {
+      browser.navigate(1, SCRIPT);
+      browser.redirect(1, SCRIPT, IN_PLACE, true);
+      browser.commit(1, IN_PLACE);
+      browser.closeTab(1);
+      browser.commit(1, VM_PAGE);
+      await flush();
+      expect(open).not.toHaveBeenCalled();
     });
   });
 
-  describe("规则没拦下（例如服务器重定向到看不出是脚本的地址），浏览器自己显示了脚本", () => {
-    const finalUrl = "https://cdn.example.com/blob/abc123";
+  describe("与其他脚本管理器共存：原标签页被对方先拿走", () => {
+    it("被其他扩展重定向到它的中间页（Tampermonkey）时，在新标签页打开安装页且不动原标签页", async () => {
+      browser.navigate(1, SCRIPT);
+      browser.redirect(1, SCRIPT, TM_PAGE, false);
+      browser.commit(1, TM_PAGE);
+      await flush();
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledWith(SCRIPT, 1);
+      expect(browser.calls.goBack).toEqual([]);
+      expect(browser.calls.remove).toEqual([]);
+    });
 
-    it("安装页打开后退回原网页，且只打开一次安装页", async () => {
+    it("被重定向去的中间页已由这次导航打开过安装页，中间页入口据此跳过，避免同一个脚本开两次", () => {
+      browser.navigate(1, SCRIPT);
+      browser.redirect(1, SCRIPT, TM_PAGE, false);
+      expect(watcher.isRedirectedFromScript(1, TM_PAGE)).toBe(true);
+      expect(watcher.isRedirectedFromScript(2, TM_PAGE)).toBe(false);
+      expect(watcher.isRedirectedFromScript(1, "https://www.tampermonkey.net/script_installation.php#url=other")).toBe(
+        false
+      );
+    });
+
+    it("HSTS 之类仍指向脚本的内部重定向照常跟随，不当成其他扩展接手", async () => {
+      const https = "https://example.com/demo.user.js";
+      browser.navigate(1, "http://example.com/demo.user.js");
+      browser.redirect(1, "http://example.com/demo.user.js", https, false);
+      browser.redirect(1, https, IN_PLACE, true);
+      browser.commit(1, IN_PLACE);
+      await flush();
+      expect(open).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("规则没拦下（例如响应类型不在列表里），浏览器自己显示了脚本", () => {
+    it("在新标签页打开安装页，打开后退回原网页", async () => {
+      browser.navigate(1, SCRIPT);
+      browser.commit(1, SCRIPT);
+      await flush();
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledWith(SCRIPT, 1);
+      expect(browser.calls.goBack).toEqual([1]);
+    });
+
+    it("服务器重定向到看不出是脚本的地址后显示出来，同样处理", async () => {
+      const finalUrl = "https://cdn.example.com/blob/abc123";
       browser.navigate(1, SCRIPT);
       browser.redirect(1, SCRIPT, finalUrl, true);
       browser.commit(1, finalUrl);
@@ -233,19 +270,14 @@ describe("listenScriptInstallNavigation —— 脚本链接在新标签页打开
       expect(browser.calls.goBack).toEqual([1]);
     });
 
-    it("安装页晚于原标签页提交才打开时，等打开成功后再退回", async () => {
-      let resolve!: (ok: boolean) => void;
-      open.mockReturnValueOnce(new Promise((r) => (resolve = r)));
-      browser.navigate(1, SCRIPT);
+    it("原标签页没有可退的网页（专为这个链接新开的标签页）时，关掉它", async () => {
+      browser.navigate(1, SCRIPT, false);
       browser.commit(1, SCRIPT);
       await flush();
-      expect(browser.calls.goBack).toEqual([]);
-      resolve(true);
-      await flush();
-      expect(browser.calls.goBack).toEqual([1]);
+      expect(browser.calls.remove).toEqual([1]);
     });
 
-    it("地址不是有效脚本时，不动原标签页", async () => {
+    it("地址不是有效脚本（安装页没打开）时，不动原标签页", async () => {
       open.mockResolvedValueOnce(false);
       browser.navigate(1, SCRIPT);
       browser.commit(1, SCRIPT);
@@ -253,53 +285,14 @@ describe("listenScriptInstallNavigation —— 脚本链接在新标签页打开
       expect(browser.calls.goBack).toEqual([]);
       expect(browser.calls.remove).toEqual([]);
     });
-
-    it("同一个标签页之后再次点开同一个脚本链接，会再打开一次安装页", async () => {
-      browser.navigate(1, SCRIPT);
-      browser.commit(1, SCRIPT);
-      await flush();
-      browser.commit(1, "https://example.com/");
-      browser.navigate(1, SCRIPT);
-      expect(open).toHaveBeenCalledTimes(2);
-    });
   });
 
-  describe("与其他脚本管理器共存：原标签页交给对方", () => {
-    it("被其他扩展重定向到它的中间页（Tampermonkey）时，照样打开安装页且不动原标签页", async () => {
-      const tmPage = `https://www.tampermonkey.net/script_installation.php#url=${SCRIPT}`;
-      browser.navigate(1, SCRIPT);
-      browser.redirect(1, SCRIPT, tmPage, false);
-      browser.commit(1, tmPage);
-      await flush();
-      expect(open).toHaveBeenCalledTimes(1);
-      expect(browser.calls.goBack).toEqual([]);
-      expect(browser.calls.remove).toEqual([]);
-    });
-
-    it("被重定向去的中间页已由这次导航打开过安装页，中间页入口据此跳过，避免同一个脚本开两次", () => {
-      const tmPage = `https://www.tampermonkey.net/script_installation.php#url=${SCRIPT}`;
-      browser.navigate(1, SCRIPT);
-      browser.redirect(1, SCRIPT, tmPage, false);
-      expect(watcher.isRedirectedFromScript(1, tmPage)).toBe(true);
-      expect(watcher.isRedirectedFromScript(2, tmPage)).toBe(false);
-      expect(watcher.isRedirectedFromScript(1, "https://www.tampermonkey.net/script_installation.php#url=other")).toBe(
-        false
-      );
-    });
-
-    it("原标签页随后提交的是别的页面（暴力猴的确认页）时，不动原标签页", async () => {
-      browser.navigate(1, SCRIPT);
-      browser.commit(1, "chrome-extension://othermanager/confirm.html");
-      await flush();
-      expect(open).toHaveBeenCalledTimes(1);
-      expect(browser.calls.goBack).toEqual([]);
-    });
-
-    it("子框架里提交同一个地址不算原标签页", async () => {
-      browser.navigate(1, SCRIPT);
-      browser.commit(1, SCRIPT, 3);
-      await flush();
-      expect(browser.calls.goBack).toEqual([]);
-    });
+  it("不是脚本链接、后台请求、子框架都不处理", async () => {
+    browser.navigate(1, "https://example.com/");
+    browser.navigate(-1, SCRIPT);
+    browser.navigate(2, SCRIPT);
+    browser.commit(2, SCRIPT, 3);
+    await flush();
+    expect(open).not.toHaveBeenCalled();
   });
 });
