@@ -15,6 +15,7 @@ vi.mock("@App/pages/store/features/script", () => ({
     prepareSkillFromUrl: vi.fn(),
   },
   externalAccessClient: { decideOperation: vi.fn() },
+  installCompleteClient: { prepare: vi.fn() },
 }));
 vi.mock("@App/pkg/utils/scriptInstall", async (io) => ({
   ...(await io<Record<string, unknown>>()),
@@ -60,7 +61,13 @@ vi.mock("@App/pages/components/ui/toast", () => ({
   },
 }));
 
-import { scriptClient, subscribeClient, agentClient, externalAccessClient } from "@App/pages/store/features/script";
+import {
+  scriptClient,
+  subscribeClient,
+  agentClient,
+  externalAccessClient,
+  installCompleteClient,
+} from "@App/pages/store/features/script";
 import { getTempCode } from "@App/pkg/utils/scriptInstall";
 import { prepareScriptByCode, prepareSubscribeByCode, fetchScriptBody, parseMetadata } from "@App/pkg/utils/script";
 import { loadHandle } from "@App/pkg/utils/filehandle-db";
@@ -401,6 +408,117 @@ describe("useInstallData 数据流编排", () => {
 
       expect(closeSpy).toHaveBeenCalledOnce();
       expect(backSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("安装新脚本成功后换成文档站的安装完成页", () => {
+    const COMPLETE_PAGE = "https://docs.scriptcat.org/install-complete/";
+    // 文档站构建产物经 HTML 压缩后属性不带引号；安装完成页带这个 meta，找不到页面的 404 页没有
+    const COMPLETE_PAGE_HTML =
+      "<html><head><meta data-rh=true name=scriptcat-install-complete content=1 /></head></html>";
+    const NOT_FOUND_HTML = "<html><head><title>找不到页面 | ScriptCat</title></head></html>";
+
+    /** 安装后走完离开定时器，返回各种离开方式的调用情况 */
+    const installAndLeave = async (result: Awaited<ReturnType<typeof setupReady>>, opts = {}) => {
+      const replaceSpy = vi.spyOn(window.location, "replace").mockImplementation(() => {});
+      const backSpy = vi.spyOn(window.history, "back").mockImplementation(() => {});
+      vi.spyOn(window.history, "length", "get").mockReturnValue(2);
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          await result.current.install(opts);
+          await vi.advanceTimersByTimeAsync(800);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+      return { replaceSpy, backSpy };
+    };
+
+    it("扩展返回了安装完成页且页面可访问时，在当前标签页替换为该页，不再返回上一页", async () => {
+      const result = await setupReady();
+      (installCompleteClient.prepare as Mock).mockResolvedValueOnce(COMPLETE_PAGE);
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(COMPLETE_PAGE_HTML));
+
+      const { replaceSpy, backSpy } = await installAndLeave(result);
+
+      expect(installCompleteClient.prepare).toHaveBeenCalledWith("s-uuid");
+      expect(fetchSpy).toHaveBeenCalledWith(COMPLETE_PAGE, expect.objectContaining({ cache: "no-store" }));
+      expect(replaceSpy).toHaveBeenCalledWith(COMPLETE_PAGE);
+      expect(backSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["网络不通", () => Promise.reject(new TypeError("Failed to fetch"))],
+      ["页面返回错误状态", () => Promise.resolve(new Response(COMPLETE_PAGE_HTML, { status: 502 }))],
+      // 文档站对不存在的地址直接以 200 返回「找不到页面」，只看状态码会把用户带到 404 页
+      ["文档站还没有安装完成页（200 的找不到页面）", () => Promise.resolve(new Response(NOT_FOUND_HTML))],
+    ])("%s时照常返回上一页，不把用户带到报错页", async (_name, respond) => {
+      const result = await setupReady();
+      (installCompleteClient.prepare as Mock).mockResolvedValueOnce(COMPLETE_PAGE);
+      vi.spyOn(globalThis, "fetch").mockImplementation(respond);
+
+      const { replaceSpy, backSpy } = await installAndLeave(result);
+
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(backSpy).toHaveBeenCalledOnce();
+    });
+
+    it("向扩展查询安装完成页失败时照常返回上一页", async () => {
+      const result = await setupReady();
+      (installCompleteClient.prepare as Mock).mockRejectedValueOnce(new Error("sw unavailable"));
+      vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const { replaceSpy, backSpy } = await installAndLeave(result);
+
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(backSpy).toHaveBeenCalledOnce();
+    });
+
+    it("用户关闭了安装完成页时直接返回上一页，不访问文档站", async () => {
+      const result = await setupReady();
+      (installCompleteClient.prepare as Mock).mockResolvedValueOnce(undefined);
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+      const { replaceSpy, backSpy } = await installAndLeave(result);
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(backSpy).toHaveBeenCalledOnce();
+    });
+
+    it("选择安装后不关闭页面时不打开安装完成页", async () => {
+      const result = await setupReady();
+
+      const { replaceSpy } = await installAndLeave(result, { closeAfterInstall: false });
+
+      expect(installCompleteClient.prepare).not.toHaveBeenCalled();
+      expect(replaceSpy).not.toHaveBeenCalled();
+    });
+
+    it("更新已有脚本时不打开安装完成页", async () => {
+      window.history.replaceState({}, "", "/install.html?uuid=u1");
+      const metadata = { name: ["示例脚本"], version: ["2.0.0"], match: ["https://e.com/*"] };
+      (scriptClient.getInstallInfo as Mock).mockResolvedValue([
+        true,
+        { url: "https://e.com/x.user.js", code: "", uuid: "u1", userSubscribe: false, metadata, source: "user" },
+        {},
+      ]);
+      (getTempCode as Mock).mockResolvedValue("// new code");
+      (prepareScriptByCode as Mock).mockResolvedValue({
+        script: { ...makeAction(metadata), uuid: "s-uuid" },
+        oldScript: { metadata: { ...metadata, version: ["1.0.0"] } } as unknown as Script,
+        oldScriptCode: "// old code",
+      });
+      (scriptClient.install as Mock).mockResolvedValue(undefined);
+      const { result } = renderHook(() => useInstallData());
+      await waitFor(() => expect(result.current.state.status).toBe("ready"));
+
+      const { replaceSpy, backSpy } = await installAndLeave(result);
+
+      expect(installCompleteClient.prepare).not.toHaveBeenCalled();
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(backSpy).toHaveBeenCalledOnce();
     });
   });
 

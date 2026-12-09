@@ -1,6 +1,7 @@
 import type { Script } from "@App/app/repo/scripts";
 import {
   AgentClient,
+  InstallCompleteClient,
   LogClient,
   ExternalAccessClient,
   PermissionClient,
@@ -29,6 +30,7 @@ export const agentClient = new AgentClient(message);
 export const logClient = new LogClient(message);
 export const externalAccessClient = new ExternalAccessClient(message);
 export const networkRuleClient = new NetworkRuleClient(message);
+export const installCompleteClient = new InstallCompleteClient(message);
 
 export const fetchScriptList = async () => {
   return await scriptClient.getAllScripts();

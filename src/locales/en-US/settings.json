@@ -155,6 +155,8 @@
   "trash_retention_never": "Never",
   "trash_enabled": "Enable Trash",
   "trash_enabled_desc": "Deleted scripts go to Trash first and can be restored at any time. When disabled, deleting a script removes it permanently right away.",
+  "install_complete_page": "Show recommendations after install",
+  "install_complete_page_desc": "After a new script is installed, the current tab opens the install-complete page on the ScriptCat documentation site, showing the script you just installed and recommended scripts. When disabled, you go straight back to the original page.",
   "trash_retention_custom": "Custom",
   "trash_retention_days_unit": "days",
   "sync_view_logs": "View logs",

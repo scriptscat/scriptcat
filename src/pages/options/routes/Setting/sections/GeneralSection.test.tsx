@@ -200,3 +200,24 @@ describe("通用分区-回收站", () => {
     expect(screen.getByRole("spinbutton", { name: "自定义" })).toHaveValue(30);
   });
 });
+
+describe("通用分区-安装完成页", () => {
+  const mockConfig = (values: Record<string, unknown>) =>
+    get.mockImplementation((key: string) => Promise.resolve(values[key]));
+
+  it("未设置过时默认开启", async () => {
+    mockConfig({ language: "zh-CN" });
+    render(<GeneralSection register={() => () => {}} />);
+
+    expect(await screen.findByRole("switch", { name: "安装完成后显示推荐页" })).toBeChecked();
+  });
+
+  it("关闭开关后写入 install_complete_page=false", async () => {
+    mockConfig({ language: "zh-CN", install_complete_page: true });
+    render(<GeneralSection register={() => () => {}} />);
+
+    fireEvent.click(await screen.findByRole("switch", { name: "安装完成后显示推荐页" }));
+
+    expect(set).toHaveBeenCalledWith("install_complete_page", false);
+  });
+});

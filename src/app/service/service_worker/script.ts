@@ -67,7 +67,8 @@ import { EnableAgent } from "@App/app/const";
 import { TrashScriptDAO } from "@App/app/repo/trash_script";
 import type { TrashScript } from "@App/app/repo/trash_script";
 import { SubscribeDAO } from "@App/app/repo/subscribe";
-import { INSTALL_REDIRECT_RULE_ID_MIN, INTERNAL_DNR_PRIORITY, buildInstallGuardRules } from "./dnr_rule_ids";
+import { listenScriptInstallNavigation } from "./script_install_navigation";
+import { isSkillInstallUrl } from "@App/pkg/utils/script_install_url";
 
 export type TCheckScriptUpdateOption = Partial<
   { checkType: "user"; noUpdateCheck?: number } | ({ checkType: "system" } & Record<string, any>)
@@ -138,7 +139,69 @@ export class ScriptService {
   }
 
   listenerScriptInstall() {
-    // 初始化脚本安装监听
+    const installPageURL = chrome.runtime.getURL("src/install.html");
+    // 网页上的脚本链接：不抢原标签页，在新标签页打开安装页（与其他脚本管理器共存时原标签页交给对方）
+    // 安装页按地址自行加载：Skill 包走这条路，地址无效时也由它显示错误
+    const openInstallPageByAddress = (scriptUrl: string, openerTabId: number) =>
+      openInCurrentTab(`${installPageURL}?url=${scriptUrl}`, openerTabId);
+    const browserType = getBrowserType();
+    const navigation = listenScriptInstallNavigation(
+      {
+        open: async (scriptUrl, openerTabId) => {
+          // Skill 包由安装页按地址自行处理，不经后台预取
+          if (isSkillInstallUrl(scriptUrl)) {
+            await openInstallPageByAddress(scriptUrl, openerTabId);
+            return true;
+          }
+          const res = await this.openInstallPageByUrl(scriptUrl, { source: "user", byWebRequest: true }, openerTabId);
+          return res.success;
+        },
+        openInvalid: openInstallPageByAddress,
+      },
+      // DNR 响应头条件自 Chrome 128 起支持
+      { skill: EnableAgent, responseStage: !!browserType.chrome && browserType.chromeVersion >= 128 }
+    );
+
+    // 从安装入口（本地文件 / 中间页 #url=）解析出脚本地址并打开安装页
+    const openInstallFromEntry = (req: { url: string; tabId: number }) => {
+      let targetUrl: string;
+      // 判断是否为 file:///*/*.user.js 或 file:///*/*.skill.js（skill 仅 agent 启用时）
+      if (
+        req.url.startsWith("file://") &&
+        (req.url.endsWith(".user.js") || (EnableAgent && req.url.endsWith(".skill.js")))
+      ) {
+        targetUrl = req.url;
+      } else {
+        const reqUrl = new URL(req.url);
+        // 判断是否有hash
+        if (!reqUrl.hash) {
+          return undefined;
+        }
+        // 判断是否有url参数
+        const idx = reqUrl.hash.indexOf("url=");
+        if (idx < 0) {
+          return undefined;
+        }
+        // 获取url参数
+        targetUrl = reqUrl.hash.substring(idx + 4);
+      }
+      this.logger.with({ url: targetUrl }).debug("install script");
+      this.openInstallPageByUrl(targetUrl, { source: "user", byWebRequest: true }).finally(async () => {
+        try {
+          // 直接用 chrome.tabs.goBack，不再走 content script 消息通道：
+          // content.js 依赖 chrome.userScripts 注册，未开发者模式/脚本被禁用/命中黑名单时不会被注入，
+          // 消息发不到会静默失败；goBack 只依赖已必需的 tabs 权限，不受这些条件影响。
+          const currentTab = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+          // 仅针对用户自行点击安装、且仍停留在该标签的场景；用户若已切到其他标签，不应把后台标签拉回历史记录
+          if (currentTab?.[0]?.id === req.tabId) {
+            // 从中间页回退到原网页
+            await chrome.tabs.goBack(req.tabId);
+          }
+        } catch (e) {
+          console.error("chrome.tabs.goBack/query error:", e);
+        }
+      });
+    };
     chrome.webNavigation.onBeforeNavigate.addListener(
       (req: chrome.webNavigation.WebNavigationBaseCallbackDetails) => {
         const lastError = chrome.runtime.lastError;
@@ -146,84 +209,10 @@ export class ScriptService {
           console.error("chrome.runtime.lastError in chrome.webNavigation.onBeforeNavigate:", lastError);
           return;
         }
-        // 处理url, 实现安装脚本
-        let targetUrl: string;
-        // 判断是否为 file:///*/*.user.js 或 file:///*/*.skill.js（skill 仅 agent 启用时）
-        if (
-          req.url.startsWith("file://") &&
-          (req.url.endsWith(".user.js") || (EnableAgent && req.url.endsWith(".skill.js")))
-        ) {
-          targetUrl = req.url;
-        } else {
-          const reqUrl = new URL(req.url);
-          // 判断是否有hash
-          if (!reqUrl.hash) {
-            return undefined;
-          }
-          // 判断是否有url参数
-          const idx = reqUrl.hash.indexOf("url=");
-          if (idx < 0) {
-            return undefined;
-          }
-          // 获取url参数
-          targetUrl = reqUrl.hash.substring(idx + 4);
-        }
-        // 读取脚本url内容, 进行安装
-        const logger = this.logger.with({ url: targetUrl });
-        logger.debug("install script");
-        this.openInstallPageByUrl(targetUrl, { source: "user", byWebRequest: true })
-          .catch((e) => {
-            logger.error("install script error", Logger.E(e));
-            // 不再重定向当前url
-            chrome.declarativeNetRequest.updateDynamicRules(
-              {
-                removeRuleIds: [2],
-                addRules: [
-                  {
-                    id: 2,
-                    priority: INTERNAL_DNR_PRIORITY,
-                    action: {
-                      type: "allow" as chrome.declarativeNetRequest.RuleActionType,
-                    },
-                    condition: {
-                      regexFilter: targetUrl,
-                      resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-                      requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod],
-                    },
-                  },
-                ],
-              },
-              () => {
-                if (chrome.runtime.lastError) {
-                  console.error(
-                    "chrome.runtime.lastError in chrome.declarativeNetRequest.updateDynamicRules:",
-                    chrome.runtime.lastError
-                  );
-                }
-              }
-            );
-          })
-          .finally(async () => {
-            try {
-              // 直接用 chrome.tabs.goBack，不再走 content script 消息通道：
-              // content.js 依赖 chrome.userScripts 注册，未开发者模式/脚本被禁用/命中黑名单时不会被注入，
-              // 消息发不到会静默失败；goBack 只依赖已必需的 tabs 权限，不受这些条件影响。
-              const currentTab = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-              // 仅针对用户自行点击安装、且仍停留在该标签的场景；用户若已切到其他标签，不应把后台标签拉回历史记录
-              if (currentTab?.[0]?.id === req.tabId) {
-                // 回退到到安装页
-                await chrome.tabs.goBack(req.tabId);
-              }
-            } catch (e) {
-              console.error("chrome.tabs.goBack/query error:", e);
-            }
-          });
+        openInstallFromEntry(req);
       },
       {
         url: [
-          { schemes: ["http", "https"], hostEquals: "docs.scriptcat.org", pathPrefix: "/docs/script_installation/" },
-          { schemes: ["http", "https"], hostEquals: "docs.scriptcat.org", pathPrefix: "/en/docs/script_installation/" },
-          { schemes: ["http", "https"], hostEquals: "www.tampermonkey.net", pathPrefix: "/script_installation.php" },
           { schemes: ["file"], pathSuffix: ".user.js" },
           // Skill 安装入口仅在 agent 启用时拦截（正式版屏蔽）
           ...(EnableAgent
@@ -235,179 +224,40 @@ export class ScriptService {
         ],
       }
     );
-
-    // 兼容 chrome 内核 < 128 处理
-    const browserType = getBrowserType();
-    const addResponseHeaders = browserType.chrome && browserType.chromeVersion >= 128;
-    // Chrome 84+
-    const conditions: chrome.declarativeNetRequest.RuleCondition[] = [
-      {
-        regexFilter: "^([^?#]+?\\.user(\\.bg|\\.sub)?\\.js)", // Chrome 84+
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME], // Chrome 84+
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod], // Chrome 91+
-        isUrlFilterCaseSensitive: false, // Chrome 84+
-        excludedRequestDomains: ["github.com", "gitlab.com", "gitea.com", "bitbucket.org"], // Chrome 101+
-      },
-      {
-        regexFilter: "^(.+?\\.user(\\.bg|\\.sub)?\\.js&response-content-type=application%2Foctet-stream)",
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod], // Chrome 91+
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["githubusercontent.com"], // Chrome 101+
-      },
-      {
-        regexFilter:
-          "^(https?:\\/\\/github.com\\/[^\\s/?#]+\\/[^\\s/?#]+\\/releases/[^\\s/?#]+/download/[^?#]+?\\.user(\\.bg|\\.sub)?\\.js)",
-        // https://github.com/<user>/<repo>/releases/latest/download/file.user.js
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod], // Chrome 91+
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["github.com"], // Chrome 101+
-      },
-      {
-        regexFilter:
-          "^(https?:\\/\\/gitlab\\.com\\/[^\\s/?#]+\\/[^\\s/?#]+\\/-\\/raw\\/[a-z0-9_/.-]+\\/[^?#]+?\\.user(\\.bg|\\.sub)?\\.js)",
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod], // Chrome 91+
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["gitlab.com"], // Chrome 101+
-      },
-      {
-        regexFilter: "^(https?:\\/\\/github\\.com\\/[^\\/]+\\/[^\\/]+\\/releases\\/[^?#]+?\\.user(\\.bg|\\.sub)?\\.js)",
-        // https://github.com/<user>/<repo>/releases/latest/download/file.user.js
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod], // Chrome 91+
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["github.com"], // Chrome 101+
-      },
-      {
-        regexFilter: "^(https?://github.com/[^\\s/?#]+/[^\\s/?#]+/raw/[a-z]+/[^?#]+?.user(\\.bg|\\.sub)?.js)",
-        // https://github.com/<user>/<repo>/raw/refs/heads/main/.../file.user.js
-        // https://github.com/<user>/<repo>/raw/<branch>/.../file.user.js
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod], // Chrome 91+
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["github.com"], // Chrome 101+
-      },
-      {
-        regexFilter:
-          "^(https?://gitlab\\.com/[^\\s/?#]+/[^\\s/?#]+/-/raw/[a-z0-9_/.-]+/[^?#]+?\\.user(\\.bg|\\.sub)?\\.js)",
-        // https://gitlab.com/<user>/<repo>/-/raw/<branch>/.../file.user.js
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod],
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["gitlab.com"], // Chrome 101+
-      },
-      {
-        regexFilter:
-          "^(https?://gitea\\.com/[^\\s/?#]+/[^\\s/?#]+/raw/[a-z0-9_/.-]+/[^?#]+?\\.user(\\.bg|\\.sub)?\\.js)",
-        // https://gitea.com/<user>/<repo>/raw/<branch>/.../file.user.js
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod],
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["gitea.com"], // Chrome 101+
-      },
-      {
-        regexFilter:
-          "^(https?://bitbucket\\.org/[^\\s/?#]+/[^\\s/?#]+/raw/[a-z0-9_/.-]+/[^?#]+?\\.user(\\.bg|\\.sub)?\\.js)",
-        // https://bitbucket.org/<user>/<repo>/raw/<branch>/.../file.user.js
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod],
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["bitbucket.org"], // Chrome 101+
-      },
-      // Skill 包 (.cat.md) 安装检测，仅 agent 启用时拦截（正式版屏蔽）
-      ...(EnableAgent
-        ? [
-            {
-              regexFilter: "^([^?#]+?\\.cat\\.md)",
-              resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-              requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod],
-              isUrlFilterCaseSensitive: false,
-            },
-          ]
-        : []),
-    ];
-    const installPageURL = chrome.runtime.getURL("src/install.html");
-    for (const condition of conditions) {
-      Object.assign(condition, {
-        excludedTabIds: [chrome.tabs.TAB_ID_NONE],
-      });
-    }
-    // 必须在附加 responseHeaders 之前取条件：守卫要留在请求阶段，才能在用户的 block 短路请求之前放行。
-    const guardRules = buildInstallGuardRules(conditions);
-    const rules = conditions.map((condition, idx) => {
-      if (addResponseHeaders) {
-        Object.assign(condition, {
-          responseHeaders: [
-            {
-              header: "Content-Type",
-              values: [
-                "text/javascript*",
-                "application/javascript*",
-                "application/x-javascript*",
-                "text/html*",
-                "text/plain*",
-                "application/octet-stream*",
-                "application/force-download*",
-                "text/markdown*",
-              ],
-            },
-          ],
-        });
-      }
-      return {
-        id: INSTALL_REDIRECT_RULE_ID_MIN + idx,
-        priority: INTERNAL_DNR_PRIORITY,
-        action: {
-          type: "redirect" as chrome.declarativeNetRequest.RuleActionType,
-          redirect: {
-            // 直接 URL 入口不经过 UUID 暂存；byWebRequest 只在暂存链路中用于脚本身份匹配，
-            // 不能再作为安装页 history.back()/window.close() 的来源标记。
-            regexSubstitution: `${installPageURL}?url=\\1`,
-          },
-        },
-        condition: condition,
-      } as chrome.declarativeNetRequest.Rule;
-    });
-    // 重定向到脚本安装页
-    chrome.declarativeNetRequest.updateDynamicRules(
-      {
-        removeRuleIds: [1],
-      },
-      () => {
-        if (chrome.runtime.lastError) {
-          console.error(
-            "chrome.runtime.lastError in chrome.declarativeNetRequest.updateDynamicRules:",
-            chrome.runtime.lastError
-          );
+    // 中间页入口必须用 webRequest：被其他扩展的 DNR 重定向过来时不会再派发 webNavigation.onBeforeNavigate（#1738）
+    chrome.webRequest.onBeforeRequest.addListener(
+      (req: chrome.webRequest.OnBeforeRequestDetails) => {
+        const lastError = chrome.runtime.lastError;
+        if (lastError) {
+          console.error("chrome.runtime.lastError in chrome.webRequest.onBeforeRequest:", lastError);
+          return undefined;
         }
-      }
-    );
-    chrome.declarativeNetRequest.updateSessionRules(
-      {
-        removeRuleIds: [...guardRules.map((rule) => rule.id), ...rules.map((rule) => rule.id)],
-        addRules: [...guardRules, ...rules],
+        if (req.method !== "GET") return undefined;
+        // Tampermonkey 把脚本链接重定向到它的中间页：安装页已在识别到脚本链接时打开过
+        if (navigation.isRedirectedFromScript(req.tabId, req.url)) return undefined;
+        openInstallFromEntry(req);
+        return undefined;
       },
-      () => {
-        if (chrome.runtime.lastError) {
-          console.error(
-            "chrome.runtime.lastError in chrome.declarativeNetRequest.updateSessionRules:",
-            chrome.runtime.lastError
-          );
-        }
+      {
+        urls: [
+          "*://docs.scriptcat.org/docs/script_installation/*",
+          "*://docs.scriptcat.org/en/docs/script_installation/*",
+          "*://www.tampermonkey.net/script_installation.php*",
+        ],
+        types: ["main_frame"],
       }
     );
   }
 
   public async openInstallPageByUrl(
     url: string,
-    options: { source: InstallSource; byWebRequest?: boolean }
+    options: { source: InstallSource; byWebRequest?: boolean },
+    openerTabId?: number
   ): Promise<{ success: boolean; msg: string }> {
     try {
       const installPageUrl = await this.getInstallPageUrl(url, options);
       if (!installPageUrl) throw new Error("getInstallPageUrl failed");
-      await openInCurrentTab(installPageUrl);
+      await openInCurrentTab(installPageUrl, openerTabId);
       return { success: true, msg: "" };
     } catch (err: any) {
       this.logger.error("open install page failed", { source: options.source }, Logger.E(err));

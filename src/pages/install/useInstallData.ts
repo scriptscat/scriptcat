@@ -12,7 +12,13 @@ import { nextTimeDisplay } from "@App/pkg/utils/cron";
 import { prettyUrl } from "@App/pkg/utils/url-utils";
 import { formatBytes } from "@App/pkg/utils/utils";
 import { i18nName, i18nDescription } from "@App/locales/locales";
-import { scriptClient, subscribeClient, agentClient, externalAccessClient } from "@App/pages/store/features/script";
+import {
+  scriptClient,
+  subscribeClient,
+  agentClient,
+  externalAccessClient,
+  installCompleteClient,
+} from "@App/pages/store/features/script";
 import type { SkillConfigField } from "@App/app/service/agent/core/types";
 import { loadHandle } from "@App/pkg/utils/filehandle-db";
 import { startFileTrack, unmountFileTrack, type FTInfo } from "@App/pkg/utils/file-tracker";
@@ -164,7 +170,7 @@ const buildScriptInfo = (uuid: string, code: string, url: string, metadata: SCMe
 // 旧值 300ms 短于一次视觉确认所需，用户只会看到一道残影（#1669）。
 const LEAVE_DELAY_MS = 700;
 
-// 安装页可能是 ScriptCat 新建的独立标签，也可能由 declarativeNetRequest 接管用户原标签。
+// 安装页通常由 ScriptCat 新建在独立标签里，也可能是网页直接在原标签打开的 `?url=` 入口。
 // 前者由 chrome.tabs.create 创建且没有可返回的安装历史，后者才可能有上一页；
 // 因此只需用 history.length 区分返回与关闭，不要让入口标记承担第二种语义。
 // install()/close() 等可能在短时间内被重复触发(如用户连续点击、close 与 install 的
@@ -182,6 +188,32 @@ const leaveInstallPage = () => {
       window.close();
     }
   });
+};
+
+// 安装完成页在文档站上，换过去之前先确认它真的可用：网络不通时只会停在浏览器的报错页；
+// 而文档站对不存在的地址会以 200 返回「找不到页面」，状态码分辨不出来，所以要求页面带上这个标记。
+const COMPLETE_PAGE_PROBE_TIMEOUT_MS = 2000;
+const COMPLETE_PAGE_MARKER = "scriptcat-install-complete";
+const resolveInstallCompletePage = async (uuid: string): Promise<string | undefined> => {
+  const url = await installCompleteClient.prepare(uuid);
+  if (!url) return undefined;
+  try {
+    const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(COMPLETE_PAGE_PROBE_TIMEOUT_MS) });
+    return res.ok && (await res.text()).includes(COMPLETE_PAGE_MARKER) ? url : undefined;
+  } catch {
+    // 探测失败即视为不可访问，交给调用方走原来的离开方式
+    return undefined;
+  }
+};
+
+const leaveToInstallCompletePage = (uuid: string) => {
+  // 查询与停留计时同时开始；失败处理必须立即挂上，不能等停留结束，否则查询失败会先被当成未处理的 rejection
+  const completePage = resolveInstallCompletePage(uuid).catch((e) => {
+    console.error("prepare install complete page failed", e);
+    return undefined;
+  });
+  const stay = new Promise((resolve) => setTimeout(resolve, LEAVE_DELAY_MS));
+  void Promise.all([completePage, stay]).then(([url]) => (url ? window.location.replace(url) : leaveInstallPage()));
 };
 
 let keepAliveTimer: ReturnType<typeof setInterval> | undefined;
@@ -334,7 +366,7 @@ export function useInstallData(): UseInstallData {
           info.code = code;
           await loadFromInfo(info, !!cached?.[0], cached?.[2] || {});
         } else if (rawUrl) {
-          // .cat.md URL → Skill 安装流程(DNR 把 *.cat.md 重定向到安装页),不走脚本解析;仅 agent 启用时
+          // .cat.md URL → Skill 安装流程(后台识别到 *.cat.md 链接后按地址打开安装页),不走脚本解析;仅 agent 启用时
           if (EnableAgent && /\.cat\.md(\?|#|$)/i.test(rawUrl)) {
             const uuid = await agentClient.prepareSkillFromUrl(rawUrl);
             if (cancelled) return;
@@ -369,7 +401,7 @@ export function useInstallData(): UseInstallData {
           });
           const metadata = parseMetadata(code);
           if (!metadata) throw new Error(t("install:script_info_load_failed"));
-          // ?url= 只由 DNR 拦截网页上的脚本链接产生，属于网页来源：需要按下载地址认出上游已改名的旧脚本，
+          // ?url= 是网页上的脚本链接直接进入安装页的入口，属于网页来源：需要按下载地址认出上游已改名的旧脚本，
           // 否则会被当成新脚本重复安装(#1785)。该标记只参与身份匹配；安装页离开方式统一由
           // history.length 决定，不要为此重新添加 query 标记。
           await loadFromInfo(buildScriptInfo(uuidv4(), code, parsed.href, metadata), false, { byWebRequest: true });
@@ -460,6 +492,10 @@ export function useInstallData(): UseInstallData {
             closing: closeAfterInstall,
           },
         });
+        if (closeAfterInstall && kind === "install") {
+          leaveToInstallCompletePage(script.uuid);
+          return;
+        }
       }
       if (closeAfterInstall) setTimeout(() => leaveInstallPage(), LEAVE_DELAY_MS);
     } catch (e) {

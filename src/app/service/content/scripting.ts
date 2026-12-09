@@ -86,6 +86,9 @@ export default class ScriptingRuntime {
     });
 
     forwardMessage("serviceWorker", "script/isInstalled", this.server, this.senderToExt);
+    forwardMessage("serviceWorker", "installComplete/getInfo", this.server, this.senderToExt);
+    forwardMessage("serviceWorker", "installComplete/getEnabled", this.server, this.senderToExt);
+    forwardMessage("serviceWorker", "installComplete/setEnabled", this.server, this.senderToExt);
     forwardMessage(
       "serviceWorker",
       "runtime/gmApi",
