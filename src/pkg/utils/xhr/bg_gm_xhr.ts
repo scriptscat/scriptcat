@@ -493,6 +493,8 @@ export class BgGMXhr {
   do() {
     this.bgXhrRequestFn().catch((e: any) => {
       this.abort?.();
+      // 请求未能发出时不会有 loadend，在这里收尾以释放 DNR 规则和 gate 占位
+      this.onloaded?.();
       console.error(e);
     });
     this.msgConn.onDisconnect(this.handleDisconnect);

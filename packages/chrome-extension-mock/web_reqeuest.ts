@@ -10,6 +10,12 @@ export default class WebRequest {
     },
   };
 
+  onSendHeaders = {
+    addListener: () => {
+      // TODO
+    },
+  };
+
   onHeadersReceived = {
     addListener: () => {
       // TODO

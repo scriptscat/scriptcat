@@ -20,6 +20,13 @@ export const normalizeBackgroundRequestUrl = (url: string) => {
   return `${u.origin}${u.pathname}${u.search}`;
 };
 
+/**
+ * DNR 的 urlFilter 默认按子串匹配，`https://a.test/x` 也会命中 `https://a.test/x?page=2`。
+ * 用 `|` 锚定首尾只匹配这一个 URL；URL 中间的 `|` 在 urlFilter 语法里是锚点，改用通配 `*` 匹配。
+ * Chrome 的 DNR 按含用户信息与 fragment 的完整 URL 匹配，所以用规范化的 href，而不是 normalizeBackgroundRequestUrl。
+ */
+export const exactUrlFilter = (url: string) => `|${new URL(url).href.replaceAll("|", "*")}|`;
+
 export type IWebRequestDetails = {
   /** The value 0 indicates that the request happens in the main frame; a positive value indicates the ID of a subframe in which the request happens. If the document of a (sub-)frame is loaded (`type` is `main_frame` or `sub_frame`), `frameId` indicates the ID of this frame, not the ID of the outer frame. Frame IDs are unique within a tab. */
   frameId: number;

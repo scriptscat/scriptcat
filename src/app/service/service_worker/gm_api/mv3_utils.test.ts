@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { ChromiumHeaderMarkerLinker, FirefoxWebRequestLinker, normalizeBackgroundRequestUrl } from "./mv3_utils";
+import {
+  ChromiumHeaderMarkerLinker,
+  FirefoxWebRequestLinker,
+  exactUrlFilter,
+  normalizeBackgroundRequestUrl,
+} from "./mv3_utils";
 import { scXhrRequests } from "./gm_xhr";
 
 describe("GM XHR request linker", () => {
@@ -25,6 +30,14 @@ describe("GM XHR request linker", () => {
     expect(normalizeBackgroundRequestUrl("https://user:pass@example.com/api/search?a=4&q=two")).toBe(
       "https://example.com/api/search?a=4&q=two"
     );
+  });
+
+  it("DNR urlFilter 首尾锚定到规范化后的完整 URL，不再按子串命中更长的 URL", () => {
+    expect(exactUrlFilter("https://user:pass@Example.com:443/api?q=1#frag")).toBe(
+      "|https://user:pass@example.com/api?q=1#frag|"
+    );
+    // URL 中间的 | 在 urlFilter 语法里是锚点，改用通配 * 匹配
+    expect(exactUrlFilter("https://example.com/a?x=1|2")).toBe("|https://example.com/a?x=1*2|");
   });
 
   it("adds Chromium marker header before the request is sent", () => {
