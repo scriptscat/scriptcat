@@ -449,9 +449,9 @@ export class PopupService {
    * 标签页无关，必须先于注入证据 —— 注入证据只是「本 tab 曾经报到过」，页面刷新与关开关都
    * 不会让它失效，用它去否定全局状态会使同一开关状态下老标签页没提示、新标签页有提示。
    * 其余情况以「本 tab 有没有 content script 报到」为准 —— 它是运行时证据，
-   * 比协议白名单准（企业策略、扩展商店等都拦不住白名单）。file:// 的权限查询只用来
-   * 给未注入的情况一个更准确的原因，不能反过来否定已经注入成功的事实（Firefox 上该
-   * 查询与实际可注入性并不总是一致）。
+   * 比协议白名单准（企业策略、扩展商店等都拦不住白名单）。file:// 与站点访问权限的查询
+   * 只用来给未注入的情况一个更准确的原因，不能反过来否定已经注入成功的事实（Firefox 上
+   * 文件访问查询与实际可注入性并不总是一致）。
    */
   private async getPageStatus(tabId: number, url: string): Promise<TPopupPageStatus> {
     const kind = getPageAccessKind(url);
@@ -468,7 +468,7 @@ export class PopupService {
     if (isExtensionStoreUrl(url)) return "restricted";
     if (kind === "file" && !(await chrome.extension.isAllowedFileSchemeAccess())) return "file-access-denied";
     // 浏览器可把 host_permissions 收回（如 Edge 更新后），此时 chrome.userScripts 注册的脚本不会注入该站点（#1873）。
-    if (kind === "web" && !(await chrome.permissions.contains({ origins: [`${new URL(url).origin}/*`] }))) {
+    if (kind === "web" && !(await chrome.permissions.contains({ origins: [`${toOrigin(url)}/*`] }))) {
       return "site-access-denied";
     }
     return "not-injected";
