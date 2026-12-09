@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { matchScriptInstallUrl } from "./script_install_url";
+import { matchScriptInstallUrl, scriptInstallUrlRules } from "./script_install_url";
 
 const match = (url: string, skill = false) => matchScriptInstallUrl(url, { skill });
 
@@ -60,5 +60,14 @@ describe("matchScriptInstallUrl 判断页面导航是否为脚本安装链接", 
   it("Skill 包只在启用 Agent 时识别", () => {
     expect(match("https://e.com/s.cat.md?x=1", true)).toBe("https://e.com/s.cat.md");
     expect(match("https://e.com/s.cat.md", false)).toBeUndefined();
+  });
+});
+
+describe("scriptInstallUrlRules 供 DNR 使用的同一份规则", () => {
+  it("正则只用 RE2 支持的写法（不含环视），Skill 规则只在启用 Agent 时给出", () => {
+    const withSkill = scriptInstallUrlRules({ skill: true });
+    const without = scriptInstallUrlRules({ skill: false });
+    expect(withSkill.length).toBe(without.length + 1);
+    for (const rule of withSkill) expect(rule.pattern).not.toMatch(/\(\?<?[=!]/);
   });
 });

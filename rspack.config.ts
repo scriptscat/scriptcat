@@ -229,6 +229,12 @@ export default {
       chunks: ["install"],
     }),
     new rspack.HtmlRspackPlugin({
+      filename: `${dist}/ext/src/install_landing.html`,
+      template: `${src}/pages/install_landing.html`,
+      minify: true,
+      chunks: [],
+    }),
+    new rspack.HtmlRspackPlugin({
       filename: `${dist}/ext/src/import.html`,
       template: `${src}/pages/import.html`,
       inject: "head",

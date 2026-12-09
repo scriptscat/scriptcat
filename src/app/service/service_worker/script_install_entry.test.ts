@@ -45,14 +45,13 @@ const matchRequestFilter = (url: string, filter: chrome.webRequest.RequestFilter
 
 const installFakeBrowserEvents = () => {
   const nav: Record<string, Listener[]> = { onBeforeNavigate: [], onCommitted: [] };
-  const req: Record<string, Listener[]> = { onBeforeRequest: [], onBeforeRedirect: [], onHeadersReceived: [] };
+  const req: Record<string, Listener[]> = { onBeforeRequest: [], onBeforeRedirect: [] };
   const event = (bucket: Listener[]) => ({
     addListener: (callback: (details: any) => void, filter?: any) => bucket.push({ callback, filter }),
   });
   const originals = {
     webNavigation: Object.getOwnPropertyDescriptor(chrome, "webNavigation"),
     webRequest: Object.getOwnPropertyDescriptor(chrome, "webRequest"),
-    downloads: Object.getOwnPropertyDescriptor(chrome, "downloads"),
   };
   Object.defineProperty(chrome, "webNavigation", {
     configurable: true,
@@ -60,13 +59,8 @@ const installFakeBrowserEvents = () => {
   });
   Object.defineProperty(chrome, "webRequest", {
     configurable: true,
-    value: {
-      onBeforeRequest: event(req.onBeforeRequest),
-      onBeforeRedirect: event(req.onBeforeRedirect),
-      onHeadersReceived: event(req.onHeadersReceived),
-    },
+    value: { onBeforeRequest: event(req.onBeforeRequest), onBeforeRedirect: event(req.onBeforeRedirect) },
   });
-  Object.defineProperty(chrome, "downloads", { configurable: true, value: { onCreated: event([]) } });
 
   const fireNav = (name: string, details: { tabId: number; url: string }) => {
     for (const l of nav[name]) {
@@ -92,6 +86,16 @@ const installFakeBrowserEvents = () => {
       fireReq("onBeforeRequest", { tabId, url: from });
       fireReq("onBeforeRedirect", { tabId, url: from, redirectUrl: to });
       fireReq("onBeforeRequest", { tabId, url: to });
+    },
+    /** 打开 from 时被脚本猫自己的规则改到落地页 */
+    navigateToLanding(tabId: number, from: string) {
+      fireNav("onBeforeNavigate", { tabId, url: from });
+      fireReq("onBeforeRequest", { tabId, url: from });
+      fireReq("onBeforeRedirect", {
+        tabId,
+        url: from,
+        redirectUrl: chrome.runtime.getURL("/src/install_landing.html"),
+      });
     },
     restore() {
       for (const [key, descriptor] of Object.entries(originals)) {
@@ -146,6 +150,18 @@ describe("ScriptService.listenerScriptInstall —— 安装入口只负责打开
       expect(openInstallPage).toHaveBeenCalledWith(SCRIPT_URL, { source: "user", byWebRequest: true }, 1);
     });
 
+    it("原标签页已改到落地页而地址不是有效脚本时，在新标签页打开显示错误的安装页", async () => {
+      openInstallPage.mockResolvedValueOnce({ success: false, msg: "not a userscript" });
+      service.listenerScriptInstall();
+      browser.navigateToLanding(1, SCRIPT_URL);
+      await vi.waitFor(() =>
+        expect(h.openInCurrentTab).toHaveBeenCalledWith(
+          `${chrome.runtime.getURL("src/install.html")}?url=${SCRIPT_URL}`,
+          1
+        )
+      );
+    });
+
     it.runIf(EnableAgent)("Skill 包交给安装页按地址处理，同样在新标签页打开", () => {
       service.listenerScriptInstall();
       browser.navigate(1, "https://example.com/demo.cat.md");
@@ -182,13 +198,16 @@ describe("ScriptService.listenerScriptInstall —— 安装入口只负责打开
     });
   });
 
-  it("不再用 DNR 重定向安装：不注册也不改动任何 DNR 规则", async () => {
+  it("只注册把脚本链接改到落地页的会话规则，不动动态规则", async () => {
     const dynamic = vi.spyOn(chrome.declarativeNetRequest, "updateDynamicRules");
     const session = vi.spyOn(chrome.declarativeNetRequest, "updateSessionRules");
 
     service.listenerScriptInstall();
 
     expect(dynamic).not.toHaveBeenCalled();
-    expect(session).not.toHaveBeenCalled();
+    expect(session).toHaveBeenCalledTimes(1);
+    const { addRules = [] } = session.mock.calls[0][0];
+    expect(addRules.length).toBeGreaterThan(0);
+    expect(addRules.every((rule) => rule.action.redirect?.extensionPath === "/src/install_landing.html")).toBe(true);
   });
 });

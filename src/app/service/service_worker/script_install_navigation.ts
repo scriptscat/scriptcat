@@ -1,43 +1,134 @@
-import { matchScriptInstallUrl } from "@App/pkg/utils/script_install_url";
+import { matchScriptInstallUrl, scriptInstallUrlRules } from "@App/pkg/utils/script_install_url";
+import {
+  INSTALL_ALLOW_RULE_ID_MAX,
+  INSTALL_ALLOW_RULE_ID_MIN,
+  INSTALL_REDIRECT_RULE_ID_MIN,
+  INTERNAL_DNR_PRIORITY,
+} from "./dnr_rule_ids";
 
-// 超过这个时间还没提交 / 下载的记录视为这次导航已经结束
+// 超过这个时间还没提交的记录视为这次导航已经结束
 const PENDING_TTL_MS = 60_000;
 
+const LANDING_PATH = "/src/install_landing.html";
+
+// 只有浏览器会当成文本显示或下载的响应才改到落地页；其余类型（图片、JSON 等）说明这个地址并不是脚本
+const SCRIPT_CONTENT_TYPES = [
+  "text/javascript*",
+  "application/javascript*",
+  "application/x-javascript*",
+  "text/html*",
+  "text/plain*",
+  "application/octet-stream*",
+  "application/force-download*",
+  "text/markdown*",
+];
+
 type PendingInstall = {
-  /** 这次导航最初请求的地址（下载记录的 url 字段是它） */
-  firstUrl: string;
-  /** 标签页当前正在加载的地址；被其他扩展重定向走后置空，表示原标签页已交给对方 */
+  scriptUrl: string;
+  /** 标签页当前正在加载的地址；被改到落地页或被其他扩展重定向走后置空 */
   loadingUrl?: string;
   /** 被其他扩展重定向去的地址（例如 Tampermonkey 的中间页） */
   redirectedTo?: string;
-  /** 浏览器自己拿到的响应已表明是脚本文本 */
-  scriptResponse?: boolean;
   time: number;
   opened: Promise<boolean>;
 };
 
 const withoutHash = (url: string) => url.split("#")[0];
 
-// 浏览器会把这些类型当文本直接显示；网页（text/html）不在其中，要等确认是有效脚本再动
-const SCRIPT_CONTENT_TYPE = /^\s*(?:(?:text|application)\/(?:x-)?javascript|text\/plain|text\/markdown)\b/i;
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const logSessionRulesError = () => {
+  if (chrome.runtime.lastError) {
+    console.error(
+      "chrome.runtime.lastError in chrome.declarativeNetRequest.updateSessionRules:",
+      chrome.runtime.lastError
+    );
+  }
+};
 
 /**
- * 观察主框架里的脚本链接导航：在新标签页打开脚本猫的安装页，不抢原标签页。
+ * 网页上的脚本链接：在新标签页打开脚本猫的安装页，原标签页不露出脚本源码。
  *
- * 原标签页由谁处理就交给谁：被其他脚本管理器重定向或替换（Tampermonkey 的中间页、Violentmonkey 的确认页）时不动它；
- * 没有其他管理器时浏览器会自己加载脚本——当成文本显示就退回原网页，当成附件下载就取消这次下载。
+ * - DNR 把原标签页就地改到一个空白落地页，落地页一提交就退回原网页，浏览器不会显示或下载脚本。
+ *   规则带响应头条件，在所有扩展的请求阶段规则之后才裁决：Tampermonkey 在请求阶段重定向到它的中间页时由它接手，
+ *   Violentmonkey 随后把落地页换成它的确认页也无妨——安装页始终由观察到的这次导航在新标签页打开，不和谁抢原标签页。
+ * - 规则没拦下、浏览器自己显示了脚本时（例如服务器重定向到看不出是脚本的地址），等安装页打开后再退回。
  *
- * @param open 打开安装页，返回是否成功（地址不是有效脚本时为 false，此时原标签页与下载都保持原样）
+ * @param handlers.open 打开安装页，返回是否成功（地址不是有效脚本时为 false）
+ * @param handlers.openInvalid 原标签页已改到落地页而地址不是有效脚本时，打开显示错误的安装页
+ * @param options.responseStage 浏览器是否支持 DNR 响应头条件（Chrome 128+）；不支持时退回请求阶段规则
  */
 export function listenScriptInstallNavigation(
-  open: (scriptUrl: string, openerTabId: number) => Promise<boolean>,
-  options: { skill: boolean }
+  handlers: {
+    open: (scriptUrl: string, openerTabId: number) => Promise<boolean>;
+    openInvalid: (scriptUrl: string, openerTabId: number) => Promise<unknown>;
+  },
+  options: { skill: boolean; responseStage: boolean }
 ) {
+  const landingUrl = chrome.runtime.getURL(LANDING_PATH);
+  const isLanding = (url: string) => withoutHash(url).startsWith(landingUrl);
   const pending = new Map<number, PendingInstall>();
-  // 提前退回后发现不是有效脚本、又前进回去恢复显示的标签页 → 脚本地址。前进那次重新加载不能再当成新的安装，
-  // 否则会校验失败、退回、前进反复循环。该标签页的下一个请求就消费掉它：前进若赶在退回提交前发出，
-  // Chrome 会中止那次退回（发出被中止的请求）而不再加载脚本，同样就此清除
-  const restoring = new Map<number, string>();
+
+  const rules = scriptInstallUrlRules(options).map(
+    (rule, idx): chrome.declarativeNetRequest.Rule => ({
+      id: INSTALL_REDIRECT_RULE_ID_MIN + idx,
+      priority: INTERNAL_DNR_PRIORITY,
+      action: {
+        type: "redirect" as chrome.declarativeNetRequest.RuleActionType,
+        redirect: { extensionPath: LANDING_PATH },
+      },
+      condition: {
+        regexFilter: rule.pattern,
+        isUrlFilterCaseSensitive: false,
+        requestDomains: rule.domains,
+        excludedRequestDomains: rule.excludedDomains,
+        resourceTypes: ["main_frame" as chrome.declarativeNetRequest.ResourceType],
+        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod],
+        excludedTabIds: [chrome.tabs.TAB_ID_NONE],
+        ...(options.responseStage
+          ? { responseHeaders: [{ header: "Content-Type", values: SCRIPT_CONTENT_TYPES }] }
+          : {}),
+      },
+    })
+  );
+  chrome.declarativeNetRequest.updateSessionRules(
+    { removeRuleIds: rules.map((rule) => rule.id), addRules: rules },
+    logSessionRulesError
+  );
+
+  // 确认不是脚本的地址 → 放行规则 ID。本次会话不再把它改到落地页：其他脚本管理器发现无效后会把标签页导回原地址显示原文，
+  // 用户再次打开时也该看到原文，而不是又被退回、再弹一次错误
+  const allowedUrls = new Map<string, number>();
+  const stopRedirecting = (url: string) => {
+    if (allowedUrls.has(url)) return false;
+    let id = INSTALL_ALLOW_RULE_ID_MIN + allowedUrls.size;
+    if (id > INSTALL_ALLOW_RULE_ID_MAX) {
+      // 满了就复用最早那条
+      const [oldestUrl, oldestId] = allowedUrls.entries().next().value!;
+      allowedUrls.delete(oldestUrl);
+      id = oldestId;
+    }
+    allowedUrls.set(url, id);
+    chrome.declarativeNetRequest.updateSessionRules(
+      {
+        removeRuleIds: [id],
+        addRules: [
+          {
+            id,
+            // 高于改到落地页的规则；请求阶段的放行同样使响应阶段的重定向失效
+            priority: INTERNAL_DNR_PRIORITY + 1,
+            action: { type: "allow" as chrome.declarativeNetRequest.RuleActionType },
+            condition: {
+              regexFilter: `^${escapeRegExp(url)}$`,
+              resourceTypes: ["main_frame" as chrome.declarativeNetRequest.ResourceType],
+            },
+          },
+        ],
+      },
+      logSessionRulesError
+    );
+    return true;
+  };
 
   const prune = (now: number) => {
     for (const [tabId, entry] of pending) {
@@ -45,18 +136,16 @@ export function listenScriptInstallNavigation(
     }
   };
 
-  // 退回前再确认一次：标签页仍停在脚本本身才退，期间被别的扩展或用户带走就不动
-  const leaveScriptPage = async (tabId: number, scriptPageUrl: string): Promise<"back" | "closed" | undefined> => {
+  // 离开前再确认一次：标签页仍停在这个页面才退，期间被别的扩展或用户带走就不动
+  const leave = async (tabId: number, url: string) => {
     // 标签页已被关闭时 get 会失败，同样不需要再处理
     const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-    if (!tab?.url || withoutHash(tab.url) !== withoutHash(scriptPageUrl)) return undefined;
+    if (!tab?.url || withoutHash(tab.url) !== withoutHash(url)) return;
     try {
       await chrome.tabs.goBack(tabId);
-      return "back";
     } catch {
       // 没有可退的网页：这个标签页是专为打开脚本链接而新开的
       await chrome.tabs.remove(tabId);
-      return "closed";
     }
   };
 
@@ -68,11 +157,6 @@ export function listenScriptInstallNavigation(
         return undefined;
       }
       if (details.method !== "GET" || details.tabId < 0) return undefined;
-      const restoringUrl = restoring.get(details.tabId);
-      if (restoringUrl !== undefined) {
-        restoring.delete(details.tabId);
-        if (restoringUrl === withoutHash(details.url)) return undefined;
-      }
       const entry = pending.get(details.tabId);
       // 同一次导航的重定向续请求
       if (entry && entry.loadingUrl === details.url) return undefined;
@@ -81,10 +165,10 @@ export function listenScriptInstallNavigation(
       const now = Date.now();
       prune(now);
       pending.set(details.tabId, {
-        firstUrl: details.url,
+        scriptUrl,
         loadingUrl: details.url,
         time: now,
-        opened: open(scriptUrl, details.tabId),
+        opened: handlers.open(scriptUrl, details.tabId),
       });
       return undefined;
     },
@@ -100,6 +184,18 @@ export function listenScriptInstallNavigation(
       }
       const entry = pending.get(details.tabId);
       if (!entry || entry.loadingUrl !== details.url) return;
+      if (isLanding(details.redirectUrl)) {
+        entry.loadingUrl = undefined;
+        // 原标签页什么也不会显示，地址无效时得另外告诉用户
+        const { scriptUrl } = entry;
+        const requestUrl = details.url;
+        entry.opened
+          .then((ok) =>
+            ok || !stopRedirecting(requestUrl) ? undefined : handlers.openInvalid(scriptUrl, details.tabId)
+          )
+          .catch((e) => console.error("open invalid install page failed", e));
+        return;
+      }
       // 服务器的重定向（带 ip）或 HSTS 之类仍指向脚本的内部重定向：标签页还在加载这个脚本，继续跟随；
       // 其余的内部重定向来自其他扩展（Tampermonkey 的 DNR 重定向到它的中间页），原标签页交给对方
       const followed = !!details.ip || !!matchScriptInstallUrl(details.redirectUrl, options);
@@ -109,23 +205,6 @@ export function listenScriptInstallNavigation(
     { urls: ["http://*/*", "https://*/*"], types: ["main_frame"] }
   );
 
-  chrome.webRequest.onHeadersReceived.addListener(
-    (details) => {
-      const lastError = chrome.runtime.lastError;
-      if (lastError) {
-        console.error("chrome.runtime.lastError in chrome.webRequest.onHeadersReceived:", lastError);
-        return undefined;
-      }
-      const entry = pending.get(details.tabId);
-      if (!entry || entry.loadingUrl !== details.url) return undefined;
-      const contentType = details.responseHeaders?.find((h) => h.name.toLowerCase() === "content-type")?.value;
-      entry.scriptResponse = details.statusCode === 200 && !!contentType && SCRIPT_CONTENT_TYPE.test(contentType);
-      return undefined;
-    },
-    { urls: ["http://*/*", "https://*/*"], types: ["main_frame"] },
-    ["responseHeaders"]
-  );
-
   chrome.webNavigation.onCommitted.addListener((details) => {
     const lastError = chrome.runtime.lastError;
     if (lastError) {
@@ -133,48 +212,20 @@ export function listenScriptInstallNavigation(
       return;
     }
     if (details.frameId !== 0) return;
-    const entry = pending.get(details.tabId);
-    if (!entry) return;
-    pending.delete(details.tabId);
-    if (!entry.loadingUrl || withoutHash(details.url) !== withoutHash(entry.loadingUrl)) return;
-    const { tabId, url: scriptPageUrl } = details;
-    const handle = entry.scriptResponse
-      ? // 已确认是脚本文本：立即退回，缩短源码露出的时间；若最终不是有效脚本（安装页没打开），再前进回去
-        leaveScriptPage(tabId, scriptPageUrl).then(async (left) => {
-          if (left !== "back" || (await entry.opened)) return;
-          restoring.set(tabId, withoutHash(scriptPageUrl));
-          await chrome.tabs.goForward(tabId);
-        })
-      : entry.opened.then((ok) => (ok ? leaveScriptPage(tabId, scriptPageUrl) : undefined));
-    handle.catch((e) => console.error("leave script page failed", e));
-  });
-
-  chrome.downloads.onCreated.addListener((item) => {
-    const lastError = chrome.runtime.lastError;
-    if (lastError) {
-      console.error("chrome.runtime.lastError in chrome.downloads.onCreated:", lastError);
-      return;
-    }
-    for (const [tabId, entry] of pending) {
-      if (item.url !== entry.firstUrl && item.finalUrl !== entry.loadingUrl) continue;
+    const { tabId, url } = details;
+    // 落地页没有内容，任何时候提交（包括前进回来）都立即离开，不等安装页
+    if (isLanding(url)) {
       pending.delete(tabId);
-      // 先暂停，确定是有效脚本、安装页已打开后再取消，避免误删用户真正想要的文件
-      const handle = async () => {
-        // 文件很小时暂停前就已下载完，pause 会失败；不影响后面按实际状态处理
-        await chrome.downloads.pause(item.id).catch(() => undefined);
-        const ok = await entry.opened;
-        const [current] = await chrome.downloads.search({ id: item.id });
-        if (!ok) {
-          if (current?.state === "in_progress") await chrome.downloads.resume(item.id);
-          return;
-        }
-        if (current?.state === "complete") await chrome.downloads.removeFile(item.id);
-        else await chrome.downloads.cancel(item.id);
-        await chrome.downloads.erase({ id: item.id });
-      };
-      handle().catch((e) => console.error("handle script download failed", e));
+      leave(tabId, url).catch((e) => console.error("leave install landing page failed", e));
       return;
     }
+    const entry = pending.get(tabId);
+    if (!entry) return;
+    pending.delete(tabId);
+    if (!entry.loadingUrl || withoutHash(url) !== withoutHash(entry.loadingUrl)) return;
+    entry.opened
+      .then((ok) => (ok ? leave(tabId, url) : undefined))
+      .catch((e) => console.error("leave script page failed", e));
   });
 
   return {

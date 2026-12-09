@@ -3,7 +3,13 @@ import { uuidv4 } from "@App/pkg/utils/uuid";
 import type { Group } from "@Packages/message/server";
 import Logger from "@App/app/logger/logger";
 import LoggerCore from "@App/app/logger/core";
-import { checkSilenceUpdate, getStorageName, openInCurrentTab, stringMatching } from "@App/pkg/utils/utils";
+import {
+  checkSilenceUpdate,
+  getBrowserType,
+  getStorageName,
+  openInCurrentTab,
+  stringMatching,
+} from "@App/pkg/utils/utils";
 import { ltever } from "@App/pkg/utils/semver";
 import type {
   SCMetadata,
@@ -110,17 +116,25 @@ export class ScriptService {
   listenerScriptInstall() {
     const installPageURL = chrome.runtime.getURL("src/install.html");
     // 网页上的脚本链接：不抢原标签页，在新标签页打开安装页（与其他脚本管理器共存时原标签页交给对方）
+    // 安装页按地址自行加载：Skill 包走这条路，地址无效时也由它显示错误
+    const openInstallPageByAddress = (scriptUrl: string, openerTabId: number) =>
+      openInCurrentTab(`${installPageURL}?url=${scriptUrl}`, openerTabId);
+    const browserType = getBrowserType();
     const navigation = listenScriptInstallNavigation(
-      async (scriptUrl, openerTabId) => {
-        // Skill 包由安装页按地址自行处理，不经后台预取
-        if (isSkillInstallUrl(scriptUrl)) {
-          await openInCurrentTab(`${installPageURL}?url=${scriptUrl}`, openerTabId);
-          return true;
-        }
-        const res = await this.openInstallPageByUrl(scriptUrl, { source: "user", byWebRequest: true }, openerTabId);
-        return res.success;
+      {
+        open: async (scriptUrl, openerTabId) => {
+          // Skill 包由安装页按地址自行处理，不经后台预取
+          if (isSkillInstallUrl(scriptUrl)) {
+            await openInstallPageByAddress(scriptUrl, openerTabId);
+            return true;
+          }
+          const res = await this.openInstallPageByUrl(scriptUrl, { source: "user", byWebRequest: true }, openerTabId);
+          return res.success;
+        },
+        openInvalid: openInstallPageByAddress,
       },
-      { skill: EnableAgent }
+      // DNR 响应头条件自 Chrome 128 起支持
+      { skill: EnableAgent, responseStage: !!browserType.chrome && browserType.chromeVersion >= 128 }
     );
 
     // 从安装入口（本地文件 / 中间页 #url=）解析出脚本地址并打开安装页
