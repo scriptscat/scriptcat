@@ -35,6 +35,8 @@ const chunkExcludeSet = new Set([
   "inject",
   "scripting",
   "common",
+  // 落地页只做一件事，脚本须小而独立，不拆出公共块
+  "install_landing",
 ]);
 
 export default {
@@ -67,6 +69,7 @@ export default {
     external_access_confirm: `${src}/pages/external_access_confirm/main.tsx`,
     batchupdate: `${src}/pages/batchupdate/main.tsx`,
     install: `${src}/pages/install/main.tsx`,
+    install_landing: `${src}/pages/install_landing/main.ts`,
     import: `${src}/pages/import/main.tsx`,
     "editor.worker": "monaco-editor/esm/vs/editor/editor.worker.js",
     "json.worker": "monaco-editor/esm/vs/language/json/json.worker.js",
@@ -230,9 +233,10 @@ export default {
     }),
     new rspack.HtmlRspackPlugin({
       filename: `${dist}/ext/src/install_landing.html`,
-      template: `${src}/pages/install_landing.html`,
+      template: `${src}/pages/install_landing/index.html`,
+      inject: "head",
       minify: true,
-      chunks: [],
+      chunks: ["install_landing"],
     }),
     new rspack.HtmlRspackPlugin({
       filename: `${dist}/ext/src/import.html`,

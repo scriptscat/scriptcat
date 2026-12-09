@@ -49,7 +49,7 @@ const logSessionRulesError = () => {
 /**
  * 网页上的脚本链接：在新标签页打开脚本猫的安装页，原标签页不露出脚本源码。
  *
- * - DNR 把原标签页就地改到一个空白落地页，落地页一提交就退回原网页，浏览器不会显示或下载脚本。
+ * - DNR 把原标签页就地改到一个空白落地页，落地页自己退回原网页（见 pages/install_landing），浏览器不会显示或下载脚本。
  *   规则带响应头条件，在所有扩展的请求阶段规则之后才裁决：Tampermonkey 在请求阶段重定向到它的中间页时由它接手，
  *   Violentmonkey 随后把落地页换成它的确认页也无妨——安装页始终由观察到的这次导航在新标签页打开，不和谁抢原标签页。
  * - 规则没拦下、浏览器自己显示了脚本时（例如服务器重定向到看不出是脚本的地址），等安装页打开后再退回。
@@ -213,12 +213,6 @@ export function listenScriptInstallNavigation(
     }
     if (details.frameId !== 0) return;
     const { tabId, url } = details;
-    // 落地页没有内容，任何时候提交（包括前进回来）都立即离开，不等安装页
-    if (isLanding(url)) {
-      pending.delete(tabId);
-      leave(tabId, url).catch((e) => console.error("leave install landing page failed", e));
-      return;
-    }
     const entry = pending.get(tabId);
     if (!entry) return;
     pending.delete(tabId);

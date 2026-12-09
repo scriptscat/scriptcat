@@ -165,37 +165,13 @@ describe("listenScriptInstallNavigation —— 脚本链接在新标签页打开
       }
     });
 
-    it("落地页提交后立即退回原网页，不等安装页打开", async () => {
-      open.mockReturnValueOnce(new Promise(() => {}));
-      browser.navigate(1, SCRIPT);
-      browser.redirect(1, SCRIPT, LANDING, false);
-      browser.commit(1, LANDING);
-      await flush();
-      expect(browser.calls.goBack).toEqual([1]);
-    });
-
-    it("落地页所在标签页没有可退的网页（专为这个链接新开的标签页）时，关掉它", async () => {
-      browser.navigate(1, SCRIPT, false);
-      browser.redirect(1, SCRIPT, LANDING, false);
-      browser.commit(1, LANDING);
-      await flush();
-      expect(browser.calls.remove).toEqual([1]);
-    });
-
-    it("前进等方式再次回到落地页时，同样退回", async () => {
-      browser.navigate(1, "https://example.com/");
-      browser.commit(1, LANDING);
-      await flush();
-      expect(browser.calls.goBack).toEqual([1]);
-    });
-
-    it("落地页已被其他扩展换走（暴力猴的确认页）时，不再退回", async () => {
+    it("落地页由页面自己离开（install_landing/leave.ts），后台不去退回或关闭标签页", async () => {
       browser.navigate(1, SCRIPT);
       browser.redirect(1, SCRIPT, LANDING, true);
       browser.commit(1, LANDING);
-      browser.replaceTab(1, "chrome-extension://othermanager/confirm.html");
       await flush();
       expect(browser.calls.goBack).toEqual([]);
+      expect(browser.calls.remove).toEqual([]);
     });
 
     it("地址不是有效脚本时，打开显示错误的安装页，免得用户点了链接却什么也看不到", async () => {
