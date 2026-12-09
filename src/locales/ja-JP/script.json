@@ -26,8 +26,58 @@
   "batch_check_update_checking": "{{count}} 件のスクリプトの更新を確認中…",
   "batch_check_update_found": "{{count}} 件のスクリプトに新しいバージョンがあります",
   "batch_check_update_latest": "{{count}} 件のスクリプトを確認 · すべて最新です",
-  "batch_check_update_failed": "{{count}} 件のスクリプトで更新の確認に失敗しました",
   "batch_check_update_none": "選択したスクリプトには更新 URL がありません",
+  "update_check": {
+    "checking": "確認中",
+    "failed": "確認に失敗",
+    "failed_tooltip": "{{reason}} · クリックで詳細を表示",
+    "view_details": "詳細を表示",
+    "view_failure": "失敗の詳細を表示",
+    "batch_button": "確認中 {{done}}/{{total}}",
+    "progress_found": "新しいバージョン {{count}} 件",
+    "progress_failed": "失敗 {{count}} 件",
+    "done_failed": "確認完了：{{failed}} 件失敗",
+    "done_failed_found": "確認完了：{{failed}} 件失敗、{{found}} 件に新しいバージョン",
+    "failed_marked": "失敗したスクリプトは一覧でマークされています",
+    "details_title": "更新の確認に失敗しました",
+    "details_summary": "{{total}} 件のスクリプトを確認：新しいバージョンあり {{found}} 件、最新 {{latest}} 件",
+    "details_footer": "再試行に成功したスクリプトはここから消えます",
+    "retry": "再試行",
+    "retrying": "再試行中",
+    "retry_all": "すべて再試行",
+    "retry_group": "{{count}} 件を再試行",
+    "expand": "残り {{count}} 件を表示",
+    "collapse": "折りたたむ",
+    "open_url": "更新 URL を開く",
+    "edit_script": "スクリプトを編集",
+    "all_resolved": "すべてのスクリプトの確認に成功しました",
+    "reason": {
+      "network": {
+        "title": "サーバーに接続できません",
+        "hint": "主にネットワークまたはプロキシの問題です。解決後にグループごと再試行してください"
+      },
+      "http_404": {
+        "title": "更新 URL が見つかりません（HTTP 404）",
+        "hint": "スクリプトが削除または移動された可能性があります。エディタで更新 URL を変更できます"
+      },
+      "http": {
+        "title": "更新 URL がエラーを返しました（HTTP {{status}}）",
+        "hint": "サーバーで問題が発生しています。しばらくしてから再試行してください"
+      },
+      "html": {
+        "title": "更新 URL が Web ページを返しました",
+        "hint": "ログインが必要な可能性があります。ブラウザで URL を開いてログインし、再試行してください"
+      },
+      "invalid": {
+        "title": "更新 URL の内容が有効なスクリプトではありません",
+        "hint": "スクリプト情報を読み取れません。エディタで更新 URL を確認してください"
+      },
+      "unknown": {
+        "title": "その他のエラー",
+        "hint": "各スクリプトにエラーメッセージが表示されます。しばらくしてから再試行してください"
+      }
+    }
+  },
   "new_version_available": "新しいバージョンがあります",
   "latest_version": "最新バージョンです",
   "update_check_failed": "更新チェックに失敗しました",

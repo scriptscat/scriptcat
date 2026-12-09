@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
-import { act, render, cleanup, screen, fireEvent } from "@testing-library/react";
+import { act, cleanup, screen, fireEvent } from "@testing-library/react";
 import { t } from "@App/locales/locales";
 import { initTestLanguage } from "@Tests/initTestLanguage";
+import { renderWithCheckUpdate } from "@Tests/checkUpdateHarness";
 
 // useSystemConfig("trash_enabled") 读的是这个 store；默认给回收站「开启」，
 // 关闭态相关用例（见「批量删除」describe）再各自切到 false。
@@ -13,12 +14,19 @@ vi.mock("@App/pages/store/global", async () => {
   });
 });
 
+// 选择栏的检查更新按钮订阅检查更新 Context，其控制器会引用 scriptClient
+vi.mock("@App/pages/store/features/script", async () => {
+  const { createScriptStoreMock } = await import("@Tests/mocks/pageStores.ts");
+  return createScriptStoreMock();
+});
+
 import BatchActionsBar from "./BatchActionsBar";
+import { useCheckUpdate } from "./checkUpdate";
 
 const noop = () => {};
 
 const renderBar = (over: Partial<React.ComponentProps<typeof BatchActionsBar>> = {}) =>
-  render(
+  renderWithCheckUpdate(
     <BatchActionsBar
       selectedCount={3}
       onBatchEnable={noop}
@@ -113,5 +121,52 @@ describe("BatchActionsBar 全选入口", () => {
     fireEvent.click(screen.getByLabelText(t("script:select_all")));
 
     expect(onToggleSelectAll).toHaveBeenCalled();
+  });
+});
+
+describe("BatchActionsBar 批量检查更新按钮", () => {
+  // 批量检查由页面发起，这里直接改同一 Context 里仓库的进度，观察按钮的反应
+  function ProgressProbe() {
+    const { store } = useCheckUpdate();
+    return (
+      <>
+        <button type="button" onClick={() => store.setBatch({ done: 1, total: 3 })}>
+          {"start"}
+        </button>
+        <button type="button" onClick={() => store.setBatch(null)}>
+          {"finish"}
+        </button>
+      </>
+    );
+  }
+
+  it("检查进行中显示进度并禁用，结束后恢复为可点击的「检查更新」", () => {
+    const onBatchCheckUpdate = vi.fn();
+    renderWithCheckUpdate(
+      <>
+        <BatchActionsBar
+          selectedCount={3}
+          onBatchEnable={noop}
+          onBatchDisable={noop}
+          onBatchExport={noop}
+          onBatchDelete={noop}
+          onBatchPinTop={noop}
+          onBatchCheckUpdate={onBatchCheckUpdate}
+          onClose={noop}
+          allSelected={false}
+          onToggleSelectAll={noop}
+        />
+        <ProgressProbe />
+      </>
+    );
+
+    fireEvent.click(screen.getByText("start"));
+    expect(
+      screen.getByText(t("script:update_check.batch_button", { done: 1, total: 3 })).closest("button")
+    ).toBeDisabled();
+
+    fireEvent.click(screen.getByText("finish"));
+    fireEvent.click(screen.getByText(t("check_update"), { selector: "button" }));
+    expect(onBatchCheckUpdate).toHaveBeenCalledTimes(1);
   });
 });

@@ -3,6 +3,9 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import {
   Bug,
+  Check,
+  CircleAlert,
+  CircleArrowUp,
   Download,
   ExternalLink,
   GripVertical,
@@ -23,7 +26,7 @@ import {
   SCRIPT_TYPE_NORMAL,
 } from "@App/app/repo/scripts";
 import type { ScriptLoading } from "@App/pages/store/features/script";
-import { requestEnableScript, scriptClient, synchronizeClient } from "@App/pages/store/features/script";
+import { requestEnableScript, synchronizeClient } from "@App/pages/store/features/script";
 import { LoadingState } from "@App/pages/components/ui/loading-state";
 import { Checkbox } from "@App/pages/components/ui/checkbox";
 import { notify } from "@App/pages/components/ui/toast";
@@ -48,6 +51,7 @@ import {
   useLongPress,
 } from "@App/pages/components/ui/mobile-list";
 import { useSystemConfig } from "@App/pages/options/hooks/useSystemConfig";
+import { useCheckUpdate, useCheckUpdateEntry } from "./checkUpdate";
 import { i18nName } from "@App/locales/locales";
 import { versionDisplay } from "@App/pages/utils";
 import { toScriptSourcePage } from "@App/pkg/utils/url-utils";
@@ -364,6 +368,7 @@ const ScriptRowMobile = React.memo(
                 </span>
               )}
               <ScheduleNextRun script={script} className="shrink-0" />
+              <CheckUpdateBadge uuid={script.uuid} />
             </span>
           </MobileListRowMain>
 
@@ -411,6 +416,8 @@ function ScriptActionSheet({
   const sourcePage = toScriptSourcePage(script.origin);
   const isBackground = script.type !== SCRIPT_TYPE_NORMAL;
   const isRunning = script.runStatus === SCRIPT_RUN_STATUS_RUNNING;
+  const { checkOne, openDetails } = useCheckUpdate();
+  const checkFailed = useCheckUpdateEntry(script.uuid)?.phase === "failed";
 
   return (
     <MobileActionSheet
@@ -462,13 +469,13 @@ function ScriptActionSheet({
           {isRunning ? t("stop") : t("editor:run")}
         </MobileActionSheetItem>
       )}
-      <MobileActionSheetItem
-        onSelect={() =>
-          void scriptClient
-            .requestCheckUpdate(script.uuid)
-            .catch((e) => notify.error(`${t("script:update_check_failed")}: ${e}`))
-        }
-      >
+      {checkFailed && (
+        <MobileActionSheetItem onSelect={() => openDetails({ focusUuid: script.uuid })}>
+          <CircleAlert />
+          {t("script:update_check.view_failure")}
+        </MobileActionSheetItem>
+      )}
+      <MobileActionSheetItem onSelect={() => checkOne(script.uuid)}>
         <RefreshCw />
         {t("check_update")}
       </MobileActionSheetItem>
@@ -487,4 +494,43 @@ function ScriptActionSheet({
       </MobileActionSheetItem>
     </MobileActionSheet>
   );
+}
+
+// 卡片次行末尾的检查更新状态；单独订阅，避免状态变化穿透行的 memo 比较
+function CheckUpdateBadge({ uuid }: { uuid: string }) {
+  const { t } = useTranslation();
+  const phase = useCheckUpdateEntry(uuid)?.phase;
+  if (phase === "failed") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-destructive">
+        <CircleAlert className="size-3" />
+        {t("script:update_check.failed")}
+      </span>
+    );
+  }
+  if (phase === "found") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary">
+        <CircleArrowUp className="size-3" />
+        {t("script:new_version_available")}
+      </span>
+    );
+  }
+  if (phase === "latest") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-success">
+        <Check className="size-3" />
+        {t("script:latest_version")}
+      </span>
+    );
+  }
+  if (phase === "checking") {
+    return (
+      <span role="status" className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+        <RefreshCw className="size-3 animate-spin" />
+        {t("script:update_check.checking")}
+      </span>
+    );
+  }
+  return null;
 }

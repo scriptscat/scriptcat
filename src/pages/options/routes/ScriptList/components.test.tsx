@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, fireEvent, within } from "@testing-librar
 import { t } from "@App/locales/locales";
 import { initTestLanguage } from "@Tests/initTestLanguage";
 import { renderWithTooltip } from "@Tests/renderWithTooltip";
+import { renderWithCheckUpdate } from "@Tests/checkUpdateHarness";
 import { TooltipProvider } from "@App/pages/components/ui/tooltip";
 import { SCRIPT_TYPE_NORMAL, SCRIPT_TYPE_BACKGROUND, SCRIPT_TYPE_CRONTAB } from "@App/app/repo/scripts";
 import type { ScriptLoading } from "@App/pages/store/features/script";
@@ -486,53 +487,93 @@ describe("ScriptListEmpty 脚本列表空状态", () => {
 
 describe("UpdateTimeCell 检查更新交互", () => {
   const makeScript = (over: Record<string, unknown> = {}) =>
-    ({ uuid: "u1", updatetime: 1700000000000, checkUpdateUrl: "https://x/u.user.js", metadata: {}, ...over }) as never;
+    ({
+      uuid: "u1",
+      name: "示例脚本",
+      updatetime: 1700000000000,
+      checkUpdateUrl: "https://x/u.meta.js",
+      metadata: {},
+      ...over,
+    }) as ScriptLoading;
+  const renderCell = (script = makeScript()) =>
+    renderWithCheckUpdate(<UpdateTimeCell script={script} />, { scripts: [script] });
+  const notFound = { status: "failed", reason: { kind: "http", status: 404, message: "fetch script info failed" } };
 
   it("默认就常驻显示『检查更新』按钮（不再 opacity-0 隐藏）", () => {
-    renderWithTooltip(<UpdateTimeCell script={makeScript()} />);
+    renderCell();
     expect(screen.getByLabelText(t("check_update"))).toBeInTheDocument();
   });
 
   it("无 checkUpdateUrl 时不显示检查更新按钮", () => {
-    renderWithTooltip(<UpdateTimeCell script={makeScript({ checkUpdateUrl: undefined })} />);
+    renderCell(makeScript({ checkUpdateUrl: undefined }));
     expect(screen.queryByLabelText(t("check_update"))).toBeNull();
   });
 
-  it("点击后调用 requestCheckUpdate", () => {
+  it("点击后调用 requestCheckUpdate，等待期间显示「检查中」", () => {
     requestCheckUpdate.mockReturnValue(new Promise(() => {}));
-    renderWithTooltip(<UpdateTimeCell script={makeScript()} />);
+    renderCell();
+    fireEvent.click(screen.getByLabelText(t("check_update")));
+    expect(requestCheckUpdate).toHaveBeenCalledWith("u1");
+    expect(screen.getByRole("status")).toHaveTextContent(t("script:update_check.checking"));
+  });
+
+  it("检查到已是最新时内联提示『已是最新版本』，片刻后恢复显示更新时间", async () => {
+    vi.useFakeTimers();
+    try {
+      requestCheckUpdate.mockResolvedValue({ status: "latest" });
+      renderCell();
+      await act(async () => fireEvent.click(screen.getByLabelText(t("check_update"))));
+      expect(screen.getByText(t("script:latest_version"))).toBeInTheDocument();
+
+      act(() => vi.advanceTimersByTime(2000));
+      expect(screen.queryByText(t("script:latest_version"))).toBeNull();
+      expect(screen.getByLabelText(t("check_update"))).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("检查失败时在行内标出「检查失败」并提示原因，不误报『已是最新版本』", async () => {
+    requestCheckUpdate.mockResolvedValue(notFound);
+    renderCell();
+    await act(async () => fireEvent.click(screen.getByLabelText(t("check_update"))));
+
+    expect(screen.getByText(t("script:update_check.failed"))).toBeInTheDocument();
+    expect(screen.queryByText(t("script:latest_version"))).toBeNull();
+    expect(notify.error).toHaveBeenCalledWith(t("script:update_check_failed"), {
+      description: t("script:update_check.reason.http_404.title"),
+      action: { label: t("script:update_check.view_details"), onClick: expect.any(Function) },
+    });
+  });
+
+  it("点击「检查失败」打开详情，旁边的刷新图标可重试", async () => {
+    requestCheckUpdate.mockResolvedValue(notFound);
+    renderCell();
+    await act(async () => fireEvent.click(screen.getByLabelText(t("check_update"))));
+
+    fireEvent.click(screen.getByText(t("script:update_check.failed")));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(t("script:update_check.reason.http_404.title"));
+
+    requestCheckUpdate.mockClear();
     fireEvent.click(screen.getByLabelText(t("check_update")));
     expect(requestCheckUpdate).toHaveBeenCalledWith("u1");
   });
 
-  it("检查到已是最新时内联提示『已是最新版本』", async () => {
-    requestCheckUpdate.mockResolvedValue(false);
-    renderWithTooltip(<UpdateTimeCell script={makeScript()} />);
-    fireEvent.click(screen.getByLabelText(t("check_update")));
-    expect(await screen.findByText(t("script:latest_version"))).toBeInTheDocument();
-  });
+  it("消息通道本身失败时同样标为检查失败，而不是停在检查中", async () => {
+    requestCheckUpdate.mockRejectedValue("Service Worker unreachable");
+    renderCell();
+    await act(async () => fireEvent.click(screen.getByLabelText(t("check_update"))));
 
-  it("检查失败时提示检查更新失败，不误报『已是最新版本』", async () => {
-    requestCheckUpdate.mockRejectedValue(new Error("fetch script info failed"));
-    renderWithTooltip(<UpdateTimeCell script={makeScript()} />);
-    fireEvent.click(screen.getByLabelText(t("check_update")));
-    await act(async () => {});
-    expect(notify.error).toHaveBeenCalledWith(`${t("script:update_check_failed")}: Error: fetch script info failed`);
-    expect(screen.queryByText(t("script:latest_version"))).toBeNull();
-    // 失败后恢复可再次点击检查
-    expect(screen.getByLabelText(t("check_update"))).toBeInTheDocument();
-  });
-
-  it("检查到新版本时显示『存在新版本』入口", async () => {
-    requestCheckUpdate.mockResolvedValue(true);
-    renderWithTooltip(<UpdateTimeCell script={makeScript()} />);
-    fireEvent.click(screen.getByLabelText(t("check_update")));
-    expect(await screen.findByText(t("script:new_version_available"))).toBeInTheDocument();
+    expect(screen.getByText(t("script:update_check.failed"))).toBeInTheDocument();
+    expect(notify.error).toHaveBeenCalledWith(
+      t("script:update_check_failed"),
+      expect.objectContaining({ description: t("script:update_check.reason.unknown.title") })
+    );
   });
 
   it("检查到新版本时『存在新版本』直接取代更新时间", async () => {
-    requestCheckUpdate.mockResolvedValue(true);
-    const { container } = renderWithTooltip(<UpdateTimeCell script={makeScript()} />);
+    requestCheckUpdate.mockResolvedValue({ status: "found" });
+    const { container } = renderCell();
     // 初始（idle）应显示相对时间
     expect(container.textContent?.trim()).not.toBe("");
     fireEvent.click(screen.getByLabelText(t("check_update")));
@@ -542,8 +583,8 @@ describe("UpdateTimeCell 检查更新交互", () => {
   });
 
   it("『存在新版本』为内联文字样式：无胶囊背景且不会竖排换行", async () => {
-    requestCheckUpdate.mockResolvedValue(true);
-    renderWithTooltip(<UpdateTimeCell script={makeScript()} />);
+    requestCheckUpdate.mockResolvedValue({ status: "found" });
+    renderCell();
     fireEvent.click(screen.getByLabelText(t("check_update")));
     const button = (await screen.findByText(t("script:new_version_available"))).closest("button")!;
     // 与「已是最新版本」一致的内联文字：不再用 rounded-full 胶囊背景

@@ -24,6 +24,7 @@ import { SELF_METADATA_ONLY_RUN_ON_URL } from "@App/app/repo/metadata";
 import { BatchUpdateListActionCode } from "./types";
 import { stackAsyncTask } from "@App/pkg/utils/async_queue";
 import type * as ScriptUtils from "@App/pkg/utils/script";
+import { ScriptSourceError } from "@App/pkg/utils/script";
 import type * as Utils from "@App/pkg/utils/utils";
 
 // 打开更新详情页会真的发网络请求并开标签页；这两处替换成可断言的桩
@@ -1783,5 +1784,84 @@ describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退
 
     expect(results[0]).toBe(false);
     expect(results[1]).toMatchObject({ updateAvailable: true, metadata: { version: ["1.9.4.4-2026-11-08"] } });
+  });
+});
+
+describe("ScriptService.requestCheckUpdate —— 返回带类型的检查结果 (#1872)", () => {
+  // 消息通道只能把异常压成字符串，页面要按失败原因分组给出处理建议，所以失败必须以返回值携带类型
+  const URL_ = "https://updates.example.test/typed.meta.js";
+  const meta = (version: string) =>
+    [
+      "// ==UserScript==",
+      "// @name 类型结果",
+      "// @namespace scriptcat-test",
+      `// @version ${version}`,
+      "// ==/UserScript==",
+    ].join("\n");
+  const setup = async () => {
+    const { service, scriptDAO } = buildService();
+    await scriptDAO.save(
+      makeScript({
+        uuid: "u-typed",
+        name: "类型结果",
+        namespace: "scriptcat-test",
+        metadata: { name: ["类型结果"], namespace: ["scriptcat-test"], version: ["1.0"] },
+        checkUpdateUrl: URL_,
+        checkUpdate: true,
+      })
+    );
+    const openUpdatePage = vi.spyOn(service, "openUpdatePage").mockResolvedValue(undefined as never);
+    return { service, openUpdatePage };
+  };
+
+  beforeEach(() => {
+    h.fetchScriptBody.mockReset();
+  });
+
+  it("有新版本时返回 found，并照常打开更新页", async () => {
+    const { service, openUpdatePage } = await setup();
+    h.fetchScriptBody.mockResolvedValue(meta("2.0"));
+
+    await expect(service.requestCheckUpdate("u-typed")).resolves.toEqual({ status: "found" });
+    expect(openUpdatePage).toHaveBeenCalledTimes(1);
+  });
+
+  it("版本未变时返回 latest，不打开更新页", async () => {
+    const { service, openUpdatePage } = await setup();
+    h.fetchScriptBody.mockResolvedValue(meta("1.0"));
+
+    await expect(service.requestCheckUpdate("u-typed")).resolves.toEqual({ status: "latest" });
+    expect(openUpdatePage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "网络不可达",
+      new ScriptSourceError("network", "Failed to fetch"),
+      { kind: "network", message: "Failed to fetch" },
+    ],
+    [
+      "HTTP 404",
+      new ScriptSourceError("http", "fetch script info failed", { status: 404 }),
+      { kind: "http", status: 404, message: "fetch script info failed" },
+    ],
+    ["返回网页", new ScriptSourceError("html", "url is html"), { kind: "html", message: "url is html" }],
+    ["未分类的异常", new Error("boom"), { kind: "unknown", message: "boom" }],
+  ])("%s 时返回 failed 及对应原因", async (_label, error, reason) => {
+    const { service, openUpdatePage } = await setup();
+    h.fetchScriptBody.mockRejectedValue(error);
+
+    await expect(service.requestCheckUpdate("u-typed")).resolves.toEqual({ status: "failed", reason });
+    expect(openUpdatePage).not.toHaveBeenCalled();
+  });
+
+  it("地址返回的内容读不出脚本元数据时返回 invalid", async () => {
+    const { service } = await setup();
+    h.fetchScriptBody.mockResolvedValue("not a userscript");
+
+    await expect(service.requestCheckUpdate("u-typed")).resolves.toEqual({
+      status: "failed",
+      reason: { kind: "invalid", message: "parse metadata failed" },
+    });
   });
 });

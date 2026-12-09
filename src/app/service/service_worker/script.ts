@@ -1,4 +1,11 @@
-import { deriveMetaUrl, fetchScriptBody, parseMetadata, prepareScriptByCode } from "@App/pkg/utils/script";
+import {
+  deriveMetaUrl,
+  fetchScriptBody,
+  parseMetadata,
+  prepareScriptByCode,
+  ScriptSourceError,
+  type ScriptSourceErrorKind,
+} from "@App/pkg/utils/script";
 import { uuidv4 } from "@App/pkg/utils/uuid";
 import type { Group } from "@Packages/message/server";
 import Logger from "@App/app/logger/logger";
@@ -67,6 +74,24 @@ export type TCheckScriptUpdateOption = Partial<
 >;
 
 export type TOpenBatchUpdatePageOption = { q: string; dontCheckNow: boolean };
+
+export type TCheckUpdateFailure =
+  | { kind: "http"; status: number; message: string }
+  | { kind: Exclude<ScriptSourceErrorKind, "http"> | "unknown"; message: string };
+
+// 消息通道会把异常压成字符串（formatErrorToClient），失败原因的类型只能放在返回值里带给页面
+export type TCheckUpdateResult =
+  | { status: "found" }
+  | { status: "latest" }
+  | { status: "failed"; reason: TCheckUpdateFailure };
+
+const toCheckUpdateFailure = (e: unknown): TCheckUpdateFailure => {
+  if (e instanceof ScriptSourceError) {
+    if (e.kind !== "http") return { kind: e.kind, message: e.message };
+    if (e.status !== undefined) return { kind: "http", status: e.status, message: e.message };
+  }
+  return { kind: "unknown", message: e instanceof Error ? e.message : String(e) };
+};
 
 export type TScriptInstallParam = {
   script: Script; // 脚本信息（包含脚本的基础元数据）
@@ -1146,7 +1171,7 @@ export class ScriptService {
     const fetchMetadata = async (url: string) => {
       const code = await fetchScriptBody(url, signal);
       const metadata = parseMetadata(code);
-      if (!metadata) throw new Error("parse metadata failed");
+      if (!metadata) throw new ScriptSourceError("invalid", "parse metadata failed");
       return { code, metadata };
     };
     try {
@@ -1533,15 +1558,18 @@ export class ScriptService {
     return res;
   }
 
-  requestCheckUpdate(uuid: string) {
-    return this.checkUpdateAvailable(uuid).then((script) => {
-      if (script) {
-        // 如有更新则打开更新画面进行更新
-        this.openUpdatePage(script, "user");
-        return true;
-      }
-      return false;
-    });
+  async requestCheckUpdate(uuid: string): Promise<TCheckUpdateResult> {
+    let script: Awaited<ReturnType<ScriptService["checkUpdateAvailable"]>>;
+    try {
+      script = await this.checkUpdateAvailable(uuid);
+    } catch (e) {
+      // 失败已在 _checkUpdateAvailable 记录日志，这里只把原因转成页面可分组的结构
+      return { status: "failed", reason: toCheckUpdateFailure(e) };
+    }
+    if (!script) return { status: "latest" };
+    // 如有更新则打开更新画面进行更新
+    this.openUpdatePage(script, "user");
+    return { status: "found" };
   }
 
   isInstalled({ name, namespace }: { name: string; namespace: string }): Promise<App.IsInstalledResponse> {

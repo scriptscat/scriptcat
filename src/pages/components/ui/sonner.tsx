@@ -49,8 +49,7 @@ export function Toaster({ placement = "default", ...props }: ScriptCatToasterPro
           // pr-11 给卡片内垂直居中的关闭按钮留位。
           toast: "group rounded-lg! border border-border bg-popover pr-11! text-popover-foreground shadow-lg!",
           title: "text-sm! font-medium!",
-          // pre-line：多行副标题（如批量检查更新的失败脚本列表）按 \n 换行，而不是挤成一行
-          description: "text-[13px]! text-muted-foreground! whitespace-pre-line",
+          description: "text-[13px]! text-muted-foreground!",
           // sonner 默认 action 按钮是反色实心（bg=var(--normal-text)、border:none）；
           // 强制 outline 化（--border 细边 + --background 底 + 前景字），供带 action 的 toast 使用。
           actionButton:

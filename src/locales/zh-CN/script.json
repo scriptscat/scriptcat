@@ -26,8 +26,58 @@
   "batch_check_update_checking": "正在检查 {{count}} 个脚本的更新…",
   "batch_check_update_found": "发现 {{count}} 个脚本有新版本",
   "batch_check_update_latest": "已检查 {{count}} 个脚本，均为最新版本",
-  "batch_check_update_failed": "{{count}} 个脚本检查更新失败",
   "batch_check_update_none": "选中的脚本都没有更新地址，无法检查更新",
+  "update_check": {
+    "checking": "检查中",
+    "failed": "检查失败",
+    "failed_tooltip": "{{reason}} · 点击查看详情",
+    "view_details": "查看详情",
+    "view_failure": "查看失败详情",
+    "batch_button": "检查中 {{done}}/{{total}}",
+    "progress_found": "已发现 {{count}} 个新版本",
+    "progress_failed": "{{count}} 个失败",
+    "done_failed": "检查完成：{{failed}} 个失败",
+    "done_failed_found": "检查完成：{{failed}} 个失败，{{found}} 个有新版本",
+    "failed_marked": "失败的脚本已在列表中标出",
+    "details_title": "检查更新失败",
+    "details_summary": "本次检查 {{total}} 个脚本：{{found}} 个有新版本，{{latest}} 个已是最新",
+    "details_footer": "重试成功的脚本会从这里移除",
+    "retry": "重试",
+    "retrying": "重试中",
+    "retry_all": "全部重试",
+    "retry_group": "重试 {{count}} 个",
+    "expand": "展开其余 {{count}} 个",
+    "collapse": "收起",
+    "open_url": "打开更新地址",
+    "edit_script": "编辑脚本",
+    "all_resolved": "所有脚本都已检查通过",
+    "reason": {
+      "network": {
+        "title": "无法连接到服务器",
+        "hint": "通常是网络或代理问题，恢复后整组重试即可"
+      },
+      "http_404": {
+        "title": "更新地址不存在（HTTP 404）",
+        "hint": "脚本可能已下架或换了地址，可在编辑器里修改更新地址"
+      },
+      "http": {
+        "title": "更新地址返回错误（HTTP {{status}}）",
+        "hint": "服务器暂时出错，可稍后重试"
+      },
+      "html": {
+        "title": "更新地址返回的是网页",
+        "hint": "可能需要登录：在浏览器中打开地址登录后再重试"
+      },
+      "invalid": {
+        "title": "更新地址的内容不是有效脚本",
+        "hint": "读取不到脚本信息，可在编辑器里检查更新地址"
+      },
+      "unknown": {
+        "title": "其他错误",
+        "hint": "每个脚本后面是具体的错误信息，可稍后重试"
+      }
+    }
+  },
   "new_version_available": "存在新版本",
   "latest_version": "已是最新版本",
   "update_check_failed": "检查更新失败",

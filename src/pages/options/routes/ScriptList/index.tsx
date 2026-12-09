@@ -16,7 +16,6 @@ import {
   requestEnableScript,
   requestRunScript,
   requestStopScript,
-  scriptClient,
   synchronizeClient,
   pinToTop,
   sortScript,
@@ -38,7 +37,6 @@ import { useSystemConfig } from "@App/pages/options/hooks/useSystemConfig";
 import ScriptListMobile from "./ScriptListMobile";
 import TrashTable from "./TrashTable";
 import { notify } from "@App/pages/components/ui/toast";
-import { i18nName } from "@App/locales/locales";
 import { Button } from "@App/pages/components/ui/button";
 import { StateScreen } from "@App/pages/components/ui/state-screen";
 import { useUserConfigPreload } from "./preload";
@@ -47,6 +45,8 @@ import type { SortState } from "./sort";
 import { type ScriptListPreferences, readScriptListPreferences, writeScriptListPreferences } from "./preferences";
 import { useOnboardingDemoActive } from "@App/pages/options/onboarding/OnboardingProvider";
 import { getDemoScripts } from "@App/pages/options/onboarding/demo-scripts";
+import { CheckUpdateContext, useCheckUpdateController } from "./checkUpdate";
+import CheckUpdateDetails from "./CheckUpdateDetails";
 
 type SelectionProps = {
   selectedUuids: Set<string>;
@@ -271,36 +271,16 @@ export default function ScriptList() {
     void deleteScripts([...selectedUuids]);
   }, [selectedUuids, deleteScripts]);
 
+  const { controller: checkUpdate, runBatch, details, closeDetails } = useCheckUpdateController();
   const handleBatchCheckUpdate = useCallback(() => {
     // 没有更新地址的脚本服务端会直接跳过；先在这里筛掉，提示里的数量才是真正检查的数量
-    const targets = scriptList.filter((s) => selectedUuids.has(s.uuid) && s.checkUpdateUrl);
-    if (targets.length === 0) {
+    const uuids = scriptList.filter((s) => selectedUuids.has(s.uuid) && s.checkUpdateUrl).map((s) => s.uuid);
+    if (uuids.length === 0) {
       notify.info(t("script:batch_check_update_none"));
       return;
     }
-    const id = notify.loading(t("script:batch_check_update_checking", { count: targets.length }));
-    void Promise.allSettled(targets.map((s) => scriptClient.requestCheckUpdate(s.uuid))).then((results) => {
-      // results 与 targets 按索引一一对应：靠索引把失败映射回脚本名，用户才知道是哪几个、为什么失败
-      const failures = results.flatMap((r, i) =>
-        r.status === "rejected"
-          ? [`${i18nName(targets[i])}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`]
-          : []
-      );
-      const found = results.filter((r) => r.status === "fulfilled" && r.value).length;
-      if (failures.length > 0) {
-        notify.error(t("script:batch_check_update_failed", { count: failures.length }), {
-          id,
-          description: failures.join("\n"),
-        });
-        // 失败与发现新版本不互斥：其余脚本的新版本不能被失败提示吞掉
-        if (found > 0) notify.success(t("script:batch_check_update_found", { count: found }));
-      } else if (found > 0) {
-        notify.success(t("script:batch_check_update_found", { count: found }), { id });
-      } else {
-        notify.success(t("script:batch_check_update_latest", { count: targets.length }), { id });
-      }
-    });
-  }, [scriptList, selectedUuids, t]);
+    void runBatch(uuids);
+  }, [scriptList, selectedUuids, t, runBatch]);
 
   // 按列表中的 sort 升序取出选中脚本的 uuid（导出/置顶均需保持显示顺序）
   const selectedUuidsBySort = useCallback(() => {
@@ -476,71 +456,78 @@ export default function ScriptList() {
     );
   }
 
+  const checkUpdateDetails = <CheckUpdateDetails state={details} scripts={scriptList} onClose={closeDetails} />;
   if (isMobile) {
     return (
-      <div className="flex flex-col h-full">
-        <ScriptListMobile
-          scriptList={displayScripts}
-          loadingList={loadingList}
-          updateScripts={updateScripts}
-          handleDelete={handleDelete}
-          handleRunStop={handleRunStop}
-          searchRequest={searchRequest}
-          setSearchRequest={handleSetSearchRequest}
-          scriptListSortOrderMove={scriptListSortOrderMove}
-          filterItems={filterItems}
-          selectedFilters={selectedFilters}
-          setSelectedFilters={handleSetSelectedFilters}
-          selectedUuids={selectedUuids}
-          toggleSelect={toggleSelect}
-          toggleSelectAll={toggleSelectAll}
-          clearSelection={clearSelection}
-          onBatchEnable={handleBatchEnable}
-          onBatchDisable={handleBatchDisable}
-          onBatchExport={handleBatchExport}
-          onBatchDelete={handleBatchDelete}
-        />
-        {userConfigDialog}
-        {cloudDialog}
-      </div>
+      <CheckUpdateContext value={checkUpdate}>
+        <div className="flex flex-col h-full">
+          <ScriptListMobile
+            scriptList={displayScripts}
+            loadingList={loadingList}
+            updateScripts={updateScripts}
+            handleDelete={handleDelete}
+            handleRunStop={handleRunStop}
+            searchRequest={searchRequest}
+            setSearchRequest={handleSetSearchRequest}
+            scriptListSortOrderMove={scriptListSortOrderMove}
+            filterItems={filterItems}
+            selectedFilters={selectedFilters}
+            setSelectedFilters={handleSetSelectedFilters}
+            selectedUuids={selectedUuids}
+            toggleSelect={toggleSelect}
+            toggleSelectAll={toggleSelectAll}
+            clearSelection={clearSelection}
+            onBatchEnable={handleBatchEnable}
+            onBatchDisable={handleBatchDisable}
+            onBatchExport={handleBatchExport}
+            onBatchDelete={handleBatchDelete}
+          />
+          {userConfigDialog}
+          {cloudDialog}
+          {checkUpdateDetails}
+        </div>
+      </CheckUpdateContext>
     );
   }
 
   return (
-    <div className="flex flex-col h-full">
-      {activeTab === "trash" ? (
-        <TrashTable leading={tabs} onCountChange={setTrashCount} />
-      ) : (
-        <MainContent
-          leading={showTrashTab ? tabs : undefined}
-          scriptList={displayScripts}
-          loadingList={loadingList}
-          updateScripts={updateScripts}
-          handleDelete={handleDelete}
-          handleRunStop={handleRunStop}
-          searchRequest={searchRequest}
-          setSearchRequest={handleSetSearchRequest}
-          totalCount={demoActive ? demoScripts.length : scriptList.length}
-          scriptListSortOrderMove={scriptListSortOrderMove}
-          filterItems={filterItems}
-          selectedFilters={selectedFilters}
-          setSelectedFilters={handleSetSelectedFilters}
-          sortState={sortState}
-          setSortState={handleSetSortState}
-          selectedUuids={selectedUuids}
-          toggleSelect={toggleSelect}
-          toggleSelectAll={toggleSelectAll}
-          clearSelection={clearSelection}
-          onBatchEnable={handleBatchEnable}
-          onBatchDisable={handleBatchDisable}
-          onBatchExport={handleBatchExport}
-          onBatchDelete={handleBatchDelete}
-          onBatchPinTop={handleBatchPinTop}
-          onBatchCheckUpdate={handleBatchCheckUpdate}
-        />
-      )}
-      {userConfigDialog}
-      {cloudDialog}
-    </div>
+    <CheckUpdateContext value={checkUpdate}>
+      <div className="flex flex-col h-full">
+        {activeTab === "trash" ? (
+          <TrashTable leading={tabs} onCountChange={setTrashCount} />
+        ) : (
+          <MainContent
+            leading={showTrashTab ? tabs : undefined}
+            scriptList={displayScripts}
+            loadingList={loadingList}
+            updateScripts={updateScripts}
+            handleDelete={handleDelete}
+            handleRunStop={handleRunStop}
+            searchRequest={searchRequest}
+            setSearchRequest={handleSetSearchRequest}
+            totalCount={demoActive ? demoScripts.length : scriptList.length}
+            scriptListSortOrderMove={scriptListSortOrderMove}
+            filterItems={filterItems}
+            selectedFilters={selectedFilters}
+            setSelectedFilters={handleSetSelectedFilters}
+            sortState={sortState}
+            setSortState={handleSetSortState}
+            selectedUuids={selectedUuids}
+            toggleSelect={toggleSelect}
+            toggleSelectAll={toggleSelectAll}
+            clearSelection={clearSelection}
+            onBatchEnable={handleBatchEnable}
+            onBatchDisable={handleBatchDisable}
+            onBatchExport={handleBatchExport}
+            onBatchDelete={handleBatchDelete}
+            onBatchPinTop={handleBatchPinTop}
+            onBatchCheckUpdate={handleBatchCheckUpdate}
+          />
+        )}
+        {userConfigDialog}
+        {cloudDialog}
+        {checkUpdateDetails}
+      </div>
+    </CheckUpdateContext>
   );
 }

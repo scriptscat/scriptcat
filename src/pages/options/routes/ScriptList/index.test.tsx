@@ -4,6 +4,7 @@ import { act, render, cleanup, screen, fireEvent, waitFor } from "@testing-libra
 import { MemoryRouter } from "react-router-dom";
 import { t } from "@App/locales/locales";
 import { initTestLanguage } from "@Tests/initTestLanguage";
+import { renderWithRouterTooltip } from "@Tests/renderWithTooltip";
 import { requestDeleteScripts, scriptClient } from "@App/pages/store/features/script";
 import type { ScriptLoading } from "@App/pages/store/features/script";
 import { SCRIPT_RUN_STATUS_COMPLETE, SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_NORMAL } from "@App/app/repo/scripts";
@@ -159,16 +160,22 @@ describe("批量检查更新的反馈", () => {
   const checkUpdate = vi.mocked(scriptClient.requestCheckUpdate);
   const withUrl = (uuid: string) => ({
     uuid,
-    name: uuid,
+    name: `脚本${uuid}`,
     metadata: {},
     sort: 0,
-    checkUpdateUrl: `https://e.com/${uuid}.js`,
+    checkUpdateUrl: `https://e.com/${uuid}.meta.js`,
   });
   const selectAndCheck = () => {
-    render(<ScriptList />, { wrapper: MemoryRouter });
+    renderWithRouterTooltip(<ScriptList />);
     fireEvent.click(screen.getByText("trigger-select-3"));
     fireEvent.click(screen.getByText("trigger-batch-check-update"));
   };
+  // 进度 toast 的副标题是 React 节点（文字 + 进度条），渲染出来看文字
+  const lastLoadingText = () => {
+    const opts = vi.mocked(notify.loading).mock.calls.at(-1)?.[1];
+    return render(<>{opts?.description}</>).container.textContent;
+  };
+  const notFound = { status: "failed", reason: { kind: "http", status: 404, message: "fetch script info failed" } };
 
   beforeEach(() => {
     mockScriptData.scriptList = [
@@ -179,19 +186,22 @@ describe("批量检查更新的反馈", () => {
     vi.mocked(notify.loading).mockReturnValue("toast-1");
   });
 
-  it("只检查有更新地址的脚本，开始即提示进行中，结束后报告发现的新版本数", async () => {
-    checkUpdate.mockImplementation((uuid) => Promise.resolve(uuid === "u1") as never);
+  it("只检查有更新地址的脚本，进度随每个结果推进，结束后报告发现的新版本数", async () => {
+    checkUpdate.mockImplementation((uuid) => Promise.resolve({ status: uuid === "u1" ? "found" : "latest" }) as never);
     selectAndCheck();
 
     expect(checkUpdate.mock.calls.map(([uuid]) => uuid)).toEqual(["u1", "u2"]);
-    expect(notify.loading).toHaveBeenCalledWith(t("script:batch_check_update_checking", { count: 2 }));
+    expect(notify.loading).toHaveBeenCalledWith(t("script:batch_check_update_checking", { count: 2 }), {
+      description: expect.anything(),
+    });
     await waitFor(() =>
       expect(notify.success).toHaveBeenCalledWith(t("script:batch_check_update_found", { count: 1 }), { id: "toast-1" })
     );
+    expect(lastLoadingText()).toBe(`2 / 2 · ${t("script:update_check.progress_found", { count: 1 })}`);
   });
 
   it("全部已是最新时报告检查了多少个脚本", async () => {
-    checkUpdate.mockResolvedValue(false as never);
+    checkUpdate.mockResolvedValue({ status: "latest" } as never);
     selectAndCheck();
 
     await waitFor(() =>
@@ -201,34 +211,34 @@ describe("批量检查更新的反馈", () => {
     );
   });
 
-  it("有请求失败时报告失败数，并列出失败的脚本名和原因，而不是说成已是最新", async () => {
-    checkUpdate.mockImplementation(
-      (uuid) => (uuid === "u1" ? Promise.reject(new Error("x")) : Promise.resolve(false)) as never
-    );
+  it("部分失败时只给一条汇总提示，同时报出新版本数，并可打开按原因分组的详情", async () => {
+    checkUpdate.mockImplementation((uuid) => Promise.resolve(uuid === "u1" ? notFound : { status: "found" }) as never);
     selectAndCheck();
 
     await waitFor(() =>
-      expect(notify.error).toHaveBeenCalledWith(t("script:batch_check_update_failed", { count: 1 }), {
+      expect(notify.error).toHaveBeenCalledWith(t("script:update_check.done_failed_found", { failed: 1, found: 1 }), {
         id: "toast-1",
-        description: "u1: x",
+        description: t("script:update_check.failed_marked"),
+        action: { label: t("script:update_check.view_details"), onClick: expect.any(Function) },
       })
     );
     expect(notify.success).not.toHaveBeenCalled();
+
+    const action = vi.mocked(notify.error).mock.calls[0][1]?.action;
+    act(() => action?.onClick());
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(t("script:update_check.reason.http_404.title"));
+    expect(dialog).toHaveTextContent("脚本u1");
+    expect(dialog).toHaveTextContent(t("script:update_check.details_summary", { total: 2, found: 1, latest: 0 }));
   });
 
-  it("部分失败时仍报告其余脚本发现的新版本", async () => {
-    checkUpdate.mockImplementation(
-      (uuid) => (uuid === "u1" ? Promise.reject(new Error("404")) : Promise.resolve(true)) as never
-    );
+  it("检查进行中再次点击不会重复发起检查", () => {
+    checkUpdate.mockReturnValue(new Promise(() => {}) as never);
     selectAndCheck();
+    fireEvent.click(screen.getByText("trigger-batch-check-update"));
 
-    await waitFor(() =>
-      expect(notify.error).toHaveBeenCalledWith(t("script:batch_check_update_failed", { count: 1 }), {
-        id: "toast-1",
-        description: "u1: 404",
-      })
-    );
-    expect(notify.success).toHaveBeenCalledWith(t("script:batch_check_update_found", { count: 1 }));
+    expect(checkUpdate).toHaveBeenCalledTimes(2);
   });
 
   it("选中的脚本都没有更新地址时直接说明，不发起检查", () => {

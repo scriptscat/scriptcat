@@ -6,6 +6,7 @@ import { TooltipProvider } from "@App/pages/components/ui/tooltip";
 import { t } from "@App/locales/locales";
 import { initTestLanguage } from "@Tests/initTestLanguage";
 import { renderWithRouterTooltip } from "@Tests/renderWithTooltip";
+import { CheckUpdateHarness } from "@Tests/checkUpdateHarness";
 import { SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_NORMAL } from "@App/app/repo/scripts";
 import type { ScriptLoading } from "@App/pages/store/features/script";
 import type { SortState } from "./sort";
@@ -74,32 +75,34 @@ const TableHarness = ({
 }) => {
   const [sortState, setSortState] = useState<SortState>(initialSortState);
   return (
-    <ScriptTable
-      scriptList={scriptList}
-      loadingList={false}
-      updateScripts={noop}
-      handleDelete={noop}
-      handleRunStop={noopAsync}
-      searchRequest={searchRequest}
-      setSearchRequest={setSearchRequest}
-      totalCount={scriptList.length}
-      scriptListSortOrderMove={noop}
-      filterItems={{ statusItems: [], typeItems: [], tagItems: [], sourceItems: [] }}
-      selectedFilters={selectedFilters}
-      setSelectedFilters={setSelectedFilters}
-      selectedUuids={selectedUuids}
-      toggleSelect={toggleSelect}
-      toggleSelectAll={toggleSelectAll}
-      clearSelection={noop}
-      onBatchEnable={noop}
-      onBatchDisable={noop}
-      onBatchExport={noop}
-      onBatchDelete={noop}
-      onBatchPinTop={noop}
-      onBatchCheckUpdate={noop}
-      sortState={sortState}
-      setSortState={setSortState}
-    />
+    <CheckUpdateHarness scripts={scriptList}>
+      <ScriptTable
+        scriptList={scriptList}
+        loadingList={false}
+        updateScripts={noop}
+        handleDelete={noop}
+        handleRunStop={noopAsync}
+        searchRequest={searchRequest}
+        setSearchRequest={setSearchRequest}
+        totalCount={scriptList.length}
+        scriptListSortOrderMove={noop}
+        filterItems={{ statusItems: [], typeItems: [], tagItems: [], sourceItems: [] }}
+        selectedFilters={selectedFilters}
+        setSelectedFilters={setSelectedFilters}
+        selectedUuids={selectedUuids}
+        toggleSelect={toggleSelect}
+        toggleSelectAll={toggleSelectAll}
+        clearSelection={noop}
+        onBatchEnable={noop}
+        onBatchDisable={noop}
+        onBatchExport={noop}
+        onBatchDelete={noop}
+        onBatchPinTop={noop}
+        onBatchCheckUpdate={noop}
+        sortState={sortState}
+        setSortState={setSortState}
+      />
+    </CheckUpdateHarness>
   );
 };
 
