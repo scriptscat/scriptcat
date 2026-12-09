@@ -18,7 +18,7 @@ export const headerModifierMap = new Map<
   {
     rule: chrome.declarativeNetRequest.Rule;
     redirectNotManual: boolean;
-    /** 释放 dnrHeaderModifierGate 的占位，必须在规则从浏览器移除后调用 */
+    /** 释放 dnrHeaderModifierGate 的占位，必须在规则从浏览器移除后调用；可重复调用 */
     release: () => void;
     /** 重定向时替换规则的进行中操作；移除规则前要等它完成，否则替换会把规则重新加回来 */
     ruleUpdate: Promise<void>;

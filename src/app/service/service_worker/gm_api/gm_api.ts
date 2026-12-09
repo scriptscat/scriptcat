@@ -1756,8 +1756,8 @@ export default class GMApi {
       reqOpt
     );
 
-    // redirect: "manual" 不会再发出请求，请求头发出后就可以移除规则、放行同 URL 的后续请求；
-    // 跟随重定向时规则要留到 onResponseStarted，以便在 onHeadersReceived 中改写给重定向目标
+    // 请求头发出后规则就不再需要：移除规则并放行同 URL 的后续请求，只在请求头发出的瞬间串行。
+    // 跟随重定向时保留 ruleId 与规则内容（不调用 headersSettled），收到重定向时在 onHeadersReceived 中为目标 URL 重新加回
     chrome.webRequest.onSendHeaders.addListener(
       (details) => {
         const lastError = chrome.runtime.lastError;
@@ -1769,9 +1769,17 @@ export default class GMApi {
         }
         if (isInitiatedBySC(details)) {
           const markerID = scXhrRequests.get(details.requestId);
-          if (markerID && headerModifierMap.get(markerID)?.redirectNotManual === false) {
+          const modifier = markerID ? headerModifierMap.get(markerID) : undefined;
+          if (!markerID || !modifier) return undefined;
+          if (!modifier.redirectNotManual) {
             headersSettled(markerID);
+            return undefined;
           }
+          const ruleID = modifier.rule.id;
+          modifier.ruleUpdate = modifier.ruleUpdate
+            .then(() => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleID] }))
+            .catch((e) => console.error("chrome.declarativeNetRequest.updateSessionRules:", e));
+          void modifier.ruleUpdate.then(modifier.release);
         }
         return undefined;
       },
@@ -1831,7 +1839,7 @@ export default class GMApi {
                 ...rule,
                 condition: {
                   ...rule.condition,
-                  // 修改匹配链接。替换后的规则仍占着原 URL 的 gate，没有按目标 URL 排队：
+                  // 修改匹配链接。重定向目标的规则不经 gate 排队：
                   // 同时直接请求该目标 URL 且请求头不同的请求仍可能命中它（不含 cookie），与 #1870 之前相同
                   urlFilter: exactUrlFilter(location),
                 },

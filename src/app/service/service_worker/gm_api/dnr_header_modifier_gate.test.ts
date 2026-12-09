@@ -76,4 +76,20 @@ describe("DNRHeaderModifierGate", () => {
     await flush();
     expect(laterA.acquired).toBe(true);
   });
+
+  it("重复调用 release 不会放走其他请求的占位", async () => {
+    const gate = new DNRHeaderModifierGate();
+    const releaseA = await gate.acquire("get https://a.test/x", [cookie("p=A")]);
+    const leaseB = gate.acquire("get https://a.test/x", [cookie("p=B")]);
+    releaseA();
+    const releaseB = await leaseB;
+    const c = track(gate.acquire("get https://a.test/x", [cookie("p=C")]));
+
+    releaseA();
+    await flush();
+    expect(c.acquired).toBe(false);
+    releaseB();
+    await flush();
+    expect(c.acquired).toBe(true);
+  });
 });
