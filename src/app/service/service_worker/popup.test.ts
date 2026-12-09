@@ -534,6 +534,8 @@ describe("PopupService getPopupData 页面可达性（脚本猫无法触及的�
   beforeEach(async () => {
     await cacheInstance.clear();
     vi.restoreAllMocks();
+    // chrome mock 只在 setup 时初始化一次，用例里设置的授权状态会带到后续用例
+    (chrome.permissions as unknown as PermissionsMock).reset();
   });
 
   it("浏览器内部页应返回 restricted，且不列出仅 pattern 命中的脚本", async () => {
