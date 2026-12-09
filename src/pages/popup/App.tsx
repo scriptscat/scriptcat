@@ -700,6 +700,8 @@ function getPageStatusMessage(pageStatus: TPopupPageStatus, t: TFunction): strin
       return t("popup:page_userscripts_unavailable");
     case "scripts-disabled":
       return t("popup:page_scripts_disabled");
+    case "site-access-denied":
+      return t("popup:page_site_access_denied");
     case "not-injected":
       return t("popup:page_not_injected");
     case "ok":

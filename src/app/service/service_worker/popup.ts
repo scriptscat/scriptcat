@@ -449,9 +449,9 @@ export class PopupService {
    * 标签页无关，必须先于注入证据 —— 注入证据只是「本 tab 曾经报到过」，页面刷新与关开关都
    * 不会让它失效，用它去否定全局状态会使同一开关状态下老标签页没提示、新标签页有提示。
    * 其余情况以「本 tab 有没有 content script 报到」为准 —— 它是运行时证据，
-   * 比协议白名单准（企业策略、扩展商店等都拦不住白名单）。file:// 的权限查询只用来
-   * 给未注入的情况一个更准确的原因，不能反过来否定已经注入成功的事实（Firefox 上该
-   * 查询与实际可注入性并不总是一致）。
+   * 比协议白名单准（企业策略、扩展商店等都拦不住白名单）。file:// 与站点访问权限的查询
+   * 只用来给未注入的情况一个更准确的原因，不能反过来否定已经注入成功的事实（Firefox 上
+   * 文件访问查询与实际可注入性并不总是一致）。
    */
   private async getPageStatus(tabId: number, url: string): Promise<TPopupPageStatus> {
     const kind = getPageAccessKind(url);
@@ -467,7 +467,25 @@ export class PopupService {
     // 放在注入证据之后才不会误伤实际能运行的页面。
     if (isExtensionStoreUrl(url)) return "restricted";
     if (kind === "file" && !(await chrome.extension.isAllowedFileSchemeAccess())) return "file-access-denied";
+    if (kind === "web" && (await this.isSiteAccessDenied(tabId, url))) return "site-access-denied";
     return "not-injected";
+  }
+
+  /**
+   * 浏览器是否不让脚本猫访问本站（#1873）。两种拦法要分开查：
+   * - 站点访问被收回（「点击时」/「特定网站」、Firefox 未授权）：permissions.contains 能反映。
+   *   必须先查它——这种状态下 Chromium 的 executeScript 会挂起等用户点击，而不是报错。
+   * - 用户在扩展菜单里设了「不允许扩展在此站点运行」：权限集不变，contains 仍为 true，
+   *   只能实际执行一次才知道。页面本身加载失败（错误页）时执行同样会失败，但那不是权限问题，先排除。
+   */
+  private async isSiteAccessDenied(tabId: number, url: string): Promise<boolean> {
+    if (!(await chrome.permissions.contains({ origins: [`${toOrigin(url)}/*`] }))) return true;
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+    if (frame?.errorOccurred) return false;
+    return chrome.scripting.executeScript({ target: { tabId }, func: () => {} }).then(
+      () => false,
+      () => true
+    );
   }
 
   /** 本 tab 是否收到过当前 origin 的 content script 报到。 */

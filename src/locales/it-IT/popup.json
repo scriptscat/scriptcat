@@ -8,6 +8,7 @@
   "page_in_blacklist": "La pagina corrente è nella lista di blocco: non è possibile usare script",
   "page_restricted": "Il browser non consente alle estensioni di eseguire script su questa pagina",
   "page_file_access_denied": "Per eseguire script sui file locali, attiva “Consenti l'accesso agli URL dei file” nella pagina dei dettagli dell'estensione",
+  "page_site_access_denied": "Il browser non consente a ScriptCat di accedere a questo sito: consentilo dal menu delle estensioni del browser",
   "page_not_injected": "Nessuno script è ancora in esecuzione su questa pagina: ricaricala per applicare le modifiche",
   "page_userscripts_unavailable": "La funzionalità degli script utente del browser non è attiva, quindi gli script non possono essere eseguiti su questa pagina",
   "page_scripts_disabled": "Gli script sono disattivati globalmente; attiva l'interruttore qui sopra e ricarica la pagina",

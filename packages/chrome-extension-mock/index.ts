@@ -12,6 +12,7 @@ import Extension from "./extension";
 import MockUserScripts from "./user_scripts";
 import Action from "./action";
 import WebNavigation from "./web_navigation";
+import Scripting from "./scripting";
 
 const chromeMock = {
   tabs: new MockTab(),
@@ -28,6 +29,7 @@ const chromeMock = {
   userScripts: new MockUserScripts(),
   action: new Action(),
   webNavigation: new WebNavigation(),
+  scripting: new Scripting(),
   init() {
     this.downloads.reset();
     this.permissions.reset();
