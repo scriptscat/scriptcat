@@ -170,7 +170,7 @@ const buildScriptInfo = (uuid: string, code: string, url: string, metadata: SCMe
 // 旧值 300ms 短于一次视觉确认所需，用户只会看到一道残影（#1669）。
 const LEAVE_DELAY_MS = 700;
 
-// 安装页可能是 ScriptCat 新建的独立标签，也可能由 declarativeNetRequest 接管用户原标签。
+// 安装页通常由 ScriptCat 新建在独立标签里，也可能是网页直接在原标签打开的 `?url=` 入口。
 // 前者由 chrome.tabs.create 创建且没有可返回的安装历史，后者才可能有上一页；
 // 因此只需用 history.length 区分返回与关闭，不要让入口标记承担第二种语义。
 // install()/close() 等可能在短时间内被重复触发(如用户连续点击、close 与 install 的
@@ -366,7 +366,7 @@ export function useInstallData(): UseInstallData {
           info.code = code;
           await loadFromInfo(info, !!cached?.[0], cached?.[2] || {});
         } else if (rawUrl) {
-          // .cat.md URL → Skill 安装流程(DNR 把 *.cat.md 重定向到安装页),不走脚本解析;仅 agent 启用时
+          // .cat.md URL → Skill 安装流程(后台识别到 *.cat.md 链接后按地址打开安装页),不走脚本解析;仅 agent 启用时
           if (EnableAgent && /\.cat\.md(\?|#|$)/i.test(rawUrl)) {
             const uuid = await agentClient.prepareSkillFromUrl(rawUrl);
             if (cancelled) return;
@@ -401,7 +401,7 @@ export function useInstallData(): UseInstallData {
           });
           const metadata = parseMetadata(code);
           if (!metadata) throw new Error(t("install:script_info_load_failed"));
-          // ?url= 只由 DNR 拦截网页上的脚本链接产生，属于网页来源：需要按下载地址认出上游已改名的旧脚本，
+          // ?url= 是网页上的脚本链接直接进入安装页的入口，属于网页来源：需要按下载地址认出上游已改名的旧脚本，
           // 否则会被当成新脚本重复安装(#1785)。该标记只参与身份匹配；安装页离开方式统一由
           // history.length 决定，不要为此重新添加 query 标记。
           await loadFromInfo(buildScriptInfo(uuidv4(), code, parsed.href, metadata), false, { byWebRequest: true });

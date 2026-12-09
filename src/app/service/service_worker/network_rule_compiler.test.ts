@@ -1,17 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { NetworkRule, NetworkRuleCondition, NetworkRuleState } from "@App/app/repo/network_rule";
 import { compileNetworkRules, DeclarativeNetRequestUserRuleApplier } from "./network_rule_compiler";
-import {
-  INSTALL_GUARD_RULE_ID_MAX,
-  INSTALL_REDIRECT_RULE_ID_MAX,
-  INSTALL_GUARD_RULE_ID_MIN,
-  INTERNAL_DNR_GUARD_PRIORITY,
-  INTERNAL_DNR_PRIORITY,
-  MAX_USER_RULES,
-  USER_RULE_ID_MIN,
-  buildInstallGuardRules,
-  isUserRuleId,
-} from "./dnr_rule_ids";
+import { INTERNAL_DNR_PRIORITY, USER_RULE_ID_MIN, isUserRuleId } from "./dnr_rule_ids";
 import { NETWORK_RULE_RESOURCE_TYPES } from "@App/pkg/utils/network_rule_condition";
 
 type DnrMock = typeof chrome.declarativeNetRequest & {
@@ -48,41 +38,6 @@ function state(rules: NetworkRule[], overrides: Partial<NetworkRuleState> = {}):
     order: rules.map((item) => item.id),
     ...overrides,
   };
-}
-
-// chrome.declarativeNetRequest 的匹配裁决：先比 priority，只有 priority 相同才按动作序裁决。
-// 见 https://developer.chrome.com/docs/extensions/reference/api/declarativeNetRequest#matching-algorithm
-const ACTION_PRECEDENCE = ["allowAllRequests", "allow", "block", "upgradeScheme", "redirect"];
-function arbitrate(rules: chrome.declarativeNetRequest.Rule[]): chrome.declarativeNetRequest.Rule {
-  return [...rules].sort(
-    (a, b) =>
-      (b.priority ?? 1) - (a.priority ?? 1) ||
-      ACTION_PRECEDENCE.indexOf(a.action.type) - ACTION_PRECEDENCE.indexOf(b.action.type)
-  )[0];
-}
-
-// script.ts 注册的 .user.js 安装重定向条件（请求阶段部分）。
-const installCondition: chrome.declarativeNetRequest.RuleCondition = {
-  regexFilter: "^(https?://.+?\\.user\\.js)",
-  resourceTypes: ["main_frame" as chrome.declarativeNetRequest.ResourceType],
-  requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod],
-  excludedTabIds: [-1],
-};
-
-// Chrome ≥128 上 script.ts 给安装重定向加了 Content-Type 条件，该规则因此只能在响应头阶段裁决。
-const installRedirect: chrome.declarativeNetRequest.Rule = {
-  id: 1000,
-  priority: INTERNAL_DNR_PRIORITY,
-  action: { type: "redirect" as chrome.declarativeNetRequest.RuleActionType, redirect: { url: "install.html" } },
-  condition: {
-    ...installCondition,
-    responseHeaders: [{ header: "Content-Type", values: ["text/javascript*"] }],
-  } as chrome.declarativeNetRequest.RuleCondition,
-};
-
-/** 带 responseHeaders 条件的规则不参与请求阶段裁决——用户的 block 正是在这一阶段短路请求的。 */
-function requestPhase(rules: chrome.declarativeNetRequest.Rule[]): chrome.declarativeNetRequest.Rule[] {
-  return rules.filter((item) => !("responseHeaders" in item.condition));
 }
 
 describe("网络规则 DNR 编译与对账", () => {
@@ -359,47 +314,6 @@ describe("网络规则 DNR 编译与对账", () => {
       action: { type: "allow" },
       condition: {},
     });
-  });
-
-  it("用户 block 规则排在列表首位时，.user.js 请求先被内部 allow 放行，再由响应阶段的安装重定向胜出", () => {
-    const compiled = compileNetworkRules(
-      state([
-        rule("blocked", { type: "block" }),
-        rule("csp", { type: "removeResponseHeaders", headers: ["content-security-policy"] }),
-      ])
-    );
-    const [guard] = buildInstallGuardRules([installCondition]);
-    const matching = [...compiled, guard, installRedirect];
-
-    expect(compiled[0].action.type).toBe("block");
-    // 请求阶段：只比 allow 与 block，守卫优先级更高，请求没有被短路，得以活到响应阶段。
-    expect(arbitrate(requestPhase(matching)).id).toBe(guard.id);
-    // 响应头阶段：重定向优先级严格高于守卫，安装页仍然打开。
-    expect(arbitrate(matching).id).toBe(installRedirect.id);
-    // 用户段 < 守卫段 < 内部段，三者两两不同优先级，因此不存在同优先级动作序裁决的机会。
-    expect(MAX_USER_RULES).toBeLessThan(INTERNAL_DNR_GUARD_PRIORITY);
-    expect(INTERNAL_DNR_GUARD_PRIORITY).toBeLessThan(INTERNAL_DNR_PRIORITY);
-  });
-
-  it("请求阶段守卫按安装重定向的原条件生成，落在保留段内且不带响应头条件", () => {
-    const second: chrome.declarativeNetRequest.RuleCondition = {
-      regexFilter: "^([^?#]+?\\.cat\\.md)",
-      resourceTypes: ["main_frame" as chrome.declarativeNetRequest.ResourceType],
-      excludedTabIds: [-1],
-    };
-    const guards = buildInstallGuardRules([installCondition, second]);
-
-    expect(guards.map((item) => item.id)).toEqual([INSTALL_GUARD_RULE_ID_MIN, INSTALL_GUARD_RULE_ID_MIN + 1]);
-    expect(guards.some((item) => isUserRuleId(item.id))).toBe(false);
-    // 守卫段既不与安装重定向段重叠，也不与用户段重叠。
-    expect(INSTALL_REDIRECT_RULE_ID_MAX).toBeLessThan(INSTALL_GUARD_RULE_ID_MIN);
-    expect(INSTALL_GUARD_RULE_ID_MAX).toBeLessThan(USER_RULE_ID_MIN);
-    expect(guards.map((item) => item.action)).toEqual([{ type: "allow" }, { type: "allow" }]);
-    expect(guards.map((item) => item.priority)).toEqual([INTERNAL_DNR_GUARD_PRIORITY, INTERNAL_DNR_GUARD_PRIORITY]);
-    // 条件与安装重定向逐字一致，守卫因此不会豁免比重定向更宽的请求。
-    expect(guards.map((item) => item.condition)).toEqual([installCondition, second]);
-    // 加上 responseHeaders 就会掉进响应阶段，守卫必须留在请求阶段。
-    expect(guards.some((item) => "responseHeaders" in item.condition)).toBe(false);
   });
 
   it("条件未选资源类型时编译出的规则覆盖包含 main_frame 在内的全部资源类型，选了则原样保留", () => {

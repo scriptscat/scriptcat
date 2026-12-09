@@ -7,6 +7,7 @@ import type { IMessageQueue } from "@Packages/message/message_queue";
 import type { ValueService } from "./value";
 import type { ResourceService } from "./resource";
 import type { ScriptDAO } from "@App/app/repo/scripts";
+import { EnableAgent } from "@App/app/const";
 import type * as Utils from "@App/pkg/utils/utils";
 
 const h = vi.hoisted(() => ({ openInCurrentTab: vi.fn() }));
@@ -35,24 +36,23 @@ const matchNavFilter = (url: string, filters: NavUrlFilter[] | undefined) => {
   );
 };
 
-const matchRequestFilter = (url: string, type: string, filter: chrome.webRequest.RequestFilter) => {
-  if (filter.types && !filter.types.includes(type as chrome.webRequest.ResourceType)) return false;
-  return filter.urls.some((pattern) => {
+const matchRequestFilter = (url: string, filter: chrome.webRequest.RequestFilter) =>
+  filter.urls.some((pattern) => {
     if (pattern === "<all_urls>") return true;
     const re = new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
     return re.test(url);
   });
-};
 
 const installFakeBrowserEvents = () => {
   const nav: Record<string, Listener[]> = { onBeforeNavigate: [], onCommitted: [] };
-  const req: Record<string, Listener[]> = { onBeforeRequest: [], onBeforeRedirect: [] };
+  const req: Record<string, Listener[]> = { onBeforeRequest: [], onBeforeRedirect: [], onHeadersReceived: [] };
   const event = (bucket: Listener[]) => ({
     addListener: (callback: (details: any) => void, filter?: any) => bucket.push({ callback, filter }),
   });
   const originals = {
     webNavigation: Object.getOwnPropertyDescriptor(chrome, "webNavigation"),
     webRequest: Object.getOwnPropertyDescriptor(chrome, "webRequest"),
+    downloads: Object.getOwnPropertyDescriptor(chrome, "downloads"),
   };
   Object.defineProperty(chrome, "webNavigation", {
     configurable: true,
@@ -60,19 +60,23 @@ const installFakeBrowserEvents = () => {
   });
   Object.defineProperty(chrome, "webRequest", {
     configurable: true,
-    value: { onBeforeRequest: event(req.onBeforeRequest), onBeforeRedirect: event(req.onBeforeRedirect) },
+    value: {
+      onBeforeRequest: event(req.onBeforeRequest),
+      onBeforeRedirect: event(req.onBeforeRedirect),
+      onHeadersReceived: event(req.onHeadersReceived),
+    },
   });
+  Object.defineProperty(chrome, "downloads", { configurable: true, value: { onCreated: event([]) } });
 
-  const fireNav = (name: string, details: { tabId: number; url: string; frameId?: number }) => {
+  const fireNav = (name: string, details: { tabId: number; url: string }) => {
     for (const l of nav[name]) {
       if (matchNavFilter(details.url, l.filter?.url)) l.callback({ frameId: 0, ...details });
     }
   };
   const fireReq = (name: string, details: { tabId: number; url: string; redirectUrl?: string }) => {
     for (const l of req[name]) {
-      if (matchRequestFilter(details.url, "main_frame", l.filter)) {
+      if (matchRequestFilter(details.url, l.filter))
         l.callback({ method: "GET", type: "main_frame", frameId: 0, ...details });
-      }
     }
   };
 
@@ -82,18 +86,12 @@ const installFakeBrowserEvents = () => {
       fireNav("onBeforeNavigate", { tabId, url });
       fireReq("onBeforeRequest", { tabId, url });
     },
-    /**
-     * 打开 from 时被某个扩展的 DNR 规则重定向到 to。
-     * 真实 Chrome 中重定向不会再派发 onBeforeNavigate，只有 webRequest 能看到重定向后的请求。
-     */
-    navigateWithDnrRedirect(tabId: number, from: string, to: string) {
+    /** 打开 from 时被另一个扩展的 DNR 规则重定向到 to（不会再派发 onBeforeNavigate）。 */
+    navigateWithExtensionRedirect(tabId: number, from: string, to: string) {
       fireNav("onBeforeNavigate", { tabId, url: from });
       fireReq("onBeforeRequest", { tabId, url: from });
       fireReq("onBeforeRedirect", { tabId, url: from, redirectUrl: to });
       fireReq("onBeforeRequest", { tabId, url: to });
-    },
-    commit(tabId: number, url: string, frameId = 0) {
-      fireNav("onCommitted", { tabId, url, frameId });
     },
     restore() {
       for (const [key, descriptor] of Object.entries(originals)) {
@@ -107,10 +105,8 @@ const installFakeBrowserEvents = () => {
 const SCRIPT_URL = "https://example.com/demo.user.js";
 const TM_MIDDLE_PAGE = `https://www.tampermonkey.net/script_installation.php#url=${SCRIPT_URL}`;
 const DOCS_MIDDLE_PAGE = `https://docs.scriptcat.org/docs/script_installation/#url=${SCRIPT_URL}`;
-const OWN_INSTALL_PAGE = `${chrome.runtime.getURL("src/install.html")}?url=${SCRIPT_URL}`;
-const OTHER_MANAGER_PAGE = "chrome-extension://othermanagerid/confirm/index.html#abc";
 
-describe("ScriptService.listenerScriptInstall —— 与其他脚本管理器共存时仍能打开安装页", () => {
+describe("ScriptService.listenerScriptInstall —— 安装入口只负责打开安装页", () => {
   let browser: ReturnType<typeof installFakeBrowserEvents>;
   let service: ScriptService;
   let openInstallPage: MockInstance<ScriptService["openInstallPageByUrl"]>;
@@ -127,20 +123,38 @@ describe("ScriptService.listenerScriptInstall —— 与其他脚本管理器共
       {} as ScriptDAO
     );
     openInstallPage = vi.spyOn(service, "openInstallPageByUrl").mockResolvedValue({ success: true, msg: "" });
-    service.listenerScriptInstall();
   });
 
   afterEach(() => {
     browser.restore();
-    vi.useRealTimers();
   });
 
-  describe("Tampermonkey 的 DNR 重定向抢先时（#1738）", () => {
-    it("标签页被重定向到 Tampermonkey 中间页后，应以中间页携带的脚本地址打开脚本猫安装页", () => {
-      browser.navigateWithDnrRedirect(1, SCRIPT_URL, TM_MIDDLE_PAGE);
+  describe("网页上的脚本链接", () => {
+    it("点开脚本链接时，以该标签页为来源在新标签页打开安装页", () => {
+      service.listenerScriptInstall();
+      browser.navigate(1, SCRIPT_URL);
 
       expect(openInstallPage).toHaveBeenCalledTimes(1);
-      expect(openInstallPage).toHaveBeenCalledWith(SCRIPT_URL, { source: "user", byWebRequest: true });
+      expect(openInstallPage).toHaveBeenCalledWith(SCRIPT_URL, { source: "user", byWebRequest: true }, 1);
+    });
+
+    it("被 Tampermonkey 抢先重定向到它的中间页时，只打开一次安装页（#1738）", () => {
+      service.listenerScriptInstall();
+      browser.navigateWithExtensionRedirect(1, SCRIPT_URL, TM_MIDDLE_PAGE);
+
+      expect(openInstallPage).toHaveBeenCalledTimes(1);
+      expect(openInstallPage).toHaveBeenCalledWith(SCRIPT_URL, { source: "user", byWebRequest: true }, 1);
+    });
+
+    it.runIf(EnableAgent)("Skill 包交给安装页按地址处理，同样在新标签页打开", () => {
+      service.listenerScriptInstall();
+      browser.navigate(1, "https://example.com/demo.cat.md");
+
+      expect(openInstallPage).not.toHaveBeenCalled();
+      expect(h.openInCurrentTab).toHaveBeenCalledWith(
+        `${chrome.runtime.getURL("src/install.html")}?url=https://example.com/demo.cat.md`,
+        1
+      );
     });
   });
 
@@ -149,6 +163,7 @@ describe("ScriptService.listenerScriptInstall —— 与其他脚本管理器共
       ["Tampermonkey 中间页", TM_MIDDLE_PAGE],
       ["文档站中间页", DOCS_MIDDLE_PAGE],
     ])("直接打开%s只应打开一次脚本猫安装页", (_name, url) => {
+      service.listenerScriptInstall();
       browser.navigate(1, url);
 
       expect(openInstallPage).toHaveBeenCalledTimes(1);
@@ -156,6 +171,7 @@ describe("ScriptService.listenerScriptInstall —— 与其他脚本管理器共
     });
 
     it("打开本地 .user.js 文件只应打开一次脚本猫安装页", () => {
+      service.listenerScriptInstall();
       browser.navigate(1, "file:///home/user/demo.user.js");
 
       expect(openInstallPage).toHaveBeenCalledTimes(1);
@@ -166,63 +182,13 @@ describe("ScriptService.listenerScriptInstall —— 与其他脚本管理器共
     });
   });
 
-  describe("安装页被其他扩展的页面替换时（#1841）", () => {
-    it("重定向到脚本猫安装页的标签随后被其他扩展页面替换，应在新标签页重新打开脚本猫安装页", () => {
-      browser.navigateWithDnrRedirect(1, SCRIPT_URL, OWN_INSTALL_PAGE);
-      browser.commit(1, OTHER_MANAGER_PAGE);
+  it("不再用 DNR 重定向安装：清掉旧版本留下的动态规则，也不注册安装重定向", async () => {
+    const dynamic = vi.spyOn(chrome.declarativeNetRequest, "updateDynamicRules");
+    const session = vi.spyOn(chrome.declarativeNetRequest, "updateSessionRules");
 
-      expect(h.openInCurrentTab).toHaveBeenCalledTimes(1);
-      expect(h.openInCurrentTab).toHaveBeenCalledWith(OWN_INSTALL_PAGE, 1);
-    });
+    service.listenerScriptInstall();
 
-    it("安装页正常加载后不应补开", () => {
-      browser.navigateWithDnrRedirect(1, SCRIPT_URL, OWN_INSTALL_PAGE);
-      browser.commit(1, OWN_INSTALL_PAGE);
-
-      expect(h.openInCurrentTab).not.toHaveBeenCalled();
-    });
-
-    it("安装页加载后用户自己打开普通网页，不应补开", () => {
-      browser.navigateWithDnrRedirect(1, SCRIPT_URL, OWN_INSTALL_PAGE);
-      browser.commit(1, OWN_INSTALL_PAGE);
-      browser.commit(1, "https://example.com/");
-
-      expect(h.openInCurrentTab).not.toHaveBeenCalled();
-    });
-
-    it("子框架加载其他扩展页面不算替换，不应补开", () => {
-      browser.navigateWithDnrRedirect(1, SCRIPT_URL, OWN_INSTALL_PAGE);
-      browser.commit(1, OTHER_MANAGER_PAGE, 3);
-
-      expect(h.openInCurrentTab).not.toHaveBeenCalled();
-    });
-
-    it("其他标签页加载其他扩展页面不应补开", () => {
-      browser.navigateWithDnrRedirect(1, SCRIPT_URL, OWN_INSTALL_PAGE);
-      browser.commit(2, OTHER_MANAGER_PAGE);
-
-      expect(h.openInCurrentTab).not.toHaveBeenCalled();
-    });
-
-    it("同一次安装只补开一次", () => {
-      browser.navigateWithDnrRedirect(1, SCRIPT_URL, OWN_INSTALL_PAGE);
-      browser.commit(1, OTHER_MANAGER_PAGE);
-      browser.commit(1, OTHER_MANAGER_PAGE);
-
-      expect(h.openInCurrentTab).toHaveBeenCalledTimes(1);
-    });
-
-    it("重定向 15 秒内被替换才补开，超过 15 秒视为用户后续操作", () => {
-      vi.useFakeTimers({ now: 0 });
-      browser.navigateWithDnrRedirect(1, SCRIPT_URL, OWN_INSTALL_PAGE);
-      vi.setSystemTime(15_000);
-      browser.commit(1, OTHER_MANAGER_PAGE);
-      expect(h.openInCurrentTab).toHaveBeenCalledTimes(1);
-
-      browser.navigateWithDnrRedirect(2, SCRIPT_URL, OWN_INSTALL_PAGE);
-      vi.setSystemTime(30_001);
-      browser.commit(2, OTHER_MANAGER_PAGE);
-      expect(h.openInCurrentTab).toHaveBeenCalledTimes(1);
-    });
+    expect(dynamic).toHaveBeenCalledWith({ removeRuleIds: [1, 2] }, expect.any(Function));
+    expect(session).not.toHaveBeenCalled();
   });
 });
