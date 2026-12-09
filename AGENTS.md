@@ -262,10 +262,9 @@ Sandbox), `ServiceWorkerMessageSend` (`clients.matchAll()` + `postMessage` — S
 
 ### Browser Extension APIs (MV3)
 
-`chrome.userScripts` (page injection), Offscreen API (DOM in background), `webRequest` (observes `.user.js`
-navigations and opens the install page in a new tab), and Declarative Net Request (moves a `.user.js` link's own tab
-to a blank landing page so the browser never shows or downloads the source, GM_xhr header rewriting, and user
-network rules).
+`chrome.userScripts` (page injection), Offscreen API (DOM in background), Declarative Net Request (redirects
+`.user.js` links to the install page in place, GM_xhr header rewriting, and user network rules), and `webRequest`
+(observes `.user.js` navigations and opens the install page in a new tab when another script manager takes the tab).
 
 ### Key Packages
 

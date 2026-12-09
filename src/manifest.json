@@ -50,7 +50,7 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["/src/install.html", "/src/install_landing.html"],
+      "resources": ["/src/install.html"],
       "matches": ["<all_urls>"]
     }
   ]
