@@ -568,6 +568,23 @@ describe("Popup 菜单展开数量为 0 时的菜单位置", () => {
 });
 
 describe("Popup 通知公告面板", () => {
+  it("没有公告时不显示铃铛按钮 (#1625)", () => {
+    mockData = makeData({ checkUpdate: { notice: "", version: "0.0.0", isRead: true } });
+    render(<App />);
+    expect(screen.queryByRole("button", { name: t("notifications") })).toBeNull();
+  });
+
+  it("有公告时显示铃铛，点击触发 handleNotificationClick", () => {
+    const handleNotificationClick = vi.fn();
+    mockData = makeData({
+      checkUpdate: { notice: "<p>公告</p>", version: "0.0.0", isRead: false },
+      handleNotificationClick,
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: t("notifications") }));
+    expect(handleNotificationClick).toHaveBeenCalledTimes(1);
+  });
+
   it("存储中的通知原文经 sanitizeHTML 清洗后才渲染", () => {
     mockSanitizeHTML.mockReturnValueOnce("<strong>清洗后</strong>");
     const notice = '<p>原文</p><img src="x" onerror="alert(1)">';
