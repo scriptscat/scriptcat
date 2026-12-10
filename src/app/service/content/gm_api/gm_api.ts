@@ -17,6 +17,8 @@ import EventEmitter from "eventemitter3";
 import GMContext from "./gm_context";
 import { type ScriptRunResource } from "@App/app/repo/scripts";
 import type { ValueUpdateDataEncoded } from "../types";
+import type { MenuClickData } from "../../service_worker/types";
+import { createMenuEvent } from "@App/pkg/utils/menu_event";
 import { connect, sendMessage } from "@Packages/message/client";
 import { ScriptEnvTag } from "@Packages/message/consts";
 import { getStorageName } from "@App/pkg/utils/utils";
@@ -727,7 +729,10 @@ export default class GMApi extends GM_Base {
     }
     if (listener) {
       // GM_registerMenuCommand("hi", undefined, {accessKey:"h"}) 时TM不会报错
-      this.EE.addListener("menuClick:" + menuKey, listener);
+      // 输入型菜单的回调收到输入值；其余收到重建的 MouseEvent / KeyboardEvent（TM 4.14+ 约定）
+      this.EE.addListener("menuClick:" + menuKey, ({ inputValue, event }: MenuClickData) =>
+        listener(inputValue !== undefined ? inputValue : createMenuEvent(event))
+      );
     }
     // 发送至 service worker 处理（唯一键，显示名字，不包括id的其他设定）
     this.sendMessage("GM_registerMenuCommand", [menuKey, `${name}`, options] as GMRegisterMenuCommandParam);

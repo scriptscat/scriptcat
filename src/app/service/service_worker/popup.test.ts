@@ -1329,3 +1329,22 @@ describe("PopupService clearTabData 标签页关闭/替换时释放 tab 数据",
     await expect(service.getScriptMenu(10)).resolves.toEqual([]);
   });
 });
+
+describe("PopupService menuClick 事件透传 (#1443)", () => {
+  it("应把 popup 捕获的事件快照与输入值一并发给脚本所在的 tab/frame", async () => {
+    const { service, runtime } = createService();
+    const event = { type: "click", ctrlKey: true, button: 0 };
+
+    await service.menuClick({
+      uuid: "u1",
+      menus: [{ key: "k1", name: "m", groupKey: "g", tabId: 7, frameId: 2, documentId: "d" } as any],
+      inputValue: "v",
+      event,
+    });
+
+    expect(runtime.emitEventToTab).toHaveBeenCalledWith(
+      { tabId: 7, frameId: 2, documentId: "d" },
+      { uuid: "u1", event: "menuClick", eventId: "k1", data: { inputValue: "v", event } }
+    );
+  });
+});

@@ -45,7 +45,13 @@ import {
   versionCompare,
   type ScriptProvider,
 } from "./usePopupData";
-import type { ScriptMenu, ScriptMenuItem, TPopupPageStatus } from "@App/app/service/service_worker/types";
+import type {
+  MenuClickEventInit,
+  ScriptMenu,
+  ScriptMenuItem,
+  TPopupPageStatus,
+} from "@App/app/service/service_worker/types";
+import { serializeMenuEvent } from "@App/pkg/utils/menu_event";
 import { ScriptIcon } from "@App/pages/options/routes/ScriptList/components";
 import PopupWarnings from "./PopupWarnings";
 import { SCRIPT_RUN_STATUS_RUNNING, SCRIPT_RUN_STATUS_ERROR } from "@App/app/repo/scripts";
@@ -87,7 +93,7 @@ export default function App() {
       if (target?.matches?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return;
       const keyUpper = e.key.toUpperCase();
       checkItems.forEach(({ uuid, key, menus }) => {
-        if (keyUpper === key) void handleMenuClick(uuid, menus);
+        if (keyUpper === key) void handleMenuClick(uuid, menus, undefined, serializeMenuEvent(e));
       });
     };
     document.addEventListener("keypress", listener);
@@ -553,7 +559,7 @@ interface ScriptRowProps {
   onExcludeFromMatch?: (uuid: string) => void;
   onOnlyRunOnUrl?: (uuid: string) => void;
   onAllowUrl?: (uuid: string) => void;
-  onMenuClick: (uuid: string, menus: ScriptMenuItem[], inputValue?: any) => void;
+  onMenuClick: (uuid: string, menus: ScriptMenuItem[], inputValue?: any, event?: MenuClickEventInit) => void;
   onRun?: (uuid: string) => void;
   onStop?: (uuid: string) => void;
 }
@@ -604,9 +610,9 @@ function ScriptRow({
         key={menuItem.groupKey}
         icon={<MenuIcon className="w-3.5 h-3.5" />}
         title={menuItem.options?.title}
-        onClick={() => {
+        onClick={(e) => {
           const sameGroup = script.menus.filter((m) => m.groupKey === menuItem.groupKey && !m.options?.inputType);
-          onMenuClick(script.uuid, sameGroup);
+          onMenuClick(script.uuid, sameGroup, undefined, serializeMenuEvent(e.nativeEvent));
         }}
       >
         {menuItem.name}
@@ -795,7 +801,7 @@ function InputMenuItem({
   menuItem: ScriptMenuItem;
   allMenus: ScriptMenuItem[];
   uuid: string;
-  onMenuClick: (uuid: string, menus: ScriptMenuItem[], inputValue?: any) => void;
+  onMenuClick: (uuid: string, menus: ScriptMenuItem[], inputValue?: any, event?: MenuClickEventInit) => void;
 }) {
   const opts = menuItem.options!;
   const [value, setValue] = useState<string | number | boolean>(opts.inputDefaultValue ?? "");

@@ -1,5 +1,11 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
-import type { ScriptMenu, ScriptMenuItem, TPopupPageStatus, TPopupScript } from "@App/app/service/service_worker/types";
+import type {
+  MenuClickEventInit,
+  ScriptMenu,
+  ScriptMenuItem,
+  TPopupPageStatus,
+  TPopupScript,
+} from "@App/app/service/service_worker/types";
 import type { TDeleteScript, TEnableScript, TScriptRunStatus } from "@App/app/service/queue";
 import { popupClient, scriptClient, runtimeClient, requestOpenBatchUpdatePage } from "../store/features/script";
 import { subscribeMessage, systemConfig } from "../store/global";
@@ -314,16 +320,19 @@ export function usePopupData() {
   );
 
   /** 调用方需从 script.menus 中按 groupKey 过滤出所有匹配项传入 */
-  const handleMenuClick = useCallback(async (uuid: string, menus: ScriptMenuItem[], inputValue?: any) => {
-    try {
-      await popupClient.menuClick(uuid, menus, inputValue);
-      if (menus[0]?.options?.autoClose !== false) {
-        window.close();
+  const handleMenuClick = useCallback(
+    async (uuid: string, menus: ScriptMenuItem[], inputValue?: any, event?: MenuClickEventInit) => {
+      try {
+        await popupClient.menuClick(uuid, menus, inputValue, event);
+        if (menus[0]?.options?.autoClose !== false) {
+          window.close();
+        }
+      } catch (e) {
+        console.error("Failed to click menu:", e);
       }
-    } catch (e) {
-      console.error("Failed to click menu:", e);
-    }
-  }, []);
+    },
+    []
+  );
 
   const handleRunScript = useCallback(async (uuid: string) => {
     try {

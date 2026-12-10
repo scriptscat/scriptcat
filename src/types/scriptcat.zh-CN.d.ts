@@ -135,7 +135,7 @@ declare function GM_getResourceURL(name: string, isBlobUrl?: boolean): string | 
 /** 在 ScriptCat 弹出面板中注册菜单命令。 */
 declare function GM_registerMenuCommand(
   name: string,
-  listener?: (inputValue?: any) => void,
+  listener?: (inputValueOrEvent?: any) => void,
   options_or_accessKey?:
     | {
         id?: number | string;
@@ -160,7 +160,7 @@ declare function GM_unregisterMenuCommand(id: number): void;
  */
 declare function CAT_registerMenuInput(
   name: string,
-  listener?: (inputValue?: any) => void,
+  listener?: (inputValueOrEvent?: any) => void,
   options_or_accessKey?:
     | {
         id?: number | string;
@@ -307,7 +307,7 @@ declare const GM: {
   /** 注册菜单命令。 */
   registerMenuCommand(
     name: string,
-    listener?: (inputValue?: any) => void,
+    listener?: (inputValueOrEvent?: any) => void,
     options_or_accessKey?:
       | {
           id?: number | string;

@@ -1,7 +1,7 @@
 import { type IMessageQueue } from "@Packages/message/message_queue";
 import { type Group } from "@Packages/message/server";
 import { type RuntimeService } from "./runtime";
-import type { ScriptMenu, TPopupPageStatus, TPopupScript } from "./types";
+import type { MenuClickData, ScriptMenu, TPopupPageStatus, TPopupScript } from "./types";
 import type { GetPopupDataReq, GetPopupDataRes, MenuClickParams } from "./client";
 import { cacheInstance } from "@App/app/cache";
 import type { ScriptDAO } from "@App/app/repo/scripts";
@@ -770,7 +770,7 @@ export class PopupService {
   }
 
   // 触发目标 tab/frame 的「menuClick」事件；key 为菜单唯一键以定位对应 listener。
-  async menuClick({ uuid, menus, inputValue }: MenuClickParams) {
+  async menuClick({ uuid, menus, inputValue, event }: MenuClickParams) {
     await Promise.allSettled(
       menus.map((menu) =>
         this.runtime.emitEventToTab(
@@ -783,7 +783,7 @@ export class PopupService {
             uuid,
             event: "menuClick",
             eventId: `${menu.key}`,
-            data: inputValue,
+            data: { inputValue, event } satisfies MenuClickData,
           }
         )
       )

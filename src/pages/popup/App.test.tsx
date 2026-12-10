@@ -375,7 +375,7 @@ describe("Popup accessKey 菜单快捷键", () => {
     render(<App />);
     document.dispatchEvent(new KeyboardEvent("keypress", { key: "k" }));
 
-    expect(handleMenuClick).toHaveBeenCalledWith("uuid-hidden", [menu]);
+    expect(handleMenuClick).toHaveBeenCalledWith("uuid-hidden", [menu], undefined, expect.anything());
   });
 
   it("当焦点在输入框（input/textarea/可编辑元素）中时，快捷键不应触发菜单（避免打字误触）", () => {
@@ -399,9 +399,45 @@ describe("Popup accessKey 菜单快捷键", () => {
 
     // 对照：焦点不在输入框时（事件源为 document.body）仍正常触发
     document.body.dispatchEvent(new KeyboardEvent("keypress", { key: "k", bubbles: true }));
-    expect(handleMenuClick).toHaveBeenCalledWith("u1", [menu]);
+    expect(handleMenuClick).toHaveBeenCalledWith("u1", [menu], undefined, expect.anything());
 
     input.remove();
+  });
+});
+
+describe("Popup 菜单点击事件 (#1443)", () => {
+  it("点击普通菜单项应把鼠标事件快照传给 handleMenuClick", () => {
+    const handleMenuClick = vi.fn();
+    const menu = { key: "k1", name: "命令", groupKey: "g1", options: {} };
+    const script = makeScriptMenu({ uuid: "u1", menus: [menu] });
+    mockData = makeData({ scriptList: [script], allScripts: [script], handleMenuClick });
+
+    render(<App />);
+    fireEvent.click(screen.getByText("命令").closest("button")!, { ctrlKey: true });
+
+    expect(handleMenuClick).toHaveBeenCalledWith(
+      "u1",
+      [menu],
+      undefined,
+      expect.objectContaining({ type: "click", ctrlKey: true })
+    );
+  });
+
+  it("accessKey 快捷键触发时应传键盘事件快照", () => {
+    const handleMenuClick = vi.fn();
+    const menu = { key: "k1", name: "命令", groupKey: "g1", options: { accessKey: "k" } };
+    const script = makeScriptMenu({ uuid: "u1", menus: [menu] });
+    mockData = makeData({ scriptList: [script], allScripts: [script], handleMenuClick });
+
+    render(<App />);
+    document.dispatchEvent(new KeyboardEvent("keypress", { key: "k" }));
+
+    expect(handleMenuClick).toHaveBeenCalledWith(
+      "u1",
+      [menu],
+      undefined,
+      expect.objectContaining({ type: "keypress", key: "k" })
+    );
   });
 });
 

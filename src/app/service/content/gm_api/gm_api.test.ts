@@ -471,6 +471,79 @@ describe.concurrent("GM_menu", () => {
     expect(await retPromise).toEqual(123);
   });
 
+  it.concurrent("菜单回调应收到 MouseEvent（TM 4.14+），输入型菜单仍收到输入值 (#1443)", async () => {
+    const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
+    script.metadata.grant = ["GM_registerMenuCommand"];
+    script.code = `return new Promise(resolve=>{
+      GM_registerMenuCommand("plain", (arg)=>resolve({
+        isEvent: arg instanceof MouseEvent,
+        type: arg && arg.type,
+        ctrlKey: arg && arg.ctrlKey,
+      }));
+    })`;
+    const mockSendMessage = vi.fn().mockResolvedValueOnce({ code: 0 });
+    const exec = new ExecScript(script, {
+      envPrefix: "scripting",
+      message: { sendMessage: mockSendMessage } as unknown as Message,
+      contentMsg: undefined as any,
+      code: nilFn,
+      envInfo,
+    });
+    exec.scriptFunc = compileScript(compileScriptCode(script));
+    const retPromise = exec.exec();
+    const menuKey = mockSendMessage.mock.calls[0][0].data.params[0];
+
+    exec.emitEvent("menuClick", menuKey, { event: { type: "click", ctrlKey: true, button: 0 } });
+
+    expect(await retPromise).toEqual({ isEvent: true, type: "click", ctrlKey: true });
+  });
+
+  it.concurrent("键盘 accessKey 触发的菜单回调应收到 KeyboardEvent (#1443)", async () => {
+    const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
+    script.metadata.grant = ["GM_registerMenuCommand"];
+    script.code = `return new Promise(resolve=>{
+      GM_registerMenuCommand("plain", (arg)=>resolve({ isKeyboard: arg instanceof KeyboardEvent, key: arg.key }), "k");
+    })`;
+    const mockSendMessage = vi.fn().mockResolvedValueOnce({ code: 0 });
+    const exec = new ExecScript(script, {
+      envPrefix: "scripting",
+      message: { sendMessage: mockSendMessage } as unknown as Message,
+      contentMsg: undefined as any,
+      code: nilFn,
+      envInfo,
+    });
+    exec.scriptFunc = compileScript(compileScriptCode(script));
+    const retPromise = exec.exec();
+    const menuKey = mockSendMessage.mock.calls[0][0].data.params[0];
+
+    exec.emitEvent("menuClick", menuKey, { event: { type: "keypress", key: "k" } });
+
+    expect(await retPromise).toEqual({ isKeyboard: true, key: "k" });
+  });
+
+  it.concurrent("输入型菜单回调收到 inputValue 而不是事件", async () => {
+    const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
+    script.metadata.grant = ["CAT_registerMenuInput"];
+    script.code = `return new Promise(resolve=>{
+      CAT_registerMenuInput("in", (v)=>resolve(v), { inputType: "text" });
+    })`;
+    const mockSendMessage = vi.fn().mockResolvedValueOnce({ code: 0 });
+    const exec = new ExecScript(script, {
+      envPrefix: "scripting",
+      message: { sendMessage: mockSendMessage } as unknown as Message,
+      contentMsg: undefined as any,
+      code: nilFn,
+      envInfo,
+    });
+    exec.scriptFunc = compileScript(compileScriptCode(script));
+    const retPromise = exec.exec();
+    const menuKey = mockSendMessage.mock.calls[0][0].data.params[0];
+
+    exec.emitEvent("menuClick", menuKey, { inputValue: "hello", event: { type: "click" } });
+
+    expect(await retPromise).toBe("hello");
+  });
+
   it.concurrent("取消注册菜单", async () => {
     const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
     script.metadata.grant = ["GM_registerMenuCommand", "GM_unregisterMenuCommand"];
