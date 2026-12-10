@@ -5,7 +5,7 @@ import type FileSystem from "@Packages/filesystem/filesystem";
 import type { FileInfo } from "@Packages/filesystem/filesystem";
 import { FileSystemError } from "@Packages/filesystem/error";
 import type { CloudSyncConfig, SystemConfig } from "@App/pkg/config/config";
-import type { ScriptDAO } from "@App/app/repo/scripts";
+import { SCRIPT_STATUS_DISABLE, type ScriptDAO } from "@App/app/repo/scripts";
 import { stackAsyncTask } from "@App/pkg/utils/async_queue";
 import { md5OfText } from "@App/pkg/utils/crypto";
 import FileSystemFactory from "@Packages/filesystem/factory";
@@ -40,6 +40,13 @@ const createFs = (overrides: Partial<FileSystem> = {}): FileSystem =>
     getDirUrl: vi.fn().mockResolvedValue(""),
     ...overrides,
   }) as unknown as FileSystem;
+
+// 本轮结束后云端 scriptcat-sync.json 的 status：有写入取最后一次写入，未写入（状态未变）则仍是云端原文件
+const finalCloudStatus = (writeMock: ReturnType<typeof vi.fn>, cloudJson: string) =>
+  (JSON.parse((writeMock.mock.calls.at(-1)?.[0] as string | undefined) ?? cloudJson).status?.scripts ?? {}) as Record<
+    string,
+    unknown
+  >;
 
 // 等待若干轮微任务，确保所有已就绪的 await 都被推进
 // （syncOnceInternal 开头有 pending_sync_ops 存储读取，轮数须覆盖它引入的额外 await）
@@ -275,6 +282,7 @@ describe("SynchronizeService", () => {
 
   it("preserves cloudStatus for skipped orphan uuid when writing scriptcat-sync.json", async () => {
     const orphanStatus = { enable: false, sort: 7, updatetime: 100 };
+    const cloudJson = JSON.stringify({ version: "1.0.0", status: { scripts: { orphan: orphanStatus } } });
     const writeMock = vi.fn().mockResolvedValue(undefined);
     const fs = createFs({
       list: vi.fn().mockResolvedValue([
@@ -296,12 +304,7 @@ describe("SynchronizeService", () => {
         },
       ]),
       open: vi.fn().mockResolvedValue({
-        read: vi.fn().mockResolvedValue(
-          JSON.stringify({
-            version: "1.0.0",
-            status: { scripts: { orphan: orphanStatus } },
-          })
-        ),
+        read: vi.fn().mockResolvedValue(cloudJson),
       }),
       create: vi.fn().mockResolvedValue({ write: writeMock }),
     });
@@ -321,14 +324,11 @@ describe("SynchronizeService", () => {
 
     await service.syncOnce(syncConfig, fs);
 
-    // 第一次 write 是 scriptcat-sync.json 的内容
-    expect(writeMock).toHaveBeenCalled();
-    const writtenContent = writeMock.mock.calls[0][0] as string;
-    const written = JSON.parse(writtenContent);
-    expect(written.status.scripts.orphan).toEqual(orphanStatus);
+    expect(finalCloudStatus(writeMock, cloudJson).orphan).toEqual(orphanStatus);
   });
 
   it("兼容缺少 status.scripts 的旧版 scriptcat-sync.json", async () => {
+    const cloudJson = JSON.stringify({ version: "1.0.0" });
     const writeMock = vi.fn().mockResolvedValue(undefined);
     const fs = createFs({
       list: vi.fn().mockResolvedValue([
@@ -342,7 +342,7 @@ describe("SynchronizeService", () => {
         },
       ]),
       open: vi.fn().mockResolvedValue({
-        read: vi.fn().mockResolvedValue(JSON.stringify({ version: "1.0.0" })),
+        read: vi.fn().mockResolvedValue(cloudJson),
       }),
       create: vi.fn().mockResolvedValue({ write: writeMock }),
     });
@@ -362,9 +362,7 @@ describe("SynchronizeService", () => {
 
     await service.syncOnce(syncConfig, fs);
 
-    expect(writeMock).toHaveBeenCalledTimes(1);
-    const written = JSON.parse(writeMock.mock.calls[0][0] as string);
-    expect(written.status.scripts).toEqual({});
+    expect(finalCloudStatus(writeMock, cloudJson)).toEqual({});
   });
 
   it("scriptcat-sync.json 损坏时不阻塞脚本同步且不覆盖状态文件", async () => {
@@ -448,6 +446,12 @@ describe("SynchronizeService", () => {
   it("写回 scriptcat-sync.json 前重新读取远端状态，避免覆盖其他设备更新", async () => {
     const initialStatus = { enable: false, sort: 7, updatetime: 200 };
     const latestStatus = { enable: true, sort: 9, updatetime: 300 };
+    // 另一个脚本的本地启用状态较新，本轮必须写回，才会走到写回前的重新读取与合并
+    const otherCloudStatus = { enable: false, sort: 0, updatetime: 50 };
+    const latestJson = JSON.stringify({
+      version: "1.0.0",
+      status: { scripts: { "status-uuid": latestStatus, other: otherCloudStatus } },
+    });
     const writeMock = vi.fn().mockResolvedValue(undefined);
     const syncFile = {
       name: "scriptcat-sync.json",
@@ -475,6 +479,22 @@ describe("SynchronizeService", () => {
           createtime: 1,
           updatetime: 1,
         },
+        {
+          name: "other.user.js",
+          path: "other.user.js",
+          size: 1,
+          digest: "other-digest",
+          createtime: 1,
+          updatetime: 1000,
+        },
+        {
+          name: "other.meta.json",
+          path: "other.meta.json",
+          size: 1,
+          digest: "other-meta",
+          createtime: 1,
+          updatetime: 1000,
+        },
         syncFile,
       ]),
       open: vi
@@ -483,17 +503,12 @@ describe("SynchronizeService", () => {
           read: vi.fn().mockResolvedValue(
             JSON.stringify({
               version: "1.0.0",
-              status: { scripts: { "status-uuid": initialStatus } },
+              status: { scripts: { "status-uuid": initialStatus, other: otherCloudStatus } },
             })
           ),
         })
         .mockResolvedValueOnce({
-          read: vi.fn().mockResolvedValue(
-            JSON.stringify({
-              version: "1.0.0",
-              status: { scripts: { "status-uuid": latestStatus } },
-            })
-          ),
+          read: vi.fn().mockResolvedValue(latestJson),
         }),
       create: vi.fn().mockResolvedValue({ write: writeMock }),
     });
@@ -509,6 +524,7 @@ describe("SynchronizeService", () => {
           sort: 1,
           metadata: {},
         },
+        { uuid: "other", name: "other", updatetime: 500, createtime: 1, status: 1, sort: 0, metadata: {} },
       ]),
       update: vi.fn().mockResolvedValue(undefined),
     };
@@ -526,6 +542,8 @@ describe("SynchronizeService", () => {
     );
     await (service as any).storage.set("file_digest", {
       "status-uuid.user.js": "script-digest",
+      "other.user.js": "other-digest",
+      "other.meta.json": "other-meta",
     });
 
     await service.syncOnce(syncConfig, fs);
@@ -533,6 +551,7 @@ describe("SynchronizeService", () => {
     expect(fs.open).toHaveBeenCalledTimes(2);
     const written = JSON.parse(writeMock.mock.calls[0][0] as string);
     expect(written.status.scripts["status-uuid"]).toEqual(latestStatus);
+    expect(written.status.scripts.other).toEqual({ enable: true, sort: 0, updatetime: 500 });
   });
 
   it("写回 scriptcat-sync.json 时本地较新的状态仍覆盖远端旧状态", async () => {
@@ -623,6 +642,54 @@ describe("SynchronizeService", () => {
     expect(fs.open).toHaveBeenCalledTimes(2);
     const written = JSON.parse(writeMock.mock.calls[0][0] as string);
     expect(written.status.scripts["status-uuid"]).toEqual(localStatus);
+  });
+
+  it("状态与云端一致时不重写 scriptcat-sync.json（#1882）", async () => {
+    // 坚果云等按流量计费的后端上，每轮无变化也整份上传状态文件是纯浪费；
+    // 字段顺序不同、云端由其他版本写入（version 不参与读取）都不算变化
+    const cloudJson = JSON.stringify({
+      version: "0.0.1-other-device",
+      status: {
+        scripts: {
+          "status-uuid": { updatetime: 200, sort: 3, enable: true },
+          "remote-only": { enable: false, sort: 9, updatetime: 50 },
+        },
+      },
+    });
+    const fs = createFs({
+      list: vi.fn().mockResolvedValue([
+        { name: "status-uuid.user.js", path: "", size: 1, digest: "script-digest", createtime: 1, updatetime: 200 },
+        { name: "status-uuid.meta.json", path: "", size: 1, digest: "meta-digest", createtime: 1, updatetime: 200 },
+        { name: "scriptcat-sync.json", path: "", size: 1, digest: "sync-digest", createtime: 1, updatetime: 1 },
+      ]),
+      open: vi.fn().mockResolvedValue({ read: vi.fn().mockResolvedValue(cloudJson) }),
+    });
+    const service = new SynchronizeService(
+      {} as any,
+      {} as any,
+      { enableScript: vi.fn() } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {
+        scriptCodeDAO: {},
+        all: vi
+          .fn()
+          .mockResolvedValue([
+            { uuid: "status-uuid", name: "s", updatetime: 200, createtime: 1, status: 1, sort: 3, metadata: {} },
+          ]),
+        update: vi.fn(),
+      } as any
+    );
+    await (service as any).storage.set("file_digest", {
+      "status-uuid.user.js": "script-digest",
+      "status-uuid.meta.json": "meta-digest",
+    });
+
+    await service.syncOnce(syncConfig, fs);
+
+    expect(fs.create).not.toHaveBeenCalled();
   });
 
   it("排序待同步状态应独立覆盖旧排序且保留远端较新的启用状态", async () => {
@@ -800,6 +867,12 @@ describe("SynchronizeService", () => {
 
   it("写回 scriptcat-sync.json 时远端已删除的 uuid 不应被复活", async () => {
     const initialStatus = { enable: true, sort: 1, updatetime: 100 };
+    // 另一个脚本的本地启用状态较新，本轮必须写回，才会走到写回前的重新读取与合并
+    const otherCloudStatus = { enable: false, sort: 0, updatetime: 50 };
+    const latestJson = JSON.stringify({
+      version: "1.0.0",
+      status: { scripts: { "kept-uuid": initialStatus, other: otherCloudStatus } },
+    });
     const writeMock = vi.fn().mockResolvedValue(undefined);
     const fs = createFs({
       list: vi.fn().mockResolvedValue([
@@ -818,6 +891,22 @@ describe("SynchronizeService", () => {
           digest: "d",
           createtime: 1,
           updatetime: 1,
+        },
+        {
+          name: "other.user.js",
+          path: "other.user.js",
+          size: 1,
+          digest: "other-digest",
+          createtime: 1,
+          updatetime: 1000,
+        },
+        {
+          name: "other.meta.json",
+          path: "other.meta.json",
+          size: 1,
+          digest: "other-meta",
+          createtime: 1,
+          updatetime: 1000,
         },
         {
           name: "scriptcat-sync.json",
@@ -839,6 +928,7 @@ describe("SynchronizeService", () => {
                 scripts: {
                   "kept-uuid": initialStatus,
                   "deleted-uuid": initialStatus,
+                  other: otherCloudStatus,
                 },
               },
             })
@@ -846,12 +936,7 @@ describe("SynchronizeService", () => {
         })
         // latest re-read: deleted-uuid removed by another device
         .mockResolvedValueOnce({
-          read: vi.fn().mockResolvedValue(
-            JSON.stringify({
-              version: "1.0.0",
-              status: { scripts: { "kept-uuid": initialStatus } },
-            })
-          ),
+          read: vi.fn().mockResolvedValue(latestJson),
         }),
       create: vi.fn().mockResolvedValue({ write: writeMock }),
     });
@@ -875,22 +960,29 @@ describe("SynchronizeService", () => {
             sort: 1,
             metadata: {},
           },
+          { uuid: "other", name: "other", updatetime: 500, createtime: 1, status: 1, sort: 0, metadata: {} },
         ]),
         update: vi.fn().mockResolvedValue(undefined),
       } as any
     );
     // digest 与云端一致的稳态：本测试只考察 status 写回合并，不涉及方向判定
-    await (service as any).storage.set("file_digest", { "kept-uuid.user.js": "d", "kept-uuid.meta.json": "d" });
+    await (service as any).storage.set("file_digest", {
+      "kept-uuid.user.js": "d",
+      "kept-uuid.meta.json": "d",
+      "other.user.js": "other-digest",
+      "other.meta.json": "other-meta",
+    });
 
     await service.syncOnce(syncConfig, fs);
 
-    const written = JSON.parse(writeMock.mock.calls[0][0] as string);
-    expect(written.status.scripts).not.toHaveProperty("deleted-uuid");
-    expect(written.status.scripts).toHaveProperty("kept-uuid");
+    const written = JSON.parse(writeMock.mock.calls[0][0] as string).status.scripts;
+    expect(written).not.toHaveProperty("deleted-uuid");
+    expect(written).toHaveProperty("kept-uuid");
   });
 
   it("syncStatus 单个脚本排序更新失败时不阻塞整轮同步", async () => {
-    const cloudStatus = { enable: true, sort: 9, updatetime: 200 };
+    // 本地启用状态较新（必须写回），排序以云端为准（sortUpdatetime 更新），本地排序落库失败
+    const cloudStatus = { enable: true, sort: 9, updatetime: 50, sortUpdatetime: 300 };
     const writeMock = vi.fn().mockResolvedValue(undefined);
     const fs = createFs({
       list: vi.fn().mockResolvedValue([
@@ -938,7 +1030,7 @@ describe("SynchronizeService", () => {
           name: "status",
           updatetime: 100,
           createtime: 1,
-          status: 1,
+          status: SCRIPT_STATUS_DISABLE,
           sort: 1,
           metadata: {},
         },
@@ -968,7 +1060,12 @@ describe("SynchronizeService", () => {
     expect(scriptDAO.update).toHaveBeenCalledWith("status-uuid", { sort: cloudStatus.sort });
     expect(writeMock).toHaveBeenCalledTimes(1);
     const written = JSON.parse(writeMock.mock.calls[0][0] as string);
-    expect(written.status.scripts["status-uuid"]).toEqual(cloudStatus);
+    expect(written.status.scripts["status-uuid"]).toEqual({
+      enable: false,
+      sort: cloudStatus.sort,
+      updatetime: 100,
+      sortUpdatetime: cloudStatus.sortUpdatetime,
+    });
     await expect((service as any).storage.get("file_digest")).resolves.toMatchObject({
       "status-uuid.user.js": "script-digest",
       "status-uuid.meta.json": "meta-digest",
@@ -2861,7 +2958,7 @@ console.log("ok");`
       {} as any,
       {} as any,
       {
-        scriptCodeDAO: {},
+        scriptCodeDAO: { get: vi.fn().mockResolvedValue({ code: "// v2" }) },
         all: vi
           .fn()
           .mockResolvedValue([
@@ -2870,6 +2967,7 @@ console.log("ok");`
       } as any
     );
     await (service as any).storage.set("file_digest", { "u1.user.js": "cu1", "u1.meta.json": "cm1" });
+    await (service as any).storage.set("sync_content_md5", { "u1.user.js": md5OfText("// v1") });
     const pushSpy = vi.spyOn(service, "pushScript").mockResolvedValue({});
 
     await service.syncOnce({ ...syncConfig, syncStatus: false }, fs);
@@ -3374,8 +3472,9 @@ console.log(1);`;
       } as any
     );
     await (service as any).storage.set("file_digest", { "u1.user.js": "cu1", "u1.meta.json": "cm1" });
+    await (service as any).storage.set("sync_content_md5", { "u1.user.js": md5OfText("// v1") });
 
-    // 本地编辑（updatetime 20 > 云端 5，digest 仍相等）→ 应真正把 // v2 覆盖上云
+    // 本地编辑（内容 // v1 → // v2，updatetime 20 > 云端 5，digest 仍相等）→ 应真正把 // v2 覆盖上云
     await service.syncOnce({ ...syncConfig, syncStatus: false }, cloudFs);
     expect(cloud.get("u1.user.js")!.content).toBe("// v2");
 
@@ -3419,6 +3518,338 @@ console.log(1);`;
 
     expect(pushSpy).not.toHaveBeenCalled();
     expect(pullSpy).not.toHaveBeenCalled();
+  });
+
+  describe("云端未变但本地更新时间更晚时按内容判定是否补偿 push（#1863）", () => {
+    // 坚果云等后端对内容相同的 PUT 返回成功但不更新 mtime/etag：若仅凭"本地时间更晚"就补偿 push，
+    // 云端 mtime 永远追不上本地 updatetime，每轮同步都会重推同一批脚本且不报任何错误
+    const metaJsonOf = (downloadUrl: string) =>
+      JSON.stringify({ uuid: "u1", origin: "", downloadUrl, checkUpdateUrl: "" });
+
+    const setup = (opts: { localCode: string; localDownloadUrl?: string; cloudCode: string; cloudMeta: string }) => {
+      let serverNow = 100_000;
+      const cloud = new Map<string, { digest: string; content: string; updatetime: number }>([
+        ["u1.user.js", { digest: "e-code", content: opts.cloudCode, updatetime: 5000 }],
+        ["u1.meta.json", { digest: "e-meta", content: opts.cloudMeta, updatetime: 5000 }],
+      ]);
+      const writes: string[] = [];
+      const reads: string[] = [];
+      const fs = createFs({
+        list: vi.fn(async () =>
+          Array.from(cloud, ([name, f]) => ({
+            name,
+            path: name,
+            size: 1,
+            digest: f.digest,
+            createtime: 1,
+            updatetime: f.updatetime,
+          }))
+        ),
+        open: vi.fn(async (file: FileInfo) => ({
+          read: vi.fn(async () => {
+            reads.push(file.name);
+            return cloud.get(file.name)!.content;
+          }),
+        })),
+        create: vi.fn(async (name: string) => ({
+          write: vi.fn(async (content: string) => {
+            writes.push(name);
+            const existing = cloud.get(name);
+            if (existing && existing.content === content) {
+              return;
+            }
+            cloud.set(name, { digest: `e-${md5OfText(content)}`, content, updatetime: serverNow });
+          }),
+        })),
+      } as unknown as Partial<FileSystem>);
+      const service = new SynchronizeService(
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {
+          scriptCodeDAO: { get: vi.fn().mockResolvedValue({ code: opts.localCode }) },
+          all: vi.fn().mockResolvedValue([
+            {
+              uuid: "u1",
+              name: "t",
+              origin: "",
+              downloadUrl: opts.localDownloadUrl ?? "",
+              checkUpdateUrl: "",
+              updatetime: 50_000,
+              createtime: 1,
+              status: 1,
+              sort: 0,
+              metadata: {},
+            },
+          ]),
+        } as any
+      );
+      const runRound = async () => {
+        writes.length = 0;
+        reads.length = 0;
+        serverNow += 1_800_000;
+        await service.syncOnce({ ...syncConfig, syncStatus: false }, fs);
+        return { writes: [...writes], reads: [...reads] };
+      };
+      return { service, cloud, runRound };
+    };
+
+    it("本地内容与基线一致时不推送也不读取云端", async () => {
+      const { service, runRound } = setup({ localCode: "// same", cloudCode: "// same", cloudMeta: metaJsonOf("") });
+      await (service as any).storage.set("file_digest", { "u1.user.js": "e-code", "u1.meta.json": "e-meta" });
+      await (service as any).storage.set("sync_content_md5", {
+        "u1.user.js": md5OfText("// same"),
+        "u1.meta.json": md5OfText(metaJsonOf("")),
+      });
+
+      for (let i = 0; i < 3; i++) {
+        expect(await runRound()).toEqual({ writes: [], reads: [] });
+      }
+    });
+
+    it("无基线且云端内容与本地一致时不推送，记录基线后后续轮次不再读取云端", async () => {
+      const { service, runRound } = setup({ localCode: "// same", cloudCode: "// same", cloudMeta: metaJsonOf("") });
+      await (service as any).storage.set("file_digest", { "u1.user.js": "e-code", "u1.meta.json": "e-meta" });
+
+      const first = await runRound();
+      expect(first.writes).toEqual([]);
+      expect(first.reads.sort()).toEqual(["u1.meta.json", "u1.user.js"]);
+      expect(await runRound()).toEqual({ writes: [], reads: [] });
+    });
+
+    it("本地代码相对基线已改时补偿 push，之后收敛", async () => {
+      const { service, cloud, runRound } = setup({
+        localCode: "// v2",
+        cloudCode: "// v1",
+        cloudMeta: metaJsonOf(""),
+      });
+      await (service as any).storage.set("file_digest", { "u1.user.js": "e-code", "u1.meta.json": "e-meta" });
+      await (service as any).storage.set("sync_content_md5", {
+        "u1.user.js": md5OfText("// v1"),
+        "u1.meta.json": md5OfText(metaJsonOf("")),
+      });
+
+      const first = await runRound();
+      expect(first.writes).toContain("u1.user.js");
+      expect(cloud.get("u1.user.js")!.content).toBe("// v2");
+      expect((await runRound()).writes).toEqual([]);
+    });
+
+    it("代码未变但本地 meta 字段相对基线已改时仍补偿 push", async () => {
+      const { service, cloud, runRound } = setup({
+        localCode: "// same",
+        localDownloadUrl: "https://example.com/new.user.js",
+        cloudCode: "// same",
+        cloudMeta: metaJsonOf(""),
+      });
+      await (service as any).storage.set("file_digest", { "u1.user.js": "e-code", "u1.meta.json": "e-meta" });
+      await (service as any).storage.set("sync_content_md5", {
+        "u1.user.js": md5OfText("// same"),
+        "u1.meta.json": md5OfText(metaJsonOf("")),
+      });
+
+      const first = await runRound();
+      expect(first.writes).toContain("u1.meta.json");
+      expect(cloud.get("u1.meta.json")!.content).toBe(metaJsonOf("https://example.com/new.user.js"));
+      expect((await runRound()).writes).toEqual([]);
+    });
+
+    it("云端 meta 自上次同步已变时不以旧基线判定未变，按云端内容比对后补偿 push", async () => {
+      // .user.js digest 相等不代表 .meta.json 未变：他端只改了云端 meta 时，本地 meta 仍等于旧基线，
+      // 若据此判定"未变"，收尾盖章会把他端的 meta 改动静默标成已同步
+      const { service, cloud, runRound } = setup({
+        localCode: "// same",
+        cloudCode: "// same",
+        cloudMeta: metaJsonOf("https://example.com/other.user.js"),
+      });
+      await (service as any).storage.set("file_digest", { "u1.user.js": "e-code", "u1.meta.json": "e-meta-old" });
+      await (service as any).storage.set("sync_content_md5", {
+        "u1.user.js": md5OfText("// same"),
+        "u1.meta.json": md5OfText(metaJsonOf("")),
+      });
+
+      expect((await runRound()).writes).toContain("u1.meta.json");
+      expect(cloud.get("u1.meta.json")!.content).toBe(metaJsonOf(""));
+      expect((await runRound()).writes).toEqual([]);
+    });
+
+    it("无基线且云端 meta 与本地不同时补偿 push", async () => {
+      const { service, cloud, runRound } = setup({
+        localCode: "// same",
+        localDownloadUrl: "https://example.com/new.user.js",
+        cloudCode: "// same",
+        cloudMeta: metaJsonOf(""),
+      });
+      await (service as any).storage.set("file_digest", { "u1.user.js": "e-code", "u1.meta.json": "e-meta" });
+
+      expect((await runRound()).writes).toContain("u1.meta.json");
+      expect(cloud.get("u1.meta.json")!.content).toBe(metaJsonOf("https://example.com/new.user.js"));
+      expect((await runRound()).writes).toEqual([]);
+    });
+  });
+
+  describe("无变化的轮次减少下载", () => {
+    // 坚果云免费版按月限制下载流量，空闲轮次的列目录与状态文件下载都按脚本数线性增长
+    const metaJson = JSON.stringify({ uuid: "u1", origin: "", downloadUrl: "", checkUpdateUrl: "" });
+    const statusJson = (scripts: Record<string, unknown>) => JSON.stringify({ version: "1", status: { scripts } });
+    const u1Status = { enable: true, sort: 0, updatetime: 1000 };
+
+    const setup = (opts: { statusDigest?: (content: string) => string } = {}) => {
+      const statusDigest = opts.statusDigest ?? ((content: string) => `e-${md5OfText(content)}`);
+      const cloud = new Map<string, { digest: string; content: string }>([
+        ["u1.user.js", { digest: "e-code", content: "// same" }],
+        ["u1.meta.json", { digest: "e-meta", content: metaJson }],
+      ]);
+      const putStatus = (content: string) =>
+        cloud.set("scriptcat-sync.json", { digest: statusDigest(content), content });
+      putStatus(statusJson({ u1: u1Status }));
+      const counter = { lists: 0, statusReads: 0, statusWrites: 0 };
+      // 本轮开头列目录之后才执行的回调，模拟轮次中途他端写入
+      let afterFirstList: (() => void) | undefined;
+      const fs = createFs({
+        list: vi.fn(async () => {
+          counter.lists++;
+          const snapshot = Array.from(cloud, ([name, f]) => ({
+            name,
+            path: name,
+            size: 1,
+            digest: f.digest,
+            createtime: 1,
+            updatetime: 5000,
+          }));
+          afterFirstList?.();
+          afterFirstList = undefined;
+          return snapshot;
+        }),
+        open: vi.fn(async (file: FileInfo) => ({
+          read: vi.fn(async () => {
+            if (file.name === "scriptcat-sync.json") counter.statusReads++;
+            return cloud.get(file.name)!.content;
+          }),
+        })),
+        create: vi.fn(async (name: string) => ({
+          write: vi.fn(async (content: string) => {
+            if (name === "scriptcat-sync.json") {
+              counter.statusWrites++;
+              putStatus(content);
+              return;
+            }
+            cloud.set(name, { digest: `e-${md5OfText(content)}`, content });
+          }),
+        })),
+      } as unknown as Partial<FileSystem>);
+      const local = { uuid: "u1", name: "t", updatetime: 1000, createtime: 1, status: 1, sort: 0, metadata: {} };
+      const scriptService = { enableScript: vi.fn().mockResolvedValue(undefined) };
+      const service = new SynchronizeService(
+        {} as any,
+        {} as any,
+        scriptService as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {
+          scriptCodeDAO: { get: vi.fn().mockResolvedValue({ code: "// same" }) },
+          all: vi.fn(async () => [{ ...local }]),
+          update: vi.fn().mockResolvedValue(undefined),
+        } as any
+      );
+      const runRound = async () => {
+        counter.lists = 0;
+        counter.statusReads = 0;
+        counter.statusWrites = 0;
+        await service.syncOnce(syncConfig, fs);
+        return { ...counter };
+      };
+      const cloudStatus = () => JSON.parse(cloud.get("scriptcat-sync.json")!.content).status.scripts;
+      return {
+        service,
+        cloud,
+        local,
+        scriptService,
+        putStatus,
+        cloudStatus,
+        runRound,
+        setAfterFirstList: (fn: () => void) => (afterFirstList = fn),
+        init: () =>
+          service.storage.set("file_digest", {
+            "u1.user.js": "e-code",
+            "u1.meta.json": "e-meta",
+          }),
+      };
+    };
+
+    it("没有写云端的轮次只列一次目录，且不把列目录之后他端的改动记成已同步", async () => {
+      const { service, cloud, init, runRound, setAfterFirstList } = setup();
+      await init();
+      setAfterFirstList(() => cloud.set("u1.user.js", { digest: "e-other-device", content: "// other" }));
+
+      expect((await runRound()).lists).toBe(1);
+      const digest = (await service.storage.get("file_digest")) as Record<string, string>;
+      expect(digest["u1.user.js"]).toBe("e-code");
+    });
+
+    it("状态文件 digest 未变时用本地缓存，不再下载", async () => {
+      const { init, runRound } = setup();
+      await init();
+
+      expect(await runRound()).toEqual({ lists: 1, statusReads: 1, statusWrites: 0 });
+      expect(await runRound()).toEqual({ lists: 1, statusReads: 0, statusWrites: 0 });
+    });
+
+    it("状态文件 digest 变了（他端写入）时重新下载并采用", async () => {
+      const { init, runRound, putStatus, scriptService } = setup();
+      await init();
+      await runRound();
+      putStatus(statusJson({ u1: { enable: false, sort: 0, updatetime: 2000 } }));
+
+      expect((await runRound()).statusReads).toBe(1);
+      expect(scriptService.enableScript).toHaveBeenCalledWith({ uuid: "u1", enable: false });
+    });
+
+    it("云端不提供 digest 时不信任缓存，每轮都下载", async () => {
+      const { init, runRound } = setup({ statusDigest: () => "" });
+      await init();
+
+      expect((await runRound()).statusReads).toBe(1);
+      expect((await runRound()).statusReads).toBe(1);
+    });
+
+    it("缓存命中但本地状态有变化时，写回前仍读取云端最新状态合并", async () => {
+      // digest 只按大小+秒级 mtime 生成的服务端（如 nginx）上，他端写入可能不改 digest：
+      // 写回前的重新读取保证不会用旧缓存覆盖他端状态
+      const { init, runRound, putStatus, local, cloudStatus } = setup({ statusDigest: () => "weak" });
+      await init();
+      await runRound();
+      const otherDevice = { enable: false, sort: 5, updatetime: 4000 };
+      putStatus(statusJson({ u1: u1Status, u2: otherDevice }));
+      local.status = SCRIPT_STATUS_DISABLE;
+      local.updatetime = 3000;
+
+      const round = await runRound();
+      expect(round.statusReads).toBe(1);
+      expect(round.statusWrites).toBe(1);
+      expect(cloudStatus()).toEqual({
+        u1: { enable: false, sort: 0, updatetime: 3000 },
+        u2: otherDevice,
+      });
+    });
+
+    it("本机写入状态文件后，即使 digest 未变下一轮也重新下载", async () => {
+      const { init, runRound, local } = setup({ statusDigest: () => "weak" });
+      await init();
+      await runRound();
+      local.status = SCRIPT_STATUS_DISABLE;
+      local.updatetime = 3000;
+      expect((await runRound()).statusWrites).toBe(1);
+
+      expect((await runRound()).statusReads).toBe(1);
+      expect((await runRound()).statusReads).toBe(0);
+    });
   });
 
   it("云端已变而本地内容未变时，即使本地时间戳更大也应 pull 而非 push（同秒竞态 L4）", async () => {

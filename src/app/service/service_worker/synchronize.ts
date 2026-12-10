@@ -139,6 +139,10 @@ type PendingSyncOps = { [uuid: string]: PendingSyncOp };
 const PENDING_SYNC_OPS_KEY = "pending_sync_ops";
 const PENDING_SORT_STATUS_KEY = "pending_sort_status";
 const LAST_NOTIFIED_CONFLICT_KEY = "last_notified_sync_conflicts";
+// 上次下载到的 scriptcat-sync.json status 及下载前列表里的 digest。digest 取自下载之前的列表：
+// 列表之后他端再写入只会让下一轮 digest 不符而重新下载，不会把没读到的内容当成已读
+const SCRIPTCAT_SYNC_STATUS_CACHE_KEY = "scriptcat_sync_status_cache";
+type ScriptcatSyncStatusCache = { digest: string; scripts: ScriptcatSync["status"]["scripts"] };
 
 function isEquivalentConfigValue(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
@@ -172,6 +176,40 @@ function isCloudSyncConfigEquivalent(left: CloudSyncConfig, right: CloudSyncConf
 
 function getScriptModifiedDate(script: PushScriptParam): number {
   return script.updatetime || script.createtime || Date.now();
+}
+
+// 只比较会被读取的 status（version 从不读取）；逐字段比较，不受字段顺序影响
+function isSameScriptcatSyncStatus(
+  a: ScriptcatSync["status"]["scripts"],
+  b: ScriptcatSync["status"]["scripts"]
+): boolean {
+  for (const uuid of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const x = a[uuid];
+    const y = b[uuid];
+    if (!x || !y) {
+      if (x || y) return false;
+      continue;
+    }
+    if (
+      x.enable !== y.enable ||
+      x.sort !== y.sort ||
+      x.updatetime !== y.updatetime ||
+      x.sortUpdatetime !== y.sortUpdatetime
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// push 与"本地是否改过"的内容比对共用：两处拼法一旦不一致，比对永远不等，补偿 push 会重新陷入每轮重推
+function buildSyncMetaJson(script: PushScriptParam): string {
+  return JSON.stringify(<SyncMeta>{
+    uuid: script.uuid,
+    origin: script.origin,
+    downloadUrl: script.downloadUrl,
+    checkUpdateUrl: script.checkUpdateUrl,
+  });
 }
 
 export class SynchronizeService {
@@ -571,6 +609,12 @@ export class SynchronizeService {
     }
     // 获取文件列表
     const list = await fs.list();
+    // 列表之后本轮是否写过云端：写过则收尾须重新列目录记录新 digest，没写过可直接用 list
+    let cloudWritten = false;
+    const pushTask = (script: PushScriptParam) => {
+      cloudWritten = true;
+      return this.pushScript(fs, script);
+    };
     // 根据文件名生成一个map
     const uuidMap = new Map<string, Partial<SyncFiles>>();
     // 储存文件摘要,用于检测文件是否有变化
@@ -617,12 +661,23 @@ export class SynchronizeService {
     let cloudStatus: ScriptcatSync["status"]["scripts"] = {};
     let canWriteScriptcatSync = true;
     if (file) {
+      const statusCache = (await this.storage.get(SCRIPTCAT_SYNC_STATUS_CACHE_KEY)) as
+        | ScriptcatSyncStatusCache
+        | undefined;
       try {
-        // 如果有,则读取文件内容
-        const cloudScriptCatSync = JSON.parse(
-          await fs.open(file).then((f) => f.read("string"))
-        ) as Partial<ScriptcatSync>;
-        cloudStatus = cloudScriptCatSync.status?.scripts || {};
+        // digest 未变就沿用上次下载的内容，省掉每轮整份下载；没有 digest 的后端（部分 WebDAV）无法判断，
+        // 不写缓存，每轮都下载
+        if (statusCache?.digest === file.digest) {
+          cloudStatus = statusCache.scripts;
+        } else {
+          cloudStatus = await this.readScriptcatSyncStatus(fs, file);
+          if (file.digest) {
+            await this.storage.set(SCRIPTCAT_SYNC_STATUS_CACHE_KEY, <ScriptcatSyncStatusCache>{
+              digest: file.digest,
+              scripts: cloudStatus,
+            });
+          }
+        }
       } catch (e) {
         canWriteScriptcatSync = false;
         this.logger.warn("read scriptcat-sync.json file failed", Logger.E(e));
@@ -679,8 +734,9 @@ export class SynchronizeService {
                 }
               } else {
                 // 否则认为是一个无效的.meta文件，进行删除，并进行同步
+                cloudWritten = true;
                 await fs.delete(file.meta!.name);
-                return await this.pushScript(fs, script);
+                return await pushTask(script);
               }
             })(),
             [file.meta!.name, `${uuid}.user.js`]
@@ -690,7 +746,7 @@ export class SynchronizeService {
         const updatetime = script.updatetime || script.createtime;
         // 云端缺 .meta.json（上一轮分片上传残留）：无论方向判定如何都需补传修复
         if (!file.meta) {
-          addSyncTask(uuid, this.pushScript(fs, script));
+          addSyncTask(uuid, pushTask(script));
           return;
         }
         if (fileDigestMap[file.script!.name] === file.script!.digest) {
@@ -723,7 +779,25 @@ export class SynchronizeService {
             }
             return;
           }
-          addSyncTask(uuid, this.pushScript(fs, script));
+          // 本地时间更晚不等于内容变了：重新导入同一份脚本、启用/禁用（含本函数从云端拉取启用状态）都会刷新
+          // updatetime；而部分后端（坚果云）对内容相同的 PUT 不推进 mtime，只凭时间补偿会每轮重推同一批脚本
+          // （#1863、#1882），须再按内容确认
+          addSyncTask(
+            uuid,
+            (async () => {
+              const unchanged = await this.matchSyncedContent(
+                fs,
+                file as SyncFiles,
+                script,
+                fileDigestMap,
+                syncedContentMd5Map
+              );
+              if (unchanged) {
+                return unchanged;
+              }
+              return await pushTask(script);
+            })()
+          );
           return;
         }
         // 云端自上次同步已变（或本机无记录）。本地毫秒时钟与服务端整秒 mtime 属于两个时钟域，
@@ -748,7 +822,7 @@ export class SynchronizeService {
               return;
             }
             if (direction.action === "push") {
-              const pushed = await this.pushScript(fs, script);
+              const pushed = await pushTask(script);
               recordOverwrite("push");
               return pushed;
             }
@@ -786,6 +860,7 @@ export class SynchronizeService {
           (async () => {
             const metaObj = JSON.parse((await fs.open(meta).then((r) => r.read("string"))) as string) as SyncMeta;
             if (!metaObj.isDeleted) {
+              cloudWritten = true;
               await fs.delete(meta.name);
             }
           })(),
@@ -795,7 +870,7 @@ export class SynchronizeService {
     });
     // 上传剩下的脚本
     scriptMap.forEach((script) => {
-      addSyncTask(script.uuid, this.pushScript(fs, script));
+      addSyncTask(script.uuid, pushTask(script));
     });
     // 忽略错误
     const syncResults = await Promise.allSettled(result.map((item) => item.promise));
@@ -928,18 +1003,37 @@ export class SynchronizeService {
             scriptcatSync.status.scripts[uuid] = status;
           }
         });
+        let statusUnchanged = false;
         if (file) {
-          const latestCloudStatus = await this.readScriptcatSyncStatus(fs, file);
-          scriptcatSync.status.scripts = this.mergeScriptcatSyncStatus(
-            cloudStatus,
-            latestCloudStatus,
-            scriptcatSync.status.scripts
-          );
+          // 本轮没有要改的状态就不需要写回，也就不需要写回前的重新读取
+          const mergedOnRead = this.mergeScriptcatSyncStatus(cloudStatus, cloudStatus, scriptcatSync.status.scripts);
+          if (isSameScriptcatSyncStatus(cloudStatus, mergedOnRead)) {
+            scriptcatSync.status.scripts = mergedOnRead;
+            statusUnchanged = true;
+          } else {
+            const latestCloudStatus = await this.readScriptcatSyncStatus(fs, file);
+            scriptcatSync.status.scripts = this.mergeScriptcatSyncStatus(
+              cloudStatus,
+              latestCloudStatus,
+              scriptcatSync.status.scripts
+            );
+            statusUnchanged = isSameScriptcatSyncStatus(latestCloudStatus, scriptcatSync.status.scripts);
+          }
         }
-        // 保存脚本猫同步状态
-        const modifiedDate = Date.now();
-        const syncFile = await fs.create("scriptcat-sync.json", { modifiedDate });
-        await syncFile.write(JSON.stringify(scriptcatSync, null, 2));
+        // 状态与云端一致时不重写：坚果云等后端按上传流量计费，每轮整份重传是纯浪费（#1882）。
+        // 跳过后云端内容即本轮结果，下面按「已写入」清理排序 pending 仍成立
+        if (statusUnchanged) {
+          this.logger.info("scriptcat-sync.json unchanged, skip write");
+        } else {
+          // 写入前作废缓存：本机写入后 digest 未必变化（只按大小+秒级 mtime 生成 etag 的服务端），
+          // 写入失败时云端内容也不确定，下一轮都须重新下载
+          await this.storage.remove(SCRIPTCAT_SYNC_STATUS_CACHE_KEY);
+          cloudWritten = true;
+          const modifiedDate = Date.now();
+          const syncFile = await fs.create("scriptcat-sync.json", { modifiedDate });
+          await syncFile.write(JSON.stringify(scriptcatSync, null, 2));
+          this.logger.info("sync scriptcat-sync.json file success");
+        }
         const remainingPendingSortStatus: PendingSortStatus = {};
         for (const [uuid, pending] of Object.entries(pendingSortStatus)) {
           if (!pending) continue;
@@ -954,7 +1048,6 @@ export class SynchronizeService {
           }
         }
         await this.setPendingSortStatus(remainingPendingSortStatus);
-        this.logger.info("sync scriptcat-sync.json file success");
       } catch (e) {
         this.logger.warn("sync scriptcat-sync.json file failed", Logger.E(e));
       }
@@ -963,7 +1056,9 @@ export class SynchronizeService {
     }
     // 重新获取文件列表,保存文件摘要
     this.logger.info("update file digest");
-    await this.updateFileDigest(fs, pushedFileDigestMap, preserveDigestFiles);
+    // 本轮没写过云端时，开头的列表就是要记录的快照，不必再整份列一次目录；而且再列一次反而会把
+    // 列表之后他端写入、本轮并未处理的文件也盖章成已同步
+    await this.updateFileDigest(fs, pushedFileDigestMap, preserveDigestFiles, cloudWritten ? undefined : list);
     if (!conflictScripts.length) {
       await this.storage.set(LAST_NOTIFIED_CONFLICT_KEY, "");
     }
@@ -1059,12 +1154,13 @@ export class SynchronizeService {
   async updateFileDigest(
     fs: FileSystem,
     knownFileDigestMap: FileDigestMap = {},
-    preserveFileNames = new Set<string>()
+    preserveFileNames = new Set<string>(),
+    listedFiles?: FileInfo[]
   ) {
     // 先落库本次成功推送内容的 md5（独立于易失的 fs.list），供后续同步方向判定
     await this.recordSyncedContentMd5(knownFileDigestMap);
     const oldFileDigestMap = ((await this.storage.get("file_digest")) as FileDigestMap) || {};
-    const newList = await fs.list();
+    const newList = listedFiles ?? (await fs.list());
     const newFileDigestMap: FileDigestMap = {};
     for (const file of newList) {
       if (preserveFileNames.has(file.name)) {
@@ -1229,12 +1325,7 @@ export class SynchronizeService {
       await w.write(scriptCode);
       writtenFiles.push(filename);
       const meta = await fs.create(metaFilename, { modifiedDate });
-      const metaJson = JSON.stringify(<SyncMeta>{
-        uuid: script.uuid,
-        origin: script.origin,
-        downloadUrl: script.downloadUrl,
-        checkUpdateUrl: script.checkUpdateUrl,
-      });
+      const metaJson = buildSyncMetaJson(script);
       await meta.write(metaJson);
       writtenFiles.push(metaFilename);
       logger.info("push script success");
@@ -1275,6 +1366,35 @@ export class SynchronizeService {
     if (changed) {
       await this.storage.set("sync_content_md5", stored);
     }
+  }
+
+  // 判断本地 .user.js 与 .meta.json 是否都与云端内容一致：一致返回两者 md5（供推进基线），否则 undefined。
+  // 云端文件自上次同步未变且有基线时，基线即云端内容，只比本地与基线、不访问云端；
+  // 否则（无基线，或该文件云端 digest 已变——.user.js 未变时 meta 仍可能被他端改过）读取云端内容比对，
+  // 一致即记为基线，之后的轮次不再读取云端
+  private async matchSyncedContent(
+    fs: FileSystem,
+    files: SyncFiles,
+    script: Script,
+    fileDigestMap: FileDigestMap,
+    syncedContentMd5Map: FileDigestMap
+  ): Promise<FileDigestMap | undefined> {
+    const code = await this.scriptCodeDAO.get(script.uuid);
+    if (!code) {
+      return undefined;
+    }
+    const localMd5Map: FileDigestMap = {
+      [files.script.name]: md5OfText(code.code),
+      [files.meta.name]: md5OfText(buildSyncMetaJson(script)),
+    };
+    for (const file of [files.script, files.meta]) {
+      const baselineMd5 = fileDigestMap[file.name] === file.digest ? syncedContentMd5Map[file.name] : undefined;
+      const cloudMd5 = baselineMd5 ?? md5OfText((await fs.open(file).then((r) => r.read("string"))) as string);
+      if (cloudMd5 !== localMd5Map[file.name]) {
+        return undefined;
+      }
+    }
+    return localMd5Map;
   }
 
   // 云端 digest 相对上次同步已变时决定同步方向。
