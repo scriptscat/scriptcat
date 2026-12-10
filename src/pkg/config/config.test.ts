@@ -229,9 +229,16 @@ describe("SystemConfig 双 storage 与懒迁移", () => {
         fontSize: 14,
         mouseWheelScrollSensitivity: 1,
         smoothScrolling: true,
+        wordWrap: false,
       });
 
-      const value = { version: 1 as const, fontSize: 16, mouseWheelScrollSensitivity: 1.5, smoothScrolling: false };
+      const value = {
+        version: 1 as const,
+        fontSize: 16,
+        mouseWheelScrollSensitivity: 1.5,
+        smoothScrolling: false,
+        wordWrap: true,
+      };
       config.setEditorPreferences(value);
 
       await expect(config.getEditorPreferences()).resolves.toEqual(value);
@@ -243,7 +250,13 @@ describe("SystemConfig 双 storage 与懒迁移", () => {
     });
 
     it("编辑器偏好重置后应回到当前默认值", async () => {
-      config.setEditorPreferences({ version: 1, fontSize: 18, mouseWheelScrollSensitivity: 2, smoothScrolling: false });
+      config.setEditorPreferences({
+        version: 1,
+        fontSize: 18,
+        mouseWheelScrollSensitivity: 2,
+        smoothScrolling: false,
+        wordWrap: true,
+      });
       config.setEditorPreferences(undefined);
 
       await expect(config.getEditorPreferences()).resolves.toEqual(config.defaultEditorPreferences());

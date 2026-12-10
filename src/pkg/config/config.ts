@@ -93,6 +93,7 @@ export type EditorPreferences = {
   fontSize: number;
   mouseWheelScrollSensitivity: number;
   smoothScrolling: boolean;
+  wordWrap: boolean;
 };
 
 export const DEFAULT_EDITOR_PREFERENCES: EditorPreferences = {
@@ -100,6 +101,7 @@ export const DEFAULT_EDITOR_PREFERENCES: EditorPreferences = {
   fontSize: 14,
   mouseWheelScrollSensitivity: 1,
   smoothScrolling: true,
+  wordWrap: false,
 };
 
 type WithAsyncValue<T> = T | { asyncValue?: () => Promise<T> };

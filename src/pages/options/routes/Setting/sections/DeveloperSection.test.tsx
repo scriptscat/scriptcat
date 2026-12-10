@@ -157,5 +157,14 @@ describe("开发者设置区", () => {
       mouseWheelScrollSensitivity: 1.5,
       smoothScrolling: false,
     });
+
+    fireEvent.click(screen.getByLabelText("Word Wrap"));
+    expect(set).toHaveBeenLastCalledWith("editor_preferences", {
+      version: 1,
+      fontSize: 16,
+      mouseWheelScrollSensitivity: 1.5,
+      smoothScrolling: false,
+      wordWrap: true,
+    });
   });
 });

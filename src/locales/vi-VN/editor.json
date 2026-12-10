@@ -131,6 +131,8 @@
   "mouse_wheel_scroll_sensitivity_description": "Hệ số nhân áp dụng cho lượng cuộn bằng bánh xe chuột.",
   "smooth_scrolling": "Cuộn mượt",
   "smooth_scrolling_description": "Dùng hiệu ứng khi cuộn trong trình soạn thảo.",
+  "word_wrap": "Ngắt dòng tự động",
+  "word_wrap_description": "Ngắt các dòng dài theo chiều rộng trình soạn thảo thay vì cuộn ngang.",
   "editor_config_description": "Cấu hình qua compilerOptions. Tài liệu:",
   "editor_type_definition_description": "Bạn có thể tự định nghĩa các kiểu của riêng mình, trình soạn thảo script sẽ tự động tải những định nghĩa kiểu này",
   "eslint_rules_reset": "Quy tắc ESLint đã được đặt lại",
