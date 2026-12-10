@@ -9,6 +9,7 @@ import { setMockNetworkResponse } from "@Tests/mocks/response";
 const customXhrResponseMap = new Map<
   string,
   {
+    status?: number;
     responseHeaders: Record<string, any>;
     responseContent: any;
   }
@@ -47,7 +48,11 @@ beforeAll(async () => {
     onSend: async (request) => {
       const customResponse = customXhrResponseMap.get(request.url);
       if (customResponse) {
-        return request.respond(200, customResponse.responseHeaders, customResponse.responseContent);
+        return request.respond(
+          customResponse.status ?? 200,
+          customResponse.responseHeaders,
+          customResponse.responseContent
+        );
       }
       switch (request.url) {
         case "https://www.example.com/":
@@ -183,6 +188,35 @@ describe.concurrent("测试GMApi环境 - XHR", async () => {
     });
     expect(onload).toBeCalled();
     expect(onload.mock.calls[0][0]).toBe("Response for GET https://mock-xmlhttprequest-plain-fetch.test/");
+  });
+  it.concurrent("没有 Content-Type 的 204 响应也返回 responseHeaders", async () => {
+    const testUrl = "https://mock-xmlhttprequest-204-no-content-type.test/";
+    customXhrResponseMap.set(testUrl, {
+      status: 204,
+      responseHeaders: { "X-Test": "yes" },
+      responseContent: "",
+    });
+    const resp = await new Promise<GMTypes.XHRResponse>((resolve) => {
+      gmApi.GM_xmlhttpRequest({ url: testUrl, onload: resolve });
+    });
+    customXhrResponseMap.delete(testUrl);
+    expect(resp.status).toBe(204);
+    // HTTP 头名不区分大小写，不同请求路径返回的大小写不一致
+    expect(resp.responseHeaders?.toLowerCase()).toBe("x-test:yes");
+  });
+  it.concurrent("没有 Content-Type 的 204 响应也返回 responseHeaders [fetch]", async () => {
+    const testUrl = "https://mock-xmlhttprequest-204-no-content-type-fetch.test/";
+    setMockNetworkResponse(testUrl, {
+      data: "",
+      status: 204,
+      headers: { "X-Test": "yes" },
+    });
+    const resp = await new Promise<GMTypes.XHRResponse>((resolve) => {
+      gmApi.GM_xmlhttpRequest({ fetch: true, url: testUrl, onload: resolve });
+    });
+    expect(resp.status).toBe(204);
+    // HTTP 头名不区分大小写，不同请求路径返回的大小写不一致
+    expect(resp.responseHeaders?.toLowerCase()).toBe("x-test:yes");
   });
   it.concurrent("test GM xhr - blob", async () => {
     // Define a simple HTML page as a string

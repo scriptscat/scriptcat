@@ -14,12 +14,12 @@ export const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestIn
   }
 
   // Get mock response
-  const { data, contentType, blob } = getMockNetworkResponse(request.url);
+  const { data, contentType, blob, status, headers } = getMockNetworkResponse(request.url);
   const body = blob ? new MockBlob([data], { type: contentType }) : data;
 
   const ret = new MockResponse(body, {
-    status: 200,
-    headers: { "Content-Type": contentType },
+    status: status ?? 200,
+    headers: headers ?? { "Content-Type": contentType },
     url: request.url,
   });
 
