@@ -130,7 +130,7 @@ declare function GM_getResourceURL(name: string, isBlobUrl?: boolean): string | 
 /** Register a menu command in the ScriptCat popup. */
 declare function GM_registerMenuCommand(
   name: string,
-  listener?: (inputValue?: any) => void,
+  listener?: (inputValueOrEvent?: any) => void,
   options_or_accessKey?:
     | {
         id?: number | string;
@@ -155,7 +155,7 @@ declare function GM_unregisterMenuCommand(id: number): void;
  */
 declare function CAT_registerMenuInput(
   name: string,
-  listener?: (inputValue?: any) => void,
+  listener?: (inputValueOrEvent?: any) => void,
   options_or_accessKey?:
     | {
         id?: number | string;
@@ -302,7 +302,7 @@ declare const GM: {
   /** Register a menu command. */
   registerMenuCommand(
     name: string,
-    listener?: (inputValue?: any) => void,
+    listener?: (inputValueOrEvent?: any) => void,
     options_or_accessKey?:
       | {
           id?: number | string;

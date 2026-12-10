@@ -40,6 +40,30 @@ export interface EmitEventRequest {
   data?: any;
 }
 
+/** Popup 点击菜单时的 DOM 事件快照（可结构化克隆），脚本环境据此重建 MouseEvent / KeyboardEvent */
+export type MenuClickEventInit = {
+  type: string;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
+  /** 仅键盘事件 */
+  key?: string;
+  code?: string;
+  /** 仅鼠标事件 */
+  button?: number;
+  clientX?: number;
+  clientY?: number;
+  screenX?: number;
+  screenY?: number;
+};
+
+/** 「menuClick」事件的载荷：输入型菜单回调收到 inputValue，其余菜单回调收到重建的事件 */
+export type MenuClickData = {
+  inputValue?: any;
+  event?: MenuClickEventInit;
+};
+
 /** GMApi，处理脚本的 GM API 调用请求 */
 export type MessageRequest<T = any[]> = {
   uuid: string; // 脚本id
