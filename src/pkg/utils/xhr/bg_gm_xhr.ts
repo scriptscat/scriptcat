@@ -322,7 +322,8 @@ export class BgGMXhr {
 
           // contentType 和 responseHeaders 只读一次
           contentType = contentType || xhr.getResponseHeader("Content-Type") || "";
-          if (contentType && !responseHeaders) {
+          // 以 readyState 判断响应头已到达：204 等响应没有 Content-Type，不能用它当信号
+          if (!responseHeaders && xhr.readyState >= 2) {
             // TM兼容: 原生xhr有 \r\n 在尾，但TM的GMXhr没有；同时除去冒号后面的空白
             responseHeaders = normalizeResponseHeaders(xhr.getAllResponseHeaders());
           }
