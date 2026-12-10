@@ -147,7 +147,7 @@ describe("Popup 更多菜单焦点行为", () => {
 });
 
 describe("Popup 更多菜单撑高窗口", () => {
-  it("内容很短时打开菜单把文档撑到菜单底边以下，关闭后恢复，窗口不会把菜单截掉", () => {
+  it("内容很短时打开菜单把文档撑到菜单底边以下，关闭时过渡回原高度后撤掉，窗口不会把菜单截掉", () => {
     mockData = makeData({ pageStatus: "restricted" });
     // jsdom 不做布局：给触发按钮和菜单一个真实 popup 里量到的尺寸（#1881 的截图：按钮底边约 70px、菜单高 252px）
     const realRect = Element.prototype.getBoundingClientRect;
@@ -160,6 +160,9 @@ describe("Popup 更多菜单撑高窗口", () => {
     ) {
       return this.dataset.slot === "dropdown-menu-content" ? 252 : 0;
     });
+    const scrollSpy = vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this === document.documentElement ? 238 : 0;
+    });
     render(<App />);
 
     const trigger = screen.getByRole("button", { name: t("more_menu") });
@@ -169,12 +172,18 @@ describe("Popup 更多菜单撑高窗口", () => {
     // 按钮底边 70 + 菜单与按钮的间距 4 + 菜单高 252 + 底部留白 8
     expect(document.documentElement.style.minHeight).toBe("334px");
 
+    // 关闭时先过渡回打开前的高度，窗口随之平滑缩回；子元素冒上来的 transitionend 不算
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(document.documentElement.style.minHeight).toBe("238px");
+    fireEvent.transitionEnd(trigger);
+    expect(document.documentElement.style.minHeight).toBe("238px");
+    fireEvent.transitionEnd(document.documentElement);
     expect(document.documentElement.style.minHeight).toBe("");
 
     rectSpy.mockRestore();
     heightSpy.mockRestore();
+    scrollSpy.mockRestore();
   });
 });
 
