@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Accordion as AccordionPrimitive, Collapsible as CollapsiblePrimitive } from "radix-ui";
 import {
   Settings,
@@ -298,6 +298,9 @@ function HeaderIconButton({
 }
 
 // ========== More Menu (匹配设计稿 DropdownPanel - More Menu) ==========
+const MORE_MENU_SIDE_OFFSET = 4;
+const MORE_MENU_EDGE_GAP = 8;
+
 function MoreMenu({
   onCreateScript,
   onMenuCheckUpdate,
@@ -321,10 +324,25 @@ function MoreMenu({
       cancelled = true;
     };
   }, []);
+  // popup 窗口高度跟着文档内容走，而菜单是 portal 里的 fixed 浮层，不计入文档高度：本页内容很短时（如浏览器
+  // 不允许运行脚本的页面）窗口只有两百多像素，菜单下半截被窗口截掉(#1881)。菜单挂上时把文档撑到菜单底边以下，
+  // 让浏览器把窗口拉高，卸下时撤掉，窗口缩回原高。菜单此刻的位置已被 Radix 按矮窗口挤过，不能拿来算，
+  // 所以用按钮底边 + 间距 + 菜单自身高度；用 px 而不是视口单位，避免内容高度依赖窗口高度（见上方根容器的注释）。
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const reserveMenuHeight = (content: HTMLDivElement | null) => {
+    const root = document.documentElement;
+    if (!content || !triggerRef.current) {
+      root.style.minHeight = "";
+      return;
+    }
+    const menuBottom = triggerRef.current.getBoundingClientRect().bottom + MORE_MENU_SIDE_OFFSET + content.offsetHeight;
+    root.style.minHeight = `${Math.ceil(menuBottom + MORE_MENU_EDGE_GAP)}px`;
+  };
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           aria-label={t("more_menu")}
           className="w-7 h-7 rounded-md flex items-center justify-center text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/50 transition-colors"
@@ -332,7 +350,13 @@ function MoreMenu({
           <MoreVertical className="w-4 h-4" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48" onFocusOutside={preventEvent}>
+      <DropdownMenuContent
+        ref={reserveMenuHeight}
+        align="end"
+        sideOffset={MORE_MENU_SIDE_OFFSET}
+        className="w-48"
+        onFocusOutside={preventEvent}
+      >
         <DropdownMenuItem onClick={onCreateScript}>
           <Plus className="w-4 h-4" />
           {t("script:create_script")}
