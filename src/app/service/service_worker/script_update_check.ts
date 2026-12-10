@@ -5,7 +5,9 @@ import { type Group } from "@Packages/message/server";
 import { type IMessageQueue } from "@Packages/message/message_queue";
 import { type ValueService } from "./value";
 import { type ResourceService } from "./resource";
-import { type ScriptDAO } from "@App/app/repo/scripts";
+import { type Script, type ScriptDAO } from "@App/app/repo/scripts";
+import { checkSilenceUpdate } from "@App/pkg/utils/utils";
+import { ltever } from "@App/pkg/utils/semver";
 import { type TCheckScriptUpdateOption } from "./script";
 
 class ScriptUpdateCheck {
@@ -93,6 +95,33 @@ class ScriptUpdateCheck {
         }
       : {};
     this.updateDeliveryTexts(recordLite);
+  }
+  /**
+   * 脚本被其他入口(安装页、编辑器、导入、静默更新等)重新写入后,按已缓存的目标版本在本地对账该条记录,不联网:
+   * 本地已追上目标版本则移除,否则用新的本地脚本和代码重算相似度与新增 @connect。
+   * 比较不能只看版本号——只改代码不升版本时,缓存里的旧代码同样已经失真。
+   */
+  public reconcileInstalledScript(script: Script, code: string) {
+    const cache = this.cacheFull;
+    const entry = cache?.list?.find((e) => e.uuid === script.uuid);
+    if (!cache?.list || !entry?.checkUpdate) return;
+    const targetVersion = entry.newMeta.version[0] || "0.0";
+    const localVersion = script.metadata.version?.[0] || "0.0";
+    const list = ltever(targetVersion, localVersion)
+      ? cache.list.filter((e) => e !== entry)
+      : cache.list.map((e) =>
+          e === entry
+            ? {
+                ...entry,
+                script,
+                oldCode: code,
+                codeSimilarity: +(Math.floor(getSimilarityScore(code, entry.newCode) * 1000) / 1000),
+                withNewConnect: !checkSilenceUpdate(script.metadata, entry.newMeta),
+              }
+            : e
+        );
+    this.setCacheFull({ ...cache, list });
+    this.announceMessage({ refreshRecord: true });
   }
   public makeDeliveryPacket(i: number) {
     const recordStrs = this.deliveryTexts || ([] as string[]);

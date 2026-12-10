@@ -418,6 +418,8 @@ export class ScriptService {
       // 广播一下
       // Runtime 会负责更新 CompiledResource
       this.publishInstallScript(script, { update, upsertBy });
+      // 批量更新页的检查结果只是内存缓存,不会随安装自动变化,这里按新写入的脚本对账
+      this.scriptUpdateCheck.reconcileInstalledScript(script, param.code);
 
       // 传回(由后台控制的)实际更新时间，让 editor 中的script能保持正确的更新时间
       return { update, updatetime: script.updatetime };

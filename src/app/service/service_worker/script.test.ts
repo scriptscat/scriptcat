@@ -1529,6 +1529,111 @@ describe("ScriptService._checkScriptUpdate —— 检查期间脚本被更新", 
   });
 });
 
+describe("ScriptService.installScript —— 批量更新缓存对账 (#1777)", () => {
+  const userscript = (version: string, connect: string[] = [], body = "console.log(1);") =>
+    [
+      "// ==UserScript==",
+      "// @name        对账目标",
+      "// @namespace   scriptcat-test",
+      `// @version     ${version}`,
+      ...connect.map((c) => `// @connect     ${c}`),
+      "// ==/UserScript==",
+      body,
+    ].join("\n");
+
+  const setup = async (cachedNewVersion = "3.0.0") => {
+    const { service, scriptDAO, codeDAO } = buildService();
+    const local = makeScript({
+      uuid: "u-rec",
+      name: "对账目标",
+      namespace: "scriptcat-test",
+      metadata: { name: ["对账目标"], namespace: ["scriptcat-test"], version: ["1.0.0"] },
+    });
+    await scriptDAO.save(local);
+    await codeDAO.save({ uuid: "u-rec", code: userscript("1.0.0") });
+    const newCode = userscript(cachedNewVersion, ["api.example.com"], "console.log('new');");
+    service["scriptUpdateCheck"].setCacheFull({
+      checktime: 123,
+      list: [
+        {
+          uuid: "u-rec",
+          checkUpdate: true,
+          oldCode: userscript("1.0.0"),
+          newCode,
+          newMeta: { version: [cachedNewVersion], connect: ["api.example.com"] },
+          script: local,
+          codeSimilarity: 0.1,
+          sites: ["example.com"],
+          withNewConnect: true,
+        },
+      ],
+    });
+    return { service, newCode };
+  };
+
+  const install = (service: ScriptService, code: string) =>
+    service.installByCode({ uuid: "u-rec", code, upsertBy: "user" });
+  const entryOf = (service: ScriptService) =>
+    service["scriptUpdateCheck"].cacheFull?.list?.find((e) => e.uuid === "u-rec");
+
+  it("从其他入口装上了缓存里的目标版本后,过期的待更新记录应被移除", async () => {
+    const { service, newCode } = await setup("2.0.0");
+
+    await install(service, newCode);
+
+    expect(entryOf(service)).toBeUndefined();
+  });
+
+  it("本地版本超过缓存目标版本时也应移除记录", async () => {
+    const { service } = await setup("2.0.0");
+
+    await install(service, userscript("2.5.0"));
+
+    expect(entryOf(service)).toBeUndefined();
+  });
+
+  it("本地改到仍低于缓存目标的版本时应按新本地状态刷新记录且不改检查时间", async () => {
+    const { service, newCode } = await setup("3.0.0");
+    const edited = userscript("2.0.0", ["api.example.com"], "console.log('new');");
+
+    await install(service, edited);
+
+    const entry = entryOf(service);
+    expect(entry?.checkUpdate).toBe(true);
+    expect(entry?.oldCode).toBe(edited);
+    expect(entry?.newCode).toBe(newCode);
+    expect(entry?.script?.metadata.version).toEqual(["2.0.0"]);
+    // 本地已有该 @connect,不再算新增 connect;代码几乎一致,相似度应明显升高
+    expect(entry?.withNewConnect).toBe(false);
+    expect(entry?.codeSimilarity).toBeGreaterThan(0.5);
+    expect(service["scriptUpdateCheck"].cacheFull?.checktime).toBe(123);
+  });
+
+  it("只改代码不改版本号时也应用新代码重算相似度", async () => {
+    const { service } = await setup("3.0.0");
+    const edited = userscript("1.0.0", [], "console.log('new');");
+
+    await install(service, edited);
+
+    expect(entryOf(service)?.oldCode).toBe(edited);
+    expect(entryOf(service)?.codeSimilarity).toBeGreaterThan(0.1);
+  });
+
+  it("缓存里没有该脚本时安装不应改动缓存", async () => {
+    const { service } = await setup("3.0.0");
+    const before = service["scriptUpdateCheck"].cacheFull;
+
+    await service.installByCode({
+      uuid: "u-other",
+      code: userscript("1.0.0").replace("对账目标", "无关脚本"),
+      upsertBy: "user",
+    });
+
+    expect(service["scriptUpdateCheck"].cacheFull).toBe(before);
+    expect(entryOf(service)?.codeSimilarity).toBe(0.1);
+  });
+});
+
 describe("ScriptService.openUpdatePageByUUID —— 打开单条更新详情", () => {
   const URL = "https://example.test/open.user.js";
   const userscript = (version: string) =>
