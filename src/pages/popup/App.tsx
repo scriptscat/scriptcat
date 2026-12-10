@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { Accordion as AccordionPrimitive, Collapsible as CollapsiblePrimitive } from "radix-ui";
 import {
   Settings,
@@ -298,6 +298,63 @@ function HeaderIconButton({
 }
 
 // ========== More Menu (匹配设计稿 DropdownPanel - More Menu) ==========
+const MORE_MENU_SIDE_OFFSET = 4;
+const MORE_MENU_EDGE_GAP = 8;
+
+// popup 窗口高度跟着文档内容走，而菜单是 portal 里的 fixed 浮层，不计入文档高度：本页内容很短时（如浏览器
+// 不允许运行脚本的页面）窗口只有两百多像素，菜单下半截被窗口截掉(#1881)。菜单挂上时把文档撑到菜单底边以下，
+// 浏览器随之把窗口拉高；菜单开始关闭时退回打开前的高度，过渡结束再撤掉内联值，窗口缩回原高。
+// 窗口逐帧跟随 min-height，popup.html 给它的过渡就是窗口伸缩的动画。
+// 菜单此刻的位置已被 Radix 按矮窗口挤过，不能拿来算，所以用按钮底边 + 间距 + 菜单自身高度；
+// 用 px 而不是视口单位，避免内容高度依赖窗口高度（见 App 根容器的注释）。
+function useMenuWindowHeight() {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const openRef = useRef(false);
+  const baseHeightRef = useRef(0);
+  const reserveMenuHeight = useCallback((content: HTMLDivElement | null) => {
+    // 菜单每次重渲染都会以 null→节点 重挂 ref，收起只在 onOpenChange 里做；
+    // 关闭后的退出动画期间菜单仍在、也会重挂，此时不能再撑回去
+    if (!content || !triggerRef.current || !openRef.current) return;
+    const root = document.documentElement;
+    const menuBottom = triggerRef.current.getBoundingClientRect().bottom + MORE_MENU_SIDE_OFFSET + content.offsetHeight;
+    const target = Math.ceil(menuBottom + MORE_MENU_EDGE_GAP);
+    if (!root.style.minHeight) {
+      baseHeightRef.current = root.scrollHeight;
+      // 内容本来就放得下菜单时不碰窗口
+      if (target <= baseHeightRef.current) return;
+      // 过渡要从当前高度起步，否则从样式表的 150px 起跳，前一段窗口不动；落定起点这一下不能带过渡
+      root.style.transition = "none";
+      root.style.minHeight = `${baseHeightRef.current}px`;
+      root.getBoundingClientRect();
+      root.style.transition = "";
+    }
+    root.style.minHeight = `${target}px`;
+  }, []);
+  const onMenuOpenChange = useCallback((open: boolean) => {
+    openRef.current = open;
+    const root = document.documentElement;
+    if (open || !root.style.minHeight) return;
+    root.style.minHeight = `${baseHeightRef.current}px`;
+    const release = (event: Event) => {
+      // transitionend 会从子元素冒上来；收起途中又打开菜单时，过渡改道去新的目标高度，不能撤
+      if (event.target !== root) return;
+      root.removeEventListener("transitionend", release);
+      root.removeEventListener("transitioncancel", release);
+      if (!openRef.current) root.style.minHeight = "";
+    };
+    root.addEventListener("transitionend", release);
+    root.addEventListener("transitioncancel", release);
+  }, []);
+  // 菜单开着时整块被卸下（不经过 onOpenChange），撑高的值不能留在文档上
+  useEffect(
+    () => () => {
+      document.documentElement.style.minHeight = "";
+    },
+    []
+  );
+  return { triggerRef, reserveMenuHeight, onMenuOpenChange };
+}
+
 function MoreMenu({
   onCreateScript,
   onMenuCheckUpdate,
@@ -321,10 +378,12 @@ function MoreMenu({
       cancelled = true;
     };
   }, []);
+  const { triggerRef, reserveMenuHeight, onMenuOpenChange } = useMenuWindowHeight();
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu modal={false} onOpenChange={onMenuOpenChange}>
       <DropdownMenuTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           aria-label={t("more_menu")}
           className="w-7 h-7 rounded-md flex items-center justify-center text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/50 transition-colors"
@@ -332,7 +391,13 @@ function MoreMenu({
           <MoreVertical className="w-4 h-4" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48" onFocusOutside={preventEvent}>
+      <DropdownMenuContent
+        ref={reserveMenuHeight}
+        align="end"
+        sideOffset={MORE_MENU_SIDE_OFFSET}
+        className="w-48"
+        onFocusOutside={preventEvent}
+      >
         <DropdownMenuItem onClick={onCreateScript}>
           <Plus className="w-4 h-4" />
           {t("script:create_script")}

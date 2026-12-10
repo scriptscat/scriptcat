@@ -31,6 +31,11 @@
          滚动条会挤占 360px 的视口，内容随之横向溢出。预留滚动条槽能让槽宽计入窗口宽度，
          覆盖式滚动条的槽宽为 0，不受影响。
          Chrome 会自行把滚动条宽加进窗口，且其定宽对规则改动敏感(#1800)，所以只对 Gecko 生效 (#1849)。 */
+      /* 「更多」菜单打开时用 min-height 把窗口撑到放得下菜单(#1881)，窗口逐帧跟随，这里的过渡就是窗口伸缩的动画；
+         减少动态效果时由 index.css 的全局规则压成瞬时 */
+      html {
+        transition: min-height 200ms ease-out;
+      }
       @supports (-moz-appearance: none) {
         html {
           scrollbar-gutter: stable;
