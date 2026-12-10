@@ -131,6 +131,8 @@
   "mouse_wheel_scroll_sensitivity_description": "Fare tekerleği kaydırma miktarına uygulanacak çarpan.",
   "smooth_scrolling": "Yumuşak Kaydırma",
   "smooth_scrolling_description": "Düzenleyicide kaydırmayı animasyonlu hale getirir.",
+  "word_wrap": "Satır Kaydırma",
+  "word_wrap_description": "Uzun satırları yatay kaydırma yerine düzenleyici genişliğinde alt satıra kaydırır.",
   "editor_config_description": "compilerOptions aracılığıyla yapılandırın. Bkz.",
   "editor_type_definition_description": "Kendi tür tanımlarınızı ekleyebilirsiniz. Betik düzenleyici bu tanımları otomatik olarak yükler.",
   "eslint_rules_reset": "ESLint Kuralları Sıfırlandı",

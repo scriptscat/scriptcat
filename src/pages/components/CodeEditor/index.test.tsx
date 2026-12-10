@@ -68,6 +68,7 @@ vi.mock("@App/pages/store/global", () => ({
       fontSize: 15,
       mouseWheelScrollSensitivity: 1.75,
       smoothScrolling: false,
+      wordWrap: true,
     }),
     watch: vi.fn((_key: string, callback: (value: any) => void) => {
       callback({
@@ -75,6 +76,7 @@ vi.mock("@App/pages/store/global", () => ({
         fontSize: 15,
         mouseWheelScrollSensitivity: 1.75,
         smoothScrolling: false,
+        wordWrap: true,
       });
       return vi.fn();
     }),
@@ -122,6 +124,7 @@ describe("CodeEditor 可访问性与主题", () => {
       fontSize: 15,
       mouseWheelScrollSensitivity: 1.75,
       smoothScrolling: false,
+      wordWrap: "on",
     });
   });
 

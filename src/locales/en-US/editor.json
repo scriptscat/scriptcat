@@ -131,6 +131,8 @@
   "mouse_wheel_scroll_sensitivity_description": "Multiplier applied to mouse wheel scroll delta.",
   "smooth_scrolling": "Smooth Scrolling",
   "smooth_scrolling_description": "Animate editor scrolling.",
+  "word_wrap": "Word Wrap",
+  "word_wrap_description": "Wrap long lines at the editor width instead of scrolling horizontally.",
   "editor_config_description": "Configure via compilerOptions. See",
   "editor_type_definition_description": "You can customize your own type definitions, and the script editor will automatically load these type definitions",
   "eslint_rules_reset": "ESLint Rules Reset",

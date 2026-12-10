@@ -144,6 +144,14 @@ export function DeveloperSection({ register }: { register: (id: string) => (el: 
                 onCheckedChange={(smoothScrolling) => updateEditorPreferences({ smoothScrolling })}
               />
             </SettingRow>
+
+            <SettingRow label={t("editor:word_wrap")} description={t("editor:word_wrap_description")}>
+              <Switch
+                aria-label={t("editor:word_wrap")}
+                checked={resolvedEditorPreferences.wordWrap ?? false}
+                onCheckedChange={(wordWrap) => updateEditorPreferences({ wordWrap })}
+              />
+            </SettingRow>
           </div>
 
           <div className="text-[13px] font-medium text-foreground">{t("editor:editor_config")}</div>

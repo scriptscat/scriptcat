@@ -131,6 +131,8 @@
   "mouse_wheel_scroll_sensitivity_description": "Multiplikator für die Scroll-Deltas des Mausrads.",
   "smooth_scrolling": "Weiches Scrollen",
   "smooth_scrolling_description": "Scrollbewegungen im Editor animieren.",
+  "word_wrap": "Zeilenumbruch",
+  "word_wrap_description": "Lange Zeilen an der Editorbreite umbrechen, statt horizontal zu scrollen.",
   "editor_config_description": "Konfiguration über compilerOptions. Dokumentation:",
   "editor_type_definition_description": "Sie können Ihre eigenen Typdefinitionen anpassen, der Skript-Editor wird diese automatisch laden",
   "eslint_rules_reset": "ESLint-Regeln wurden zurückgesetzt",

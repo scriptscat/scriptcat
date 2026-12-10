@@ -51,6 +51,8 @@ function toMonacoEditorPreferenceOptions(
     fontSize: resolvedPreferences.fontSize,
     mouseWheelScrollSensitivity: resolvedPreferences.mouseWheelScrollSensitivity,
     smoothScrolling: resolvedPreferences.smoothScrolling,
+    // 旧版本保存的偏好没有 wordWrap 字段，按关闭处理
+    wordWrap: resolvedPreferences.wordWrap ? "on" : "off",
   } satisfies editor.IEditorOptions;
 }
 

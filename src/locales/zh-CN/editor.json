@@ -131,6 +131,8 @@
   "mouse_wheel_scroll_sensitivity_description": "应用到鼠标滚轮滚动增量的倍率。",
   "smooth_scrolling": "平滑滚动",
   "smooth_scrolling_description": "滚动编辑器时使用动画。",
+  "word_wrap": "自动换行",
+  "word_wrap_description": "超出编辑器宽度的长行自动折行显示，而不是出现横向滚动条。",
   "editor_config_description": "可参考 compilerOptions 进行配置，文档见",
   "editor_type_definition_description": "你可以自定义自己的类型定义，脚本编辑器会自动加载这些类型定义",
   "eslint_rules_reset": "ESLint规则已重置",
