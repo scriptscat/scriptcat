@@ -277,6 +277,7 @@ type PendingSyncOp = { op: "delete"; syncDelete: boolean } | { op: "push" };
 4. 云端状态更新时，应用云端 enable/sort 到本地。
 5. orphan uuid 的云端 status 保留。
 6. 写回前重新读取最新 `scriptcat-sync.json`，再用 `mergeScriptcatSyncStatus()` 合并，减少覆盖其他设备更新的概率。
+7. 合并结果与刚读到的云端 status 逐字段一致（`version` 从不读取，不参与比较）时不写回：状态文件在每轮同步都会走到这里，无变化也整份上传会在按流量计费的后端（坚果云）上持续消耗配额（#1882）。
 
 如果初始读取 `scriptcat-sync.json` 失败，本轮不会写回 status 文件。
 
@@ -471,5 +472,6 @@ this.logger.warn("sync overwrite", { action: "overwrite", direction, uuid, name 
     `sortUpdatetime`；下一轮同步应让较新的本地排序覆盖旧云端排序，同时保留较新的启用状态。
 18. 排序 pending 在 Service Worker 重启后仍应存在；状态文件写入失败或某个 pending 尚未写入时不得误清。
 19. 云端未变、本地 `updatetime` 更晚但内容（含 meta）与云端一致时，在「内容相同的 PUT 不推进 mtime/etag」的后端上多轮同步不产生写操作；无基线时首轮读取云端比对并建立基线，之后不再读取；代码或 meta 真改过（含云端 meta 被他端改过）时仍补偿 push 并收敛。
+20. 启用状态、排序都无变化的轮次不写 `scriptcat-sync.json`；任一脚本 status 有变化时照常写回。
 
 真实 provider 验证仍需要账号和夹具。不能把 unit test 或 mock response 结果宣称为真实云端验证。

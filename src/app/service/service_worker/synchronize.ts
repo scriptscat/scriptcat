@@ -174,6 +174,30 @@ function getScriptModifiedDate(script: PushScriptParam): number {
   return script.updatetime || script.createtime || Date.now();
 }
 
+// 只比较会被读取的 status（version 从不读取）；逐字段比较，不受字段顺序影响
+function isSameScriptcatSyncStatus(
+  a: ScriptcatSync["status"]["scripts"],
+  b: ScriptcatSync["status"]["scripts"]
+): boolean {
+  for (const uuid of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const x = a[uuid];
+    const y = b[uuid];
+    if (!x || !y) {
+      if (x || y) return false;
+      continue;
+    }
+    if (
+      x.enable !== y.enable ||
+      x.sort !== y.sort ||
+      x.updatetime !== y.updatetime ||
+      x.sortUpdatetime !== y.sortUpdatetime
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // push 与"本地是否改过"的内容比对共用：两处拼法一旦不一致，比对永远不等，补偿 push 会重新陷入每轮重推
 function buildSyncMetaJson(script: PushScriptParam): string {
   return JSON.stringify(<SyncMeta>{
@@ -956,6 +980,7 @@ export class SynchronizeService {
             scriptcatSync.status.scripts[uuid] = status;
           }
         });
+        let statusUnchanged = false;
         if (file) {
           const latestCloudStatus = await this.readScriptcatSyncStatus(fs, file);
           scriptcatSync.status.scripts = this.mergeScriptcatSyncStatus(
@@ -963,11 +988,18 @@ export class SynchronizeService {
             latestCloudStatus,
             scriptcatSync.status.scripts
           );
+          statusUnchanged = isSameScriptcatSyncStatus(latestCloudStatus, scriptcatSync.status.scripts);
         }
-        // 保存脚本猫同步状态
-        const modifiedDate = Date.now();
-        const syncFile = await fs.create("scriptcat-sync.json", { modifiedDate });
-        await syncFile.write(JSON.stringify(scriptcatSync, null, 2));
+        // 状态与云端一致时不重写：坚果云等后端按上传流量计费，每轮整份重传是纯浪费（#1882）。
+        // 跳过后云端内容即本轮结果，下面按「已写入」清理排序 pending 仍成立
+        if (statusUnchanged) {
+          this.logger.info("scriptcat-sync.json unchanged, skip write");
+        } else {
+          const modifiedDate = Date.now();
+          const syncFile = await fs.create("scriptcat-sync.json", { modifiedDate });
+          await syncFile.write(JSON.stringify(scriptcatSync, null, 2));
+          this.logger.info("sync scriptcat-sync.json file success");
+        }
         const remainingPendingSortStatus: PendingSortStatus = {};
         for (const [uuid, pending] of Object.entries(pendingSortStatus)) {
           if (!pending) continue;
@@ -982,7 +1014,6 @@ export class SynchronizeService {
           }
         }
         await this.setPendingSortStatus(remainingPendingSortStatus);
-        this.logger.info("sync scriptcat-sync.json file success");
       } catch (e) {
         this.logger.warn("sync scriptcat-sync.json file failed", Logger.E(e));
       }
