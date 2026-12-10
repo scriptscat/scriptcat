@@ -445,9 +445,11 @@ export class ResourceService {
     }
     const now = Date.now();
     const ts = data.meta.ts || 0;
-    let res = await this.resourceDAO.get(data.meta.url);
+    const existing = await this.resourceDAO.get(data.meta.url);
+    // 下载失败时会存一条 contentType 为空的占位记录(见 updateResource)，它不是有效资源，必须用备份内容替换(#1150)
+    let res = existing?.contentType ? existing : undefined;
     if (!res) {
-      // 新增资源
+      // 新增资源(或替换下载失败的空记录，保留其已有的脚本关联)
       const blob = data.source ? new Blob([data.source]) : base64ToBlob(data.base64);
       const [hash, base64] = await Promise.all([this.calculateHash(blob), blobToBase64(blob)]);
       res = {
@@ -456,7 +458,7 @@ export class ResourceService {
         contentType: data.meta.mimetype || "",
         hash,
         base64,
-        link: {},
+        link: { ...existing?.link },
         type,
         createtime: ts ? Math.min(ts, now) : now,
         updatetime: ts ? Math.min(ts, now) : now,
