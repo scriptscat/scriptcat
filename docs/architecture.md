@@ -16,6 +16,7 @@
 - [The Five Contexts (Process Model)](#the-five-contexts-process-model)
 - [Message Passing](#message-passing)
 - [Service layer](./references/architecture-services.md)
+- [Script updates & batch update](./references/architecture-script-updates.md)
 - [Data layer (backend taxonomy: Repo\<T\> / DAO\<T\> / OPFSRepo)](./references/architecture-data.md)
 - [GM API system](./references/architecture-gm-api.md)
 - [Script execution](./references/architecture-execution.md)

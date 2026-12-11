@@ -74,7 +74,8 @@ The snippet is trimmed: real constructors also `new` things internally and do se
 - [`ScriptService`](../../src/app/service/service_worker/script.ts) — alongside the injected `scriptDAO`, it
   self-constructs `ScriptCodeDAO`, `LocalStorageDAO`, `CompiledResourceDAO`, `TrashScriptDAO`, and
   `SubscribeDAO` as field initializers; the constructor body sets up a logger, enables caching on two of those
-  DAOs, and builds a `ScriptUpdateCheck` helper.
+  DAOs, and builds a `ScriptUpdateCheck` helper. See [script updates & batch update](./architecture-script-updates.md)
+  for its check, prefetch, cache and action lifecycle.
 - [`ResourceService`](../../src/app/service/service_worker/resource.ts) — self-constructs `ResourceDAO`;
   logger + `enableCache()` in the constructor body.
 - [`SubscribeService`](../../src/app/service/service_worker/subscribe.ts) — self-constructs `SubscribeDAO`
