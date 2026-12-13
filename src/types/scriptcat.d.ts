@@ -538,6 +538,7 @@ declare namespace GMTypes {
     domain?: string;
     path?: string;
     secure?: boolean;
+    sameSite?: Cookie["sameSite"];
     session?: boolean;
     httpOnly?: boolean;
     expirationDate?: number;

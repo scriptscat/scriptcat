@@ -69,3 +69,12 @@ console.log(
   "async GM.cookie.list",
   await GM.cookie.list({ domain: "example.com" })
 );
+
+// SameSite=None 对应 no_restriction，需通过 HTTPS 写入 Secure Cookie。
+await GM.cookie.set({
+  url: "https://example.com/",
+  name: "cookie_samesite",
+  value: "demo",
+  secure: true,
+  sameSite: "no_restriction",
+});
