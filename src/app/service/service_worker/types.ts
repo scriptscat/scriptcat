@@ -245,8 +245,8 @@ export type TBatchUpdateRecord =
       oldCode: any;
       newCode: any;
       newMeta: {
-        version: string[];
-        connect: string[];
+        version?: string[];
+        connect?: string[];
       };
       script: Script;
       codeSimilarity: number;
