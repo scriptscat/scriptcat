@@ -71,6 +71,8 @@ export default class BackupExport {
     fileOpts: FileCreateOptions
   ): Promise<void>[] {
     return resources.flatMap((item) => {
+      // 下载失败的资源没有内容(source与base64均为空)，没有可导出的数据，跳过
+      if (!item.source && !item.base64) return [];
       // md5是tm的导出规则
       const md5 = md5OfText(`${type}{val.meta.url}`);
       const writeSource = item.source || base64ToBlob(item.base64);

@@ -21,6 +21,34 @@ describe.concurrent("backup", () => {
     });
   });
 
+  it.concurrent("export skips a resource whose download failed", async () => {
+    const zipFile = createJSZip();
+    const fs = new ZipFileSystem(zipFile);
+    await new BackupExport(fs).export({
+      script: [
+        {
+          code: "// ==UserScript==\n// @name test\n// ==/UserScript==\nconsole.log('hello')",
+          options: {
+            options: {},
+            meta: { name: "test", modified: 1, file_url: "" },
+            settings: { enabled: true, position: 1 },
+          },
+          resources: [
+            { meta: { name: "failed", mimetype: "" }, base64: "" },
+            { meta: { name: "ok", mimetype: "text/plain" }, base64: "", source: "hello world" },
+          ],
+          requires: [],
+          requiresCss: [],
+          storage: { ts: ts0, data: {} },
+        },
+      ],
+      subscribe: [],
+    });
+    const names = Object.keys(zipFile.files);
+    expect(names.some((n) => n.includes("-failed"))).toBe(false);
+    expect(names.some((n) => n.endsWith("-ok"))).toBe(true);
+  });
+
   it.concurrent("export and import script - basic", async () => {
     const zipFile = createJSZip();
     const fs = new ZipFileSystem(zipFile);
