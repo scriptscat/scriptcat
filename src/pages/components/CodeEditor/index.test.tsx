@@ -19,6 +19,14 @@ const h = vi.hoisted(() => {
   });
   return {
     resolvedTheme: "light" as string,
+    editorPreferences: {
+      version: 1 as const,
+      fontSize: 15,
+      mouseWheelScrollSensitivity: 1.75,
+      smoothScrolling: false,
+      wordWrap: true,
+    },
+    watchCallbacks: [] as Array<(value: any) => void>,
     setTheme: vi.fn(),
     createDiffEditor: vi.fn((_container?: unknown, _options?: any) => {
       const modified = makeEditor();
@@ -63,22 +71,14 @@ vi.mock("@App/pages/store/global", () => ({
   systemConfig: {
     getEslintConfig: async () => "{}",
     getEnableEslint: async () => false,
-    getEditorPreferences: async () => ({
-      version: 1,
-      fontSize: 15,
-      mouseWheelScrollSensitivity: 1.75,
-      smoothScrolling: false,
-      wordWrap: true,
-    }),
+    getEditorPreferences: async () => ({ ...h.editorPreferences }),
     watch: vi.fn((_key: string, callback: (value: any) => void) => {
-      callback({
-        version: 1,
-        fontSize: 15,
-        mouseWheelScrollSensitivity: 1.75,
-        smoothScrolling: false,
-        wordWrap: true,
-      });
-      return vi.fn();
+      h.watchCallbacks.push(callback);
+      callback({ ...h.editorPreferences });
+      return () => {
+        const idx = h.watchCallbacks.indexOf(callback);
+        if (idx >= 0) h.watchCallbacks.splice(idx, 1);
+      };
     }),
   },
 }));
@@ -90,6 +90,14 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   h.resolvedTheme = "light";
+  h.editorPreferences = {
+    version: 1,
+    fontSize: 15,
+    mouseWheelScrollSensitivity: 1.75,
+    smoothScrolling: false,
+    wordWrap: true,
+  };
+  h.watchCallbacks.length = 0;
 });
 
 describe("CodeEditor 可访问性与主题", () => {
@@ -126,6 +134,61 @@ describe("CodeEditor 可访问性与主题", () => {
       smoothScrolling: false,
       wordWrap: "on",
     });
+  });
+
+  it("自动换行关闭时应传 wordWrap: off，且运行时偏好变更应通过 updateOptions 生效", async () => {
+    h.editorPreferences = {
+      version: 1,
+      fontSize: 14,
+      mouseWheelScrollSensitivity: 1,
+      smoothScrolling: true,
+      wordWrap: false,
+    };
+
+    await act(async () => {
+      render(<CodeEditor id="ed-wordwrap-runtime" code="const a = 1;" diffCode="" editable />);
+    });
+
+    await waitFor(() => expect(h.create).toHaveBeenCalled());
+    expect(h.create.mock.calls[0][1]).toMatchObject({ wordWrap: "off" });
+
+    const instance = h.create.mock.results[0].value;
+    act(() => {
+      h.watchCallbacks.forEach((cb) =>
+        cb({
+          version: 1,
+          fontSize: 14,
+          mouseWheelScrollSensitivity: 1,
+          smoothScrolling: true,
+          wordWrap: true,
+        })
+      );
+    });
+    expect(instance.updateOptions).toHaveBeenLastCalledWith(expect.objectContaining({ wordWrap: "on" }));
+  });
+
+  it("diff 编辑器应使用 diffWordWrap: inherit 跟随用户的自动换行偏好", async () => {
+    render(<CodeEditor id="ed-diff-wrap" code="const a = 2;" diffCode="const a = 1;" />);
+    await waitFor(() => expect(h.createDiffEditor).toHaveBeenCalled());
+
+    expect(h.createDiffEditor.mock.calls[0][1]).toMatchObject({
+      diffWordWrap: "inherit",
+      wordWrap: "on",
+    });
+
+    const diffInstance = h.createDiffEditor.mock.results[0].value;
+    act(() => {
+      h.watchCallbacks.forEach((cb) =>
+        cb({
+          version: 1,
+          fontSize: 15,
+          mouseWheelScrollSensitivity: 1.75,
+          smoothScrolling: false,
+          wordWrap: false,
+        })
+      );
+    });
+    expect(diffInstance.updateOptions).toHaveBeenLastCalledWith(expect.objectContaining({ wordWrap: "off" }));
   });
 
   it("diff 编辑器在主题切换时也应调用 editor.setTheme（不能只对普通 editor 生效）", async () => {

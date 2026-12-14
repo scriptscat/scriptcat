@@ -263,6 +263,29 @@ describe("SystemConfig 双 storage 与懒迁移", () => {
       const syncData = await chrome.storage.sync.get("system_editor_preferences");
       expect(syncData["system_editor_preferences"]).toBeUndefined();
     });
+
+    it("旧版本存储缺少 wordWrap 字段时应在 getEditorPreferences 中补齐默认值", async () => {
+      await chrome.storage.sync.set({
+        system_editor_preferences: {
+          version: 1,
+          fontSize: 16,
+          mouseWheelScrollSensitivity: 1.5,
+          smoothScrolling: false,
+        },
+      });
+
+      const expected = {
+        version: 1,
+        fontSize: 16,
+        mouseWheelScrollSensitivity: 1.5,
+        smoothScrolling: false,
+        wordWrap: false,
+      };
+      await expect(config.getEditorPreferences()).resolves.toEqual(expected);
+
+      // 走缓存路径也应保持归一化结果
+      await expect(config.getEditorPreferences()).resolves.toEqual(expected);
+    });
   });
 
   describe("懒迁移：sync → local", () => {

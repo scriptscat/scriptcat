@@ -148,7 +148,7 @@ export function DeveloperSection({ register }: { register: (id: string) => (el: 
             <SettingRow label={t("editor:word_wrap")} description={t("editor:word_wrap_description")}>
               <Switch
                 aria-label={t("editor:word_wrap")}
-                checked={resolvedEditorPreferences.wordWrap ?? false}
+                checked={resolvedEditorPreferences.wordWrap}
                 onCheckedChange={(wordWrap) => updateEditorPreferences({ wordWrap })}
               />
             </SettingRow>

@@ -541,12 +541,13 @@ export class SystemConfig {
     return { ...DEFAULT_EDITOR_PREFERENCES };
   }
 
-  getEditorPreferences() {
-    return this._get<EditorPreferences>("editor_preferences", this.defaultEditorPreferences());
+  async getEditorPreferences(): Promise<EditorPreferences> {
+    const stored = await this._get<Partial<EditorPreferences>>("editor_preferences", this.defaultEditorPreferences());
+    return { ...DEFAULT_EDITOR_PREFERENCES, ...stored };
   }
 
   setEditorPreferences(v: EditorPreferences | undefined) {
-    this._set("editor_preferences", v);
+    this._set("editor_preferences", v ? { ...DEFAULT_EDITOR_PREFERENCES, ...v } : undefined);
   }
 
   // 新建脚本模板：只存用户覆写过的类型，未覆写的由 resolveScriptTemplate 回落到内置默认模板（存 local，理由见 consts.ts）
