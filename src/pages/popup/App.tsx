@@ -136,16 +136,12 @@ export default function App() {
           </div>
         )}
         {/* 通知公告面板 */}
-        {data.showAlert && (
+        {data.showAlert && data.checkUpdate.notice && (
           <div className="px-4 py-2 border-b border-border bg-primary-light">
-            {data.checkUpdate.notice ? (
-              <div
-                className="text-xs text-foreground"
-                dangerouslySetInnerHTML={{ __html: sanitizeHTML(data.checkUpdate.notice) }}
-              />
-            ) : (
-              <div className="text-xs text-muted-foreground">{t("no_data")}</div>
-            )}
+            <div
+              className="text-xs text-foreground"
+              dangerouslySetInnerHTML={{ __html: sanitizeHTML(data.checkUpdate.notice) }}
+            />
           </div>
         )}
         {data.showSearch && <SearchBar value={data.searchQuery} onChange={data.handleSearch} />}
@@ -268,9 +264,12 @@ function Header({
       <HeaderIconButton aria-label={t("settings")} onClick={onOpenSettings}>
         <Settings className="w-4 h-4" />
       </HeaderIconButton>
-      <HeaderIconButton aria-label={t("notifications")} badge={hasUnreadNotice} onClick={onNotificationClick}>
-        <Bell className="w-4 h-4" />
-      </HeaderIconButton>
+      {/* 没有公告时点铃铛什么也看不到，直接不显示(#1625) */}
+      {checkUpdate.notice && (
+        <HeaderIconButton aria-label={t("notifications")} badge={hasUnreadNotice} onClick={onNotificationClick}>
+          <Bell className="w-4 h-4" />
+        </HeaderIconButton>
+      )}
       <MoreMenu
         onCreateScript={onCreateScript}
         onMenuCheckUpdate={onMenuCheckUpdate}
