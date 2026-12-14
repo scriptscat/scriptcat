@@ -288,14 +288,20 @@ export class ScriptService {
   }
 
   // 直接通过code静默安装脚本
-  async installByCode(param: { uuid: string; code: string; upsertBy: InstallSource }) {
+  async installByCode(
+    param: { uuid: string; code: string; upsertBy: InstallSource },
+    options?: { skipUpdateCacheReconcile?: boolean }
+  ) {
     const { code, upsertBy, uuid } = param;
     const { script } = await prepareScriptByCode(code, "", uuid, true);
-    await this.installScript({
-      script,
-      code,
-      upsertBy,
-    });
+    await this.installScript(
+      {
+        script,
+        code,
+        upsertBy,
+      },
+      options
+    );
     return script;
   }
 
@@ -312,7 +318,10 @@ export class ScriptService {
   }
 
   // 安装脚本 / 更新脚本
-  async installScript(param: TScriptInstallParam): Promise<TScriptInstallReturn> {
+  async installScript(
+    param: TScriptInstallParam,
+    options?: { skipUpdateCacheReconcile?: boolean }
+  ): Promise<TScriptInstallReturn> {
     param.upsertBy = param.upsertBy || "user";
     const { script, upsertBy, createtime, updatetime } = param;
     // 删 storage cache
@@ -418,8 +427,15 @@ export class ScriptService {
       // 广播一下
       // Runtime 会负责更新 CompiledResource
       this.publishInstallScript(script, { update, upsertBy });
-      // 批量更新页的检查结果只是内存缓存,不会随安装自动变化,这里按新写入的脚本对账
-      this.scriptUpdateCheck.reconcileInstalledScript(script, param.code);
+      if (!options?.skipUpdateCacheReconcile) {
+        // 批量更新页的检查结果只是内存缓存,不会随安装自动变化,这里按新写入的脚本对账;
+        // 缓存对账失败不能把已写库并广播的安装报成失败
+        try {
+          this.scriptUpdateCheck.reconcileInstalledScript(script, param.code);
+        } catch (e) {
+          logger.error("reconcile batch update cache failed", Logger.E(e));
+        }
+      }
 
       // 传回(由后台控制的)实际更新时间，让 editor 中的script能保持正确的更新时间
       return { update, updatetime: script.updatetime };
@@ -1679,7 +1695,10 @@ export class ScriptService {
       for (const uuid of set) {
         const entry = data.get(uuid);
         try {
-          await this.installByCode({ uuid, code: entry!.newCode, upsertBy: "user" });
+          await this.installByCode(
+            { uuid, code: entry!.newCode, upsertBy: "user" },
+            { skipUpdateCacheReconcile: true }
+          );
           res.push({
             uuid,
             success: true,
@@ -1694,7 +1713,7 @@ export class ScriptService {
           });
         }
       }
-      if (this.scriptUpdateCheck.cacheFull?.list) {
+      if (updated.size > 0 && this.scriptUpdateCheck.cacheFull?.list) {
         this.scriptUpdateCheck.cacheFull = {
           ...this.scriptUpdateCheck.cacheFull,
           list: this.scriptUpdateCheck.cacheFull.list.filter((entry) => {
@@ -1723,8 +1742,8 @@ export class ScriptService {
 
     this.group.on("getAllScripts", this.getAllScripts.bind(this));
     this.group.on("getInstallInfo", this.getInstallInfo);
-    this.group.on("install", this.installScript.bind(this));
-    // 消息层会把 IGetSender 作为第二参传入，不能直接 bind：否则 sender 会落进 deleteBy
+    // 消息层会把 IGetSender 作为第二参传入，不能直接 bind：否则 sender 会落进内部 options / deleteBy
+    this.group.on("install", (param: TScriptInstallParam) => this.installScript(param));
     this.group.on("deletes", (uuids: string[]) => this.deleteScripts(uuids));
     this.group.on("purges", this.purgeScripts.bind(this));
     this.group.on("restores", this.restoreScripts.bind(this));
@@ -1745,7 +1764,9 @@ export class ScriptService {
     this.group.on("sortScript", this.sortScript.bind(this));
     this.group.on("pinToTop", this.pinToTop.bind(this));
     this.group.on("importByUrl", this.importByUrl.bind(this));
-    this.group.on("installByCode", this.installByCode.bind(this));
+    this.group.on("installByCode", (param: { uuid: string; code: string; upsertBy: InstallSource }) =>
+      this.installByCode(param)
+    );
     this.group.on("setCheckUpdateUrl", this.setCheckUpdateUrl.bind(this));
     this.group.on("updateMetadata", this.updateMetadata.bind(this));
     this.group.on("getBatchUpdateRecordLite", this.getBatchUpdateRecordLite.bind(this));

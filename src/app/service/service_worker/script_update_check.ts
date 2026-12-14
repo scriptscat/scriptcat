@@ -105,7 +105,7 @@ class ScriptUpdateCheck {
     const cache = this.cacheFull;
     const entry = cache?.list?.find((e) => e.uuid === script.uuid);
     if (!cache?.list || !entry?.checkUpdate) return;
-    const targetVersion = entry.newMeta.version[0] || "0.0";
+    const targetVersion = entry.newMeta?.version?.[0] || "0.0";
     const localVersion = script.metadata.version?.[0] || "0.0";
     const list = ltever(targetVersion, localVersion)
       ? cache.list.filter((e) => e !== entry)
@@ -115,8 +115,8 @@ class ScriptUpdateCheck {
                 ...entry,
                 script,
                 oldCode: code,
-                codeSimilarity: +(Math.floor(getSimilarityScore(code, entry.newCode) * 1000) / 1000),
-                withNewConnect: !checkSilenceUpdate(script.metadata, entry.newMeta),
+                codeSimilarity: +(Math.floor(getSimilarityScore(code, entry.newCode || "") * 1000) / 1000),
+                withNewConnect: !checkSilenceUpdate(script.metadata, entry.newMeta || {}),
               }
             : e
         );
