@@ -1051,6 +1051,96 @@ test.describe("GM API", () => {
     expect(summary.passed, "No test results found - script may not have run").toBeGreaterThan(0);
   });
 
+  test("GM_cookie.set and GM.cookie.set preserve SameSite in Chromium (#1901)", async ({ context, extensionId }) => {
+    const url = "https://cookie-samesite.test/";
+    await context.route(`${url}**`, (route) =>
+      route.fulfill({ contentType: "text/html", body: "<!doctype html><html><body></body></html>" })
+    );
+
+    const code = `
+// ==UserScript==
+// @name         ScriptCat SameSite regression
+// @namespace    local-sc1901
+// @version      1.0.0
+// @match        https://cookie-samesite.test/*
+// @grant        GM_cookie
+// @grant        GM.cookie
+// @connect      cookie-samesite.test
+// ==/UserScript==
+(async () => {
+  const url = location.origin + "/";
+  const callback = (action, details) => new Promise((resolve, reject) => {
+    GM_cookie[action](details, (result, error) => error ? reject(error) : resolve(result));
+  });
+  const results = [];
+  const rejected = [];
+  try {
+    for (const [mode, set, list] of [
+      ["callback", details => callback("set", details), details => callback("list", details)],
+      ["promise", details => GM.cookie.set(details), details => GM.cookie.list(details)],
+    ]) {
+      for (const sameSite of ["no_restriction", "lax", "strict", "unspecified", undefined]) {
+        const name = mode + "_" + (sameSite ?? "omitted");
+        const details = { url, name, value: "demo", path: "/", secure: true };
+        if (sameSite !== undefined) details.sameSite = sameSite;
+        await set(details);
+        const cookies = await list({ url, name });
+        results.push({ name, cookies: cookies.map(({ sameSite, secure, value }) => ({ sameSite, secure, value })) });
+      }
+      for (const [suffix, options] of [
+        ["invalid", { sameSite: "invalid" }],
+        ["insecure", { sameSite: "no_restriction", secure: false }],
+        ["denied", { url: "https://unconnected-cookie.test/" }],
+      ]) {
+        const name = mode + "_" + suffix;
+        try {
+          await set({ url, name, value: "demo", path: "/", secure: true, ...options });
+          rejected.push({ name, rejected: false });
+        } catch (error) {
+          rejected.push({ name, rejected: true });
+        }
+      }
+    }
+    document.documentElement.dataset.sc1901Result = JSON.stringify({ results, rejected });
+  } catch (error) {
+    document.documentElement.dataset.sc1901Result = JSON.stringify({ error: String(error) });
+  }
+})();
+`;
+    autoApprovePermissions(context);
+    await installScriptByCode(context, extensionId, code);
+
+    const page = await context.newPage();
+    await page.goto(url, { waitUntil: "domcontentloaded" });
+    const result = page.locator("html");
+    await expect(result).toHaveAttribute("data-sc1901-result", /.+/, { timeout: 30_000 });
+
+    const expected = ["callback", "promise"].flatMap((mode) =>
+      ["no_restriction", "lax", "strict", "unspecified", "omitted"].map((sameSite) => ({
+        name: `${mode}_${sameSite}`,
+        cookies: [{ sameSite: sameSite === "omitted" ? "unspecified" : sameSite, secure: true, value: "demo" }],
+      }))
+    );
+    const rejected = ["callback", "promise"].flatMap((mode) =>
+      ["invalid", "insecure", "denied"].map((suffix) => ({ name: `${mode}_${suffix}`, rejected: true }))
+    );
+    expect(JSON.parse((await result.getAttribute("data-sc1901-result"))!)).toEqual({ results: expected, rejected });
+
+    // 直接读取浏览器 Cookie Store，确认不是 list 返回值被改写。
+    const cookies = await context.cookies([url, "https://unconnected-cookie.test/"]);
+    for (const { name } of rejected) {
+      expect(cookies.find((cookie) => cookie.name === name)).toBeUndefined();
+    }
+    for (const mode of ["callback", "promise"]) {
+      expect(cookies.find((cookie) => cookie.name === `${mode}_no_restriction`)).toMatchObject({
+        sameSite: "None",
+        secure: true,
+        value: "demo",
+      });
+    }
+    await page.close();
+  });
+
   test("GM_xmlhttpRequest keeps same-URL anonymous cookies isolated concurrently (#1870)", async ({
     context,
     extensionId,

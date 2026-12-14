@@ -558,6 +558,7 @@ export default class GMApi {
             path: detail.path,
             httpOnly: detail.httpOnly,
             secure: detail.secure,
+            sameSite: detail.sameSite,
             storeId: storeId,
             partitionKey: stripUndefined(detail.partitionKey),
           })

@@ -564,6 +564,7 @@ export default class GMApi extends GM_Base {
       typeof (details.name ?? "") !== "string" ||
       typeof (details.partitionKey ?? null) !== "object" ||
       typeof (details.path ?? "") !== "string" ||
+      typeof (details.sameSite ?? "") !== "string" ||
       typeof (details.secure ?? false) !== "boolean" ||
       typeof (details.session ?? false) !== "boolean" ||
       typeof (details.url ?? "") !== "string" ||

@@ -1417,3 +1417,76 @@ describe("@grant CAT.agent.dom", () => {
     expect(ret.hasCat).toEqual(false);
   });
 });
+
+describe("GM_cookie 参数类型校验", () => {
+  it("应允许合法的 sameSite 字符串或省略，并原样发送", async () => {
+    const mockSendMessage = vi.fn().mockResolvedValue({ data: undefined });
+    const api = new GMApi(
+      "test",
+      { sendMessage: mockSendMessage } as unknown as Message,
+      {} as Message,
+      {
+        ...scriptRes,
+        uuid: "gm-cookie-samesite-valid",
+      } as unknown as ScriptRunResource
+    );
+
+    await api["GM.cookie.set"]({
+      url: "https://example.com/",
+      name: "demo",
+      value: "1",
+      secure: true,
+      sameSite: "no_restriction",
+    });
+
+    expect(mockSendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          api: "GM_cookie",
+          params: [
+            "set",
+            expect.objectContaining({
+              url: "https://example.com/",
+              name: "demo",
+              value: "1",
+              secure: true,
+              sameSite: "no_restriction",
+            }),
+          ],
+        }),
+      })
+    );
+
+    mockSendMessage.mockClear();
+    await api["GM.cookie.set"]({
+      url: "https://example.com/",
+      name: "demo-omitted",
+      value: "1",
+    });
+    expect(mockSendMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendMessage.mock.calls[0][0].data.params[1]).not.toHaveProperty("sameSite");
+  });
+
+  it.each([123, true, {}, () => "lax"])("当 sameSite 为非字符串 (%o) 时应在 content 侧拦截", async (badSameSite) => {
+    const mockSendMessage = vi.fn().mockResolvedValue({ data: undefined });
+    const api = new GMApi(
+      "test",
+      { sendMessage: mockSendMessage } as unknown as Message,
+      {} as Message,
+      {
+        ...scriptRes,
+        uuid: "gm-cookie-samesite-invalid",
+      } as unknown as ScriptRunResource
+    );
+
+    await expect(
+      api["GM.cookie.set"]({
+        url: "https://example.com/",
+        name: "demo",
+        value: "1",
+        sameSite: badSameSite as unknown as GMTypes.Cookie["sameSite"],
+      })
+    ).rejects.toThrow("Invalid Argument Type");
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+});

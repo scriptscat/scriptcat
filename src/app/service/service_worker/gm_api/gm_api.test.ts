@@ -145,6 +145,55 @@ describe("window.focus", () => {
   });
 });
 
+describe("GM_cookie.set", () => {
+  it.each(["no_restriction", "lax", "strict", "unspecified", undefined] as const)(
+    "preserves sameSite=%s while mapping cookie options",
+    async (sameSite) => {
+      const set = vi.fn().mockResolvedValue(undefined);
+      const originalChrome = globalThis.chrome;
+      vi.stubGlobal("chrome", {
+        ...originalChrome,
+        cookies: {
+          ...originalChrome.cookies,
+          set,
+          getAllCookieStores: vi.fn().mockResolvedValue([{ id: "test-store", tabIds: [42] }]),
+        },
+      });
+      try {
+        const url = "https://example.com/";
+        const sender = makeSender(url);
+        sender.getExtMessageSender = () => ({ tabId: 42 });
+        const details: GMTypes.CookieDetails = {
+          name: "same-site-test",
+          value: "demo",
+          secure: true,
+          path: "/",
+          partitionKey: { topLevelSite: "https://top-level.test" },
+        };
+        if (sameSite !== undefined) details.sameSite = sameSite;
+        await GMApi.prototype.GM_cookie(
+          { params: ["set", details] } as GMApiRequest<[string, GMTypes.CookieDetails]>,
+          sender
+        );
+
+        expect(set).toHaveBeenCalledTimes(1);
+        expect(set.mock.calls[0][0]).toStrictEqual({
+          url,
+          name: "same-site-test",
+          value: "demo",
+          secure: true,
+          path: "/",
+          storeId: "test-store",
+          partitionKey: { topLevelSite: "https://top-level.test" },
+          ...(sameSite === undefined ? {} : { sameSite }),
+        });
+      } finally {
+        vi.stubGlobal("chrome", originalChrome);
+      }
+    }
+  );
+});
+
 describe.concurrent("mergeCookieHeader（GM_xmlhttpRequest 非 anonymous 的 cookie 合并）", () => {
   it.concurrent("同名 cookie 应以脚本自定义值覆盖已有 cookie，而非追加（TM #2754）", () => {
     const result = mergeCookieHeader("data=2", [{ name: "data", value: "1" }]);
