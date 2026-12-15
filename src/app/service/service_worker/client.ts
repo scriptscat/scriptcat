@@ -10,6 +10,7 @@ import { type Logger } from "@App/app/repo/logger";
 import { type Permission } from "@App/app/repo/permission";
 import type {
   InstallSource,
+  MenuClickEventInit,
   ScriptMenu,
   ScriptMenuItem,
   TBatchUpdateListAction,
@@ -380,6 +381,8 @@ export type MenuClickParams = {
   uuid: string;
   menus: ScriptMenuItem[];
   inputValue?: any;
+  /** 触发菜单的 DOM 事件快照；省略时（如右键菜单触发）脚本侧补一个普通 click */
+  event?: MenuClickEventInit;
 };
 
 export class PopupClient extends Client {
@@ -391,11 +394,12 @@ export class PopupClient extends Client {
     return this.doThrow("getPopupData", data);
   }
 
-  menuClick(uuid: string, menus: ScriptMenuItem[], inputValue?: any) {
+  menuClick(uuid: string, menus: ScriptMenuItem[], inputValue?: any, event?: MenuClickEventInit) {
     return this.do("menuClick", {
       uuid,
       menus,
       inputValue,
+      event,
     } as MenuClickParams);
   }
 }
