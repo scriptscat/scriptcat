@@ -131,6 +131,8 @@
   "mouse_wheel_scroll_sensitivity_description": "套用至滑鼠滾輪捲動增量的倍率。",
   "smooth_scrolling": "平滑捲動",
   "smooth_scrolling_description": "捲動編輯器時使用動畫。",
+  "word_wrap": "自動換行",
+  "word_wrap_description": "超出編輯器寬度的長行自動折行顯示，而不是出現橫向捲軸。",
   "editor_config_description": "可參考 compilerOptions 進行設定，文件見",
   "editor_type_definition_description": "你可以自訂自己的類型定義，腳本編輯器會自動載入這些類型定義",
   "eslint_rules_reset": "ESLint規則已重置",

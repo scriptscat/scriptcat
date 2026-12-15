@@ -51,6 +51,7 @@ function toMonacoEditorPreferenceOptions(
     fontSize: resolvedPreferences.fontSize,
     mouseWheelScrollSensitivity: resolvedPreferences.mouseWheelScrollSensitivity,
     smoothScrolling: resolvedPreferences.smoothScrolling,
+    wordWrap: resolvedPreferences.wordWrap ? "on" : "off",
   } satisfies editor.IEditorOptions;
 }
 
@@ -190,7 +191,7 @@ function CodeEditor({ id, className, code, diffCode, editable, onChange, onEdito
           enableSplitViewResizing: false,
           renderSideBySide: false,
           readOnly: true,
-          diffWordWrap: "off",
+          diffWordWrap: "inherit",
           theme: initialTheme,
           ...commonEditorOptions,
         });

@@ -131,6 +131,8 @@
   "mouse_wheel_scroll_sensitivity_description": "معامل يحدد مقدار التمرير الناتج عن حركة عجلة الفأرة.",
   "smooth_scrolling": "التمرير السلس",
   "smooth_scrolling_description": "تحريك التمرير في المحرر بشكل متدرج.",
+  "word_wrap": "التفاف الأسطر",
+  "word_wrap_description": "التفاف الأسطر الطويلة عند عرض المحرر بدلاً من التمرير أفقياً.",
   "editor_config_description": "الضبط عبر compilerOptions. راجع",
   "editor_type_definition_description": "يمكنك تخصيص تعريفات الأنواع الخاصة بك، وسيحمّلها محرر السكربتات تلقائياً",
   "eslint_rules_reset": "تمت إعادة ضبط قواعد ESLint",
