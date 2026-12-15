@@ -117,9 +117,13 @@ declare function GM_getResourceText(name: string): string | undefined;
 
 declare function GM_getResourceURL(name: string, isBlobUrl?: boolean): string | undefined;
 
+/**
+ * 在 ScriptCat 弹出面板中注册菜单命令。
+ * 普通菜单触发时回调会收到合成的 `MouseEvent` 或 `KeyboardEvent`；带 `inputType` 的输入型菜单会收到用户输入值。
+ */
 function GM_registerMenuCommand(
   name: string,
-  listener?: (inputValue?: any) => void,
+  listener?: (inputValueOrEvent?: any) => void,
   options_or_accessKey?:
     | {
         id?: number | string;
@@ -134,11 +138,12 @@ function GM_registerMenuCommand(
 declare function GM_unregisterMenuCommand(id: number): void;
 
 /**
- * 注册一个菜单输入框, 允许用户输入值, 并在输入完成后用回调函数
+ * 注册一个菜单输入框, 允许用户输入值, 并在输入完成后用回调函数。
+ * 设置了 `inputType` 时回调接收用户输入值，否则按普通菜单接收合成的 `MouseEvent` / `KeyboardEvent`。
  */
 declare function CAT_registerMenuInput(
   name: string,
-  listener?: (inputValue?: any) => void,
+  listener?: (inputValueOrEvent?: any) => void,
   options_or_accessKey?:
     | {
         id?: number | string;
@@ -249,10 +254,10 @@ declare const GM: {
   /** 获取资源URL */
   getResourceURL(name: string, isBlobUrl?: boolean): Promise<string | undefined>;
 
-  /** 注册菜单 */
+  /** 注册菜单（普通菜单回调收到合成的 MouseEvent / KeyboardEvent，输入型菜单收到输入值） */
   registerMenuCommand(
     name: string,
-    listener?: (inputValue?: any) => void,
+    listener?: (inputValueOrEvent?: any) => void,
     options_or_accessKey?:
       | {
           id?: number | string;

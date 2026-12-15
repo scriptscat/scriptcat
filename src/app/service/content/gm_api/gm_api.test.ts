@@ -544,6 +544,63 @@ describe.concurrent("GM_menu", () => {
     expect(await retPromise).toBe("hello");
   });
 
+  it.concurrent("输入型菜单未带 inputValue 且附带键盘事件时，回调仍收到 undefined 而不是事件", async () => {
+    const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
+    script.metadata.grant = ["CAT_registerMenuInput"];
+    script.code = `return new Promise(resolve=>{
+      CAT_registerMenuInput("in", (v)=>resolve({ isEvent: v instanceof Event, value: v }), {
+        inputType: "text",
+        accessKey: "k",
+      });
+    })`;
+    const mockSendMessage = vi.fn().mockResolvedValueOnce({ code: 0 });
+    const exec = new ExecScript(script, {
+      envPrefix: "scripting",
+      message: { sendMessage: mockSendMessage } as unknown as Message,
+      contentMsg: undefined as any,
+      code: nilFn,
+      envInfo,
+    });
+    exec.scriptFunc = compileScript(compileScriptCode(script));
+    const retPromise = exec.exec();
+    const menuKey = mockSendMessage.mock.calls[0][0].data.params[0];
+
+    exec.emitEvent("menuClick", menuKey, { inputValue: undefined, event: { type: "keypress", key: "k" } });
+
+    expect(await retPromise).toEqual({ isEvent: false, value: undefined });
+  });
+
+  it.concurrent("无事件快照（如浏览器右键菜单触发）时，普通菜单回调收到兜底 click MouseEvent", async () => {
+    const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
+    script.metadata.grant = ["GM_registerMenuCommand"];
+    script.code = `return new Promise(resolve=>{
+      const results = [];
+      GM_registerMenuCommand("plain", (arg)=>{
+        results.push({ isMouse: arg instanceof MouseEvent, type: arg && arg.type });
+        if (results.length === 2) resolve(results);
+      });
+    })`;
+    const mockSendMessage = vi.fn().mockResolvedValueOnce({ code: 0 });
+    const exec = new ExecScript(script, {
+      envPrefix: "scripting",
+      message: { sendMessage: mockSendMessage } as unknown as Message,
+      contentMsg: undefined as any,
+      code: nilFn,
+      envInfo,
+    });
+    exec.scriptFunc = compileScript(compileScriptCode(script));
+    const retPromise = exec.exec();
+    const menuKey = mockSendMessage.mock.calls[0][0].data.params[0];
+
+    exec.emitEvent("menuClick", menuKey, { inputValue: undefined, event: undefined });
+    exec.emitEvent("menuClick", menuKey, undefined);
+
+    expect(await retPromise).toEqual([
+      { isMouse: true, type: "click" },
+      { isMouse: true, type: "click" },
+    ]);
+  });
+
   it.concurrent("取消注册菜单", async () => {
     const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
     script.metadata.grant = ["GM_registerMenuCommand", "GM_unregisterMenuCommand"];

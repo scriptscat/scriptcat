@@ -132,7 +132,10 @@ declare function GM_getResourceText(name: string): string | undefined;
 /** 根据名称获取 `@resource` 的 URL（data: 或 blob:）。 */
 declare function GM_getResourceURL(name: string, isBlobUrl?: boolean): string | undefined;
 
-/** 在 ScriptCat 弹出面板中注册菜单命令。 */
+/**
+ * 在 ScriptCat 弹出面板中注册菜单命令。
+ * 普通菜单触发时回调会收到合成的 `MouseEvent` 或 `KeyboardEvent`；带 `inputType` 的输入型菜单会收到用户输入值。
+ */
 declare function GM_registerMenuCommand(
   name: string,
   listener?: (inputValueOrEvent?: any) => void,
@@ -156,7 +159,7 @@ declare function GM_unregisterMenuCommand(id: number): void;
 
 /**
  * 注册带输入框的菜单项，允许用户输入值。
- * 回调接收用户的输入。
+ * 设置了 `inputType` 时回调接收用户输入值，否则按普通菜单接收合成的 `MouseEvent` / `KeyboardEvent`。
  */
 declare function CAT_registerMenuInput(
   name: string,
@@ -304,7 +307,10 @@ declare const GM: {
   /** 获取 `@resource` 的 URL。 */
   getResourceURL(name: string, isBlobUrl?: boolean): Promise<string | undefined>;
 
-  /** 注册菜单命令。 */
+  /**
+   * 注册菜单命令。
+   * 普通菜单触发时回调会收到合成的 `MouseEvent` 或 `KeyboardEvent`；带 `inputType` 的输入型菜单会收到用户输入值。
+   */
   registerMenuCommand(
     name: string,
     listener?: (inputValueOrEvent?: any) => void,

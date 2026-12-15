@@ -71,17 +71,21 @@ export default function App() {
   // accessKey 键盘快捷键：基于全量脚本注册，确保对被截断/搜索过滤掉的脚本同样生效
   const { handleMenuClick, allScripts } = data;
   useEffect(() => {
-    const checkItems = new Map<string, { uuid: string; key: string; menus: ScriptMenuItem[] }>();
+    const checkItems = new Map<string, { uuid: string; key: string; menus: ScriptMenuItem[]; isInput: boolean }>();
     for (const script of allScripts) {
       const visibleMenus = getVisibleMenuItems(script.menus);
       for (const menuItem of visibleMenus) {
         const accessKey = menuItem.options?.accessKey;
         if (typeof accessKey === "string") {
-          const sameGroup = script.menus.filter((m) => m.groupKey === menuItem.groupKey);
+          const isInput = Boolean(menuItem.options?.inputType);
+          const sameGroup = script.menus.filter(
+            (m) => m.groupKey === menuItem.groupKey && Boolean(m.options?.inputType) === isInput
+          );
           checkItems.set(`${script.uuid}:${menuItem.groupKey}`, {
             uuid: script.uuid,
             key: accessKey.toUpperCase(),
             menus: sameGroup,
+            isInput,
           });
         }
       }
@@ -92,8 +96,8 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       if (target?.matches?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return;
       const keyUpper = e.key.toUpperCase();
-      checkItems.forEach(({ uuid, key, menus }) => {
-        if (keyUpper === key) void handleMenuClick(uuid, menus, undefined, serializeMenuEvent(e));
+      checkItems.forEach(({ uuid, key, menus, isInput }) => {
+        if (keyUpper === key) void handleMenuClick(uuid, menus, undefined, isInput ? undefined : serializeMenuEvent(e));
       });
     };
     document.addEventListener("keypress", listener);

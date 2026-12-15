@@ -1347,4 +1347,18 @@ describe("PopupService menuClick 事件透传 (#1443)", () => {
       { uuid: "u1", event: "menuClick", eventId: "k1", data: { inputValue: "v", event } }
     );
   });
+
+  it("省略 event（如浏览器右键菜单触发）时，应以 undefined 事件快照透传", async () => {
+    const { service, runtime } = createService();
+
+    await service.menuClick({
+      uuid: "u1",
+      menus: [{ key: "k1", name: "m", groupKey: "g", tabId: 7, frameId: 0, documentId: "d" } as any],
+    });
+
+    expect(runtime.emitEventToTab).toHaveBeenCalledWith(
+      { tabId: 7, frameId: 0, documentId: "d" },
+      { uuid: "u1", event: "menuClick", eventId: "k1", data: { inputValue: undefined, event: undefined } }
+    );
+  });
 });

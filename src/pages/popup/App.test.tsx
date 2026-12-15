@@ -439,6 +439,23 @@ describe("Popup 菜单点击事件 (#1443)", () => {
       expect.objectContaining({ type: "keypress", key: "k" })
     );
   });
+
+  it("输入型菜单通过 accessKey 触发时不应透传键盘事件快照", () => {
+    const handleMenuClick = vi.fn();
+    const inputMenu = {
+      key: "k1",
+      name: "输入项",
+      groupKey: "g1",
+      options: { inputType: "text" as const, accessKey: "i" },
+    };
+    const script = makeScriptMenu({ uuid: "u1", menus: [inputMenu] });
+    mockData = makeData({ scriptList: [script], allScripts: [script], handleMenuClick });
+
+    render(<App />);
+    document.dispatchEvent(new KeyboardEvent("keypress", { key: "i" }));
+
+    expect(handleMenuClick).toHaveBeenCalledWith("u1", [inputMenu], undefined, undefined);
+  });
 });
 
 describe("Popup GM 菜单项 tooltip", () => {

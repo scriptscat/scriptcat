@@ -729,10 +729,12 @@ export default class GMApi extends GM_Base {
     }
     if (listener) {
       // GM_registerMenuCommand("hi", undefined, {accessKey:"h"}) 时TM不会报错
-      // 输入型菜单的回调收到输入值；其余收到重建的 MouseEvent / KeyboardEvent（TM 4.14+ 约定）
-      this.EE.addListener("menuClick:" + menuKey, ({ inputValue, event }: MenuClickData) =>
-        listener(inputValue !== undefined ? inputValue : createMenuEvent(event))
-      );
+      // 按注册时的 options.inputType 区分输入型与普通菜单，避免以 inputValue 是否为 undefined 推断导致误传 Event
+      const isInputMenu = Boolean(options.inputType);
+      this.EE.addListener("menuClick:" + menuKey, (data?: MenuClickData) => {
+        const { inputValue, event } = data ?? {};
+        listener(isInputMenu ? inputValue : createMenuEvent(event));
+      });
     }
     // 发送至 service worker 处理（唯一键，显示名字，不包括id的其他设定）
     this.sendMessage("GM_registerMenuCommand", [menuKey, `${name}`, options] as GMRegisterMenuCommandParam);
