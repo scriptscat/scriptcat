@@ -2079,6 +2079,24 @@ describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退
     expect(results[0]).toBe(false);
     expect(results[1]).toMatchObject({ updateAvailable: true, metadata: { version: ["1.9.4.4-2026-11-08"] } });
   });
+
+  it("批量检查结束后记录汇总日志：总数、有更新、失败、无更新各多少 (#1899)", async () => {
+    const { service, scriptDAO } = buildService();
+    const base = "https://summary.example.test";
+    await saveTarget(scriptDAO, { checkUpdateUrl: `${base}/broken.meta.js`, downloadUrl: undefined }, "u-broken");
+    await saveTarget(scriptDAO, { checkUpdateUrl: `${base}/found.meta.js`, downloadUrl: undefined }, "u-found");
+    await saveTarget(scriptDAO, { checkUpdateUrl: `${base}/latest.meta.js`, downloadUrl: undefined }, "u-latest");
+    h.fetchScriptBody.mockImplementation(async (url: string) => {
+      if (url === `${base}/broken.meta.js`) throw new Error("fetch script info failed");
+      return userscript(url === `${base}/found.meta.js` ? "1.9.4.4-2026-11-08" : "1.9.4.4-2026-11-01");
+    });
+    const info = vi.spyOn(service.logger, "info");
+
+    await service.checkUpdatesAvailable(["u-broken", "u-found", "u-latest"], { MIN_DELAY: 0, MAX_DELAY: 0 });
+
+    const summary = info.mock.calls.find(([msg]) => msg === "check script updates finished");
+    expect(summary?.[1]).toEqual({ total: 3, found: 1, failed: 1, noUpdate: 1, aborted: false });
+  });
 });
 
 describe("ScriptService.requestCheckUpdate —— 返回带类型的检查结果 (#1872)", () => {

@@ -984,16 +984,23 @@ export class ScriptService {
       }, CHECK_UPDATE_TIMEOUT_MS);
     });
 
+    let found = 0;
+    let failed = 0;
     await Promise.race([
       timeoutPromise,
       Promise.allSettled(
         (uuids as string[]).map(async (uuid, _idx) => {
           const script = scripts[_idx];
-          const res =
-            !script || script.uuid !== uuid || !checkScripts.includes(script)
-              ? false
-              : await this._checkUpdateAvailable(script, delayFn, abortController.signal);
+          if (!script || script.uuid !== uuid || !checkScripts.includes(script)) return false;
+          let res: Awaited<ReturnType<ScriptService["_checkUpdateAvailable"]>>;
+          try {
+            res = await this._checkUpdateAvailable(script, delayFn, abortController.signal);
+          } catch (e) {
+            failed++;
+            throw e;
+          }
           if (!res) return false;
+          found++;
           results.set(uuid, res);
           return res;
         })
@@ -1001,6 +1008,14 @@ export class ScriptService {
         clearTimeout(timeoutId);
       }),
     ]);
+    // 自动检查没有界面反馈，留一条汇总日志方便排查（#1899）；超时中止时未完成的不计入任何一类
+    this.logger.info("check script updates finished", {
+      total: n,
+      found,
+      failed,
+      noUpdate: n - found - failed,
+      aborted: abortController.signal.aborted,
+    });
     return [...results.values()];
   }
 
@@ -1231,6 +1246,8 @@ export class ScriptService {
       }
       return true;
     });
+
+    this.logger.info("check script updates start", { checkType: opts.checkType, total: checkScripts.length });
 
     const checkDelay =
       opts?.checkType === "user"
