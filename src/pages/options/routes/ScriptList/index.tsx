@@ -206,8 +206,9 @@ export default function ScriptList() {
       updateScripts(uuids, { actionLoading: true });
       try {
         await requestDeleteScripts(uuids);
-        // 回收站关闭时 requestDeleteScripts 已彻底销毁脚本，不能再提供撤销入口
-        if (!(trashEnabled ?? true)) {
+        // 回收站关闭时 requestDeleteScripts 已彻底销毁脚本，不能再提供撤销入口；
+        // 配置尚未加载完成（undefined）时无法确认回收站状态，同样不承诺撤销，与行内/批量删除的确认逻辑一致
+        if (trashEnabled !== true) {
           notify.success(t("delete_success"), { description: firstName });
           return;
         }
