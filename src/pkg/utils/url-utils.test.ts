@@ -116,11 +116,6 @@ describe.concurrent("prettyUrl", () => {
   });
 
   describe.concurrent("IPv6 and Authority Edge Cases", () => {
-    // it.concurrent("should preserve IPv6 host", () => {
-    //   const input = "http://[2001:db8::1]/%E6%B5%8B%E8%AF%95";
-    //   expect(prettyUrl(input)).toBe("http://[2001:db8::1]/测试");
-    // });
-
     it.concurrent("should preserve username and password", () => {
       const input = "https://user:pass@xn--6qq79v.com/%E6%B5%8B";
       expect(prettyUrl(input)).toBe("https://user:pass@你好.com/测");
@@ -146,14 +141,6 @@ describe.concurrent("prettyUrl", () => {
       expect(prettyUrl(input)).toBe("https://example.com/é");
     });
   });
-
-  // describe.concurrent("Mixed Encoded + Unencoded Segments", () => {
-  //   it.concurrent("should decode only safe segments", () => {
-  //     const input = "https://example.com/%E6%B5%8B%E8%AF%95%2Fsafe";
-  //     // %2F should NOT decode
-  //     expect(prettyUrl(input)).toBe(input);
-  //   });
-  // });
 
   describe.concurrent("Dot Segment Awareness", () => {
     it.concurrent("should not alter already normalized paths", () => {

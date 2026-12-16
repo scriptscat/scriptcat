@@ -73,7 +73,7 @@ ScriptCat 的翻译文件托管在 GitHub 上，欢迎通过 Pull Request 贡献
 
 - 翻译文件位于 [`src/locales`](https://github.com/scriptscat/scriptcat/tree/main/src/locales)，每种语言对应一个 `<语言代码>/` 目录，按命名空间拆分为多个 `*.json` 文件（如 `common.json`、`popup.json`、`script.json`）
 - **改进已有翻译**：直接编辑对应语言目录下相应命名空间的 `*.json` 文件
-- **新增语言**：在 `src/locales/` 下新建对应语言代码目录（如 `fr-FR`），复制 `en-US/` 下的各命名空间 `*.json` 与 `index.ts` 作为模板进行翻译，并在 `src/locales/locales.ts` 中注册
+- **新增语言**：按 [`docs/translation.md`](./translation.md) 的新增语言流程补齐 `src/locales/`、`src/locales/locales.ts`、`src/assets/_locales/`、`docs/references/terminology-<locale>.md` 与 Monaco 编辑器语言包，并运行 `pnpm run check:i18n` 校验
 - 完成后向 `main` 分支提交 Pull Request 即可
 
 ## 参与开发

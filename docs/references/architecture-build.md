@@ -24,16 +24,17 @@ Output goes to `dist/ext/src/[name].js` (cleaned each build). Notable behavior:
 - **Code splitting** pulls big libs into named `lib_*` chunks (react, monaco, radix-ui, dnd-kit, eslint, message),
   but **never splits** `service_worker`, `content`, `inject`, `scripting`, or the workers — MV3 requires those
   to be single self-contained files.
-- **`CopyRspackPlugin`** copies [`src/manifest.json`](../../src/manifest.json) — its `transform` rewrites the beta
-  name (dev/beta) and, for react-tools builds, the CSP — and copies `_locales` and logos. The **version is not**
-  stamped here; that happens at pack time (see [Packaging — `pnpm run pack`](#packaging--pnpm-run-pack)).
+- **`CopyRspackPlugin`** copies [`src/manifest.json`](../../src/manifest.json) — its `transform` applies agent
+  manifest overrides, stamps `manifest.version` from `package.json`, rewrites the beta name (dev/beta), and for
+  react-tools builds rewrites the CSP — and copies `_locales` and logos. Browser-specific manifests (Chrome vs
+  Firefox) are generated at pack time (see [Packaging — `pnpm run pack`](#packaging--pnpm-run-pack)).
   **`HtmlRspackPlugin`** generates the page HTML shells.
 
 The dist layout:
 
 ```
 dist/ext/
-├── manifest.json                 # version-stamped, browser-specialized at pack time
+├── manifest.json                 # version-stamped at build time; browser-specialized at pack time
 ├── assets/  _locales/
 └── src/
     ├── service_worker.js content.js inject.js scripting.js offscreen.js sandbox.js common.js

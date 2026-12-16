@@ -830,7 +830,6 @@ export default class GMApi {
             resourceTypes: ["xmlhttprequest"],
             urlFilter,
             requestMethods: [requestMethod],
-            // excludedTabIds: excludedTabIds,
             tabIds: [chrome.tabs.TAB_ID_NONE], // 只限于后台 service_worker / offscreen
           },
         } as chrome.declarativeNetRequest.Rule;
@@ -1041,7 +1040,6 @@ export default class GMApi {
 
       // 添加请求header, 处理unsafe hearder
       await this.buildDNRRule(markerID, details, sender);
-      // let finalUrl = "";
       // 等待response
 
       let useFetch;
@@ -1681,47 +1679,6 @@ export default class GMApi {
       }
     );
 
-    /*
-
-
-
-          // 1) Network-level errors (DNS/TLS/connection/aborts)
-      chrome.webRequest.onErrorOccurred.addListener((details) => {
-        // Examples: net::ERR_NAME_NOT_RESOLVED, net::ERR_CONNECTION_REFUSED, net::ERR_ABORTED
-        console.warn("[NET ERROR]", {
-          url: details.url,
-          error: details.error,
-          type: details.type,           // main_frame, xmlhttprequest, fetch, etc.
-          ip: details.ip,
-          fromCache: details.fromCache,
-          initiator: details.initiator, // who started it (tab/page/extension)
-          tabId: details.tabId
-        });
-      }, { urls: ["<all_urls>"] });
-
-      // 2) Inspect responses to spot CORS issues
-      chrome.webRequest.onHeadersReceived.addListener((details) => {
-        const headers = Object.fromEntries(
-          (details.responseHeaders || []).map(h => [h.name.toLowerCase(), h.value || ""])
-        );
-
-        // If this was a cross-origin XHR/fetch, check for ACAO/ACAC headers.
-        // (You can refine with details.initiator, tabId, and compare URL origins.)
-        const hasACAO = "access-control-allow-origin" in headers;
-        const hasACAC = "access-control-allow-credentials" in headers;
-
-        if (!hasACAO) {
-          console.info("[POSSIBLE CORS BLOCK]", {
-            url: details.url,
-            statusCode: details.statusCode,
-            missing: "Access-Control-Allow-Origin",
-            initiator: details.initiator,
-            tabId: details.tabId
-          });
-        }
-      }, { urls: ["<all_urls>"] }, ["responseHeaders"]);
-
-    */
     chrome.webRequest.onBeforeSendHeaders.addListener(
       (details) => {
         const lastError = chrome.runtime.lastError;

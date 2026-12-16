@@ -71,7 +71,7 @@ pnpm start
 
 - Файлы перевода находятся в каталоге [`src/locales`](https://github.com/scriptscat/scriptcat/tree/main/src/locales); для каждого языка есть каталог `<язык>/`, разделённый по пространствам имён на несколько файлов `*.json` (например, `common.json`, `popup.json`, `script.json`)
 - **Улучшение существующего перевода**: отредактируйте нужный файл `*.json` соответствующего пространства имён напрямую
-- **Добавление нового языка**: создайте каталог в `src/locales/` (например, `fr-FR`), скопируйте файлы `*.json` каждого пространства имён и `index.ts` из `en-US/` в качестве шаблона и переведите строки, затем зарегистрируйте локаль в `src/locales/locales.ts`
+- **Добавление нового языка**: следуйте чек-листу добавления локали в [`docs/translation.md`](./translation.md) (`src/locales/`, `src/locales/locales.ts`, `src/assets/_locales/`, `docs/references/terminology-<locale>.md` и языковой пакет редактора Monaco), затем проверьте через `pnpm run check:i18n`
 - По завершении создайте Pull Request в ветку `main`
 
 ## Участие в разработке

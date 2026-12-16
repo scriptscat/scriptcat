@@ -32,7 +32,6 @@ const onUrlNavigated = (tab: chrome.tabs.Tab) => {
   const previousUrl = lastNavs[`${tab.id}`]; // 上一次记录
   if (previousUrl === `${navUrl}`) return; // loading -> complete 不执行
   lastNavs[`${tab.id}`] = `${navUrl}`; // 更新记录至本次URL
-  // console.log("onUrlNavigated", navUrl, tab);
   if (!tab.frozen && !tab.incognito) {
     // 正常Tab （ 非私隐模式 非省电 ）
     if (tab.active || (!previousUrl && Date.now() - lastNavActionTimestamp > 100)) {
@@ -48,9 +47,6 @@ const onUrlNavigated = (tab: chrome.tabs.Tab) => {
         (!previousUrl || !oldDomain || (oldDomain !== newDomain && !isRelatedDomain(oldDomain, newDomain)))
       ) {
         // new tab or change of domain
-
-        // console.log("onUrlNavigated - Triggered with Domain Change Or New Tab", tab);
-
         if (onUserActionDomainChanged) onUserActionDomainChanged(oldDomain, newDomain, previousUrl, navUrl, tab);
       }
     }

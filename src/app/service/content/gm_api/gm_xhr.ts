@@ -445,7 +445,6 @@ export function GM_xmlhttpRequest(
         resError = {
           error: res.error as string,
           readyState: res.readyState as ReadyStateCode,
-          // responseType: responseType as "text" | "arraybuffer" | "blob" | "json" | "document" | "stream" | "",
           response: null,
           responseHeaders: res.responseHeaders as string,
           responseText: "",
@@ -524,7 +523,6 @@ export function GM_xmlhttpRequest(
         details.onabort?.(makeXHRCallbackParam?.(data) ?? {});
         reqDone = true;
         // 不要进行 refCleanup ！要等待最后的 onloadend
-        // refCleanup?.();
         // doAbort 不是由通讯管控 onloadend. 需要手动处理. 排程在下一个 microTask 避免影响 Abort 流程
         Promise.resolve({ ...data, type: "loadend" }).then(doLoadEnd);
       }
@@ -563,7 +561,6 @@ export function GM_xmlhttpRequest(
             });
             reqDone = true;
             // 不要进行 refCleanup ！要等待最后的 onloadend
-            // refCleanup?.();
 
             // 此错误多为 API 非正常执行，估计不会有 loadend 触发。见 Aborted 处理
             Promise.resolve({
@@ -687,7 +684,6 @@ export function GM_xmlhttpRequest(
               details.ontimeout?.(makeXHRCallbackParam?.(data) ?? {});
               reqDone = true;
               // 不要进行 refCleanup ！要等待最后的 onloadend
-              // refCleanup?.();
             }
             break;
           case "onerror":
@@ -697,15 +693,11 @@ export function GM_xmlhttpRequest(
               details.onerror?.((makeXHRCallbackParam?.(data) ?? {}) as GMXHRResponseTypeWithError);
               reqDone = true;
               // 不要进行 refCleanup ！要等待最后的 onloadend
-              // refCleanup?.();
             }
             break;
           case "onabort":
             doAbort?.(data);
             break;
-          // case "onstream":
-          //   controller?.enqueue(new Uint8Array(data));
-          //   break;
           default:
             LoggerCore.logger().warn("GM_xmlhttpRequest resp is error", {
               data: msgData,
