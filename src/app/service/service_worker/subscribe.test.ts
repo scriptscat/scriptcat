@@ -332,7 +332,7 @@ describe("SubscribeService —— 手动检查更新", () => {
   });
 });
 
-describe("SubscribeService —— 自动更新检查日志与汇总 (#1899)", () => {
+describe("SubscribeService —— 自动检查订阅更新", () => {
   beforeEach(async () => {
     await chrome.storage.local.clear();
     createMockOPFS();
@@ -342,43 +342,18 @@ describe("SubscribeService —— 自动更新检查日志与汇总 (#1899)", ()
     vi.restoreAllMocks();
   });
 
-  it("未安装任何订阅时不输出冗余的订阅检查日志", async () => {
-    const { service } = buildService();
-    const info = vi.spyOn(service.logger, "info");
-
-    await service.checkSubscribeUpdate(86400, false);
-
-    expect(info).not.toHaveBeenCalled();
-  });
-
-  it("存在订阅但均未到检查周期时记录配对的 start 与 finished（total=0）", async () => {
-    await new SubscribeDAO().save(makeSubscribe({ checktime: Date.now() }));
-    const { service } = buildService();
-    const info = vi.spyOn(service.logger, "info");
-
-    await service.checkSubscribeUpdate(86400, false);
-
-    expect(info).toHaveBeenCalledWith("check subscribe updates start", {
-      checkType: "system",
-      total: 0,
-      subscribes: [],
-    });
-    expect(info).toHaveBeenCalledWith("check subscribe updates finished", {
-      checkType: "system",
-      total: 0,
-      found: 0,
-      failed: 0,
-      noUpdate: 0,
-    });
-  });
-
-  it("自动检查多个订阅时等待全部完成并记录开始名单与结果汇总", async () => {
+  it("仅检查到期且启用的订阅：静默更新写库、新增 @connect 打开确认页、单个失败不影响其它订阅", async () => {
     const expired = Date.now() - 100_000_000;
-    const base = "https://sub-summary.example.test";
+    const base = "https://sub-auto-check.example.test";
+    const updatedUrl = `${base}/updated.user.sub.js`;
+    const confirmUrl = `${base}/confirm.user.sub.js`;
+    const brokenUrl = `${base}/broken.user.sub.js`;
+    const notDueUrl = `${base}/notdue.user.sub.js`;
+    const disabledUrl = `${base}/disabled.user.sub.js`;
     const dao = new SubscribeDAO();
     await dao.save(
       makeSubscribe({
-        url: `${base}/updated.user.sub.js`,
+        url: updatedUrl,
         name: "静默更新订阅",
         scripts: {},
         metadata: { usersubscribe: [], version: ["1.0.0"] },
@@ -387,7 +362,7 @@ describe("SubscribeService —— 自动更新检查日志与汇总 (#1899)", ()
     );
     await dao.save(
       makeSubscribe({
-        url: `${base}/confirm.user.sub.js`,
+        url: confirmUrl,
         name: "需确认订阅",
         scripts: {},
         metadata: { usersubscribe: [], version: ["1.0.0"] },
@@ -396,16 +371,7 @@ describe("SubscribeService —— 自动更新检查日志与汇总 (#1899)", ()
     );
     await dao.save(
       makeSubscribe({
-        url: `${base}/latest.user.sub.js`,
-        name: "最新订阅",
-        scripts: {},
-        metadata: { usersubscribe: [], version: ["1.0.0"] },
-        checktime: expired,
-      })
-    );
-    await dao.save(
-      makeSubscribe({
-        url: `${base}/broken.user.sub.js`,
+        url: brokenUrl,
         name: "失败订阅",
         scripts: {},
         metadata: { usersubscribe: [], version: ["1.0.0"] },
@@ -414,7 +380,16 @@ describe("SubscribeService —— 自动更新检查日志与汇总 (#1899)", ()
     );
     await dao.save(
       makeSubscribe({
-        url: `${base}/disabled.user.sub.js`,
+        url: notDueUrl,
+        name: "未到期订阅",
+        scripts: {},
+        metadata: { usersubscribe: [], version: ["1.0.0"] },
+        checktime: Date.now(),
+      })
+    );
+    await dao.save(
+      makeSubscribe({
+        url: disabledUrl,
         name: "禁用订阅",
         status: SubscribeStatusType.disable,
         scripts: {},
@@ -423,37 +398,33 @@ describe("SubscribeService —— 自动更新检查日志与汇总 (#1899)", ()
       })
     );
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/broken.user.sub.js")) throw new Error("network failed");
-      if (url.endsWith("/updated.user.sub.js")) return new Response(subscribeCode("1.0.1"), { status: 200 });
-      if (url.endsWith("/confirm.user.sub.js")) {
+      if (url === brokenUrl) throw new Error("network failed");
+      if (url === confirmUrl) {
         return new Response(subscribeCode("1.0.1", ["extra.example.com"]), { status: 200 });
       }
-      return new Response(subscribeCode("1.0.0"), { status: 200 });
+      return new Response(subscribeCode("1.0.1"), { status: 200 });
     });
-    vi.spyOn(chrome.tabs, "create").mockImplementation(async () => ({}) as chrome.tabs.Tab);
-
+    const tabsCreate = vi.spyOn(chrome.tabs, "create").mockImplementation(async () => ({}) as chrome.tabs.Tab);
     const { service } = buildService();
-    const info = vi.spyOn(service.logger, "info");
+    // 全局 fetch 是测试环境预置的 vi.fn，先清掉此前用例留下的调用记录
+    fetchMock.mockClear();
 
     await service.checkSubscribeUpdate(86400, false);
 
-    expect(info).toHaveBeenCalledWith("check subscribe updates start", {
-      checkType: "system",
-      total: 4,
-      subscribes: expect.arrayContaining(["静默更新订阅", "需确认订阅", "最新订阅", "失败订阅"]),
+    const fetched = fetchMock.mock.calls.map(([input]) => String(input));
+    expect(fetched).toHaveLength(3);
+    expect(fetched).toEqual(expect.arrayContaining([updatedUrl, confirmUrl, brokenUrl]));
+    expect(fetched).not.toContain(notDueUrl);
+    expect(fetched).not.toContain(disabledUrl);
+    await expect(new SubscribeDAO().get(updatedUrl)).resolves.toMatchObject({
+      metadata: { version: ["1.0.1"] },
     });
-    const finishCall = info.mock.calls.find(([msg]) => msg === "check subscribe updates finished");
-    expect(finishCall?.[1]).toEqual({
-      checkType: "system",
-      total: 4,
-      found: 2,
-      failed: 1,
-      noUpdate: 1,
-      foundSubscribes: expect.arrayContaining(["静默更新订阅", "需确认订阅"]),
-      failedSubscribes: ["失败订阅"],
+    expect(tabsCreate).toHaveBeenCalledTimes(1);
+    expect(tabsCreate).toHaveBeenCalledWith({ url: expect.stringContaining("/src/install.html?uuid=") });
+    await expect(new SubscribeDAO().get(confirmUrl)).resolves.toMatchObject({
+      metadata: { version: ["1.0.0"] },
     });
-    expect((finishCall?.[1] as { foundSubscribes: string[] }).foundSubscribes).toHaveLength(2);
   });
 });

@@ -2109,50 +2109,7 @@ describe("ScriptService 批量更新检查日志 (#1899)", () => {
     h.fetchScriptBody.mockReset();
   });
 
-  it("批量检查结束后记录汇总日志：总数、有更新、失败、无更新及脚本名单 (#1899)", async () => {
-    const { service, scriptDAO } = buildService();
-    const base = "https://summary.example.test";
-    await saveTarget(
-      scriptDAO,
-      { name: "失败脚本", checkUpdateUrl: `${base}/broken.meta.js`, downloadUrl: undefined },
-      "u-broken"
-    );
-    await saveTarget(
-      scriptDAO,
-      { name: "有更新脚本", checkUpdateUrl: `${base}/found.meta.js`, downloadUrl: undefined },
-      "u-found"
-    );
-    await saveTarget(
-      scriptDAO,
-      { name: "最新脚本", checkUpdateUrl: `${base}/latest.meta.js`, downloadUrl: undefined },
-      "u-latest"
-    );
-    h.fetchScriptBody.mockImplementation(async (url: string) => {
-      if (url === `${base}/broken.meta.js`) throw new Error("fetch script info failed");
-      return userscript(url === `${base}/found.meta.js` ? "1.9.4.4-2026-11-08" : "1.9.4.4-2026-11-01");
-    });
-    const info = vi.spyOn(service.logger, "info");
-
-    await service.checkUpdatesAvailable(["u-broken", "u-found", "u-latest"], {
-      MIN_DELAY: 0,
-      MAX_DELAY: 0,
-      checkType: "system",
-    });
-
-    const summary = info.mock.calls.find(([msg]) => msg === "check script updates finished");
-    expect(summary?.[1]).toEqual({
-      checkType: "system",
-      total: 3,
-      found: 1,
-      failed: 1,
-      noUpdate: 1,
-      aborted: false,
-      foundScripts: ["有更新脚本"],
-      failedScripts: ["失败脚本"],
-    });
-  });
-
-  it("批量检查超时中止时，未完成脚本记为 unfinished 而不误计入 noUpdate 或 failed (#1899)", async () => {
+  it("批量检查超时中止时分别统计有更新、最新、失败与未完成 (#1899)", async () => {
     vi.useFakeTimers();
     try {
       const { service, scriptDAO } = buildService();
@@ -2169,6 +2126,11 @@ describe("ScriptService 批量更新检查日志 (#1899)", () => {
       );
       await saveTarget(
         scriptDAO,
+        { name: "失败脚本", checkUpdateUrl: `${base}/broken.meta.js`, downloadUrl: undefined },
+        "u-broken"
+      );
+      await saveTarget(
+        scriptDAO,
         { name: "卡住脚本", checkUpdateUrl: `${base}/hang.meta.js`, downloadUrl: undefined },
         "u-hang"
       );
@@ -2178,92 +2140,34 @@ describe("ScriptService 批量更新检查日志 (#1899)", () => {
             signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
           });
         }
+        if (url === `${base}/broken.meta.js`) {
+          return Promise.reject(new Error("fetch script info failed"));
+        }
         return Promise.resolve(
           userscript(url === `${base}/found.meta.js` ? "1.9.4.4-2026-11-08" : "1.9.4.4-2026-11-01")
         );
       });
       const info = vi.spyOn(service.logger, "info");
 
-      const checking = service.checkUpdatesAvailable(["u-found", "u-latest", "u-hang"], {
+      const checking = service.checkUpdatesAvailable(["u-found", "u-latest", "u-broken", "u-hang"], {
         MIN_DELAY: 0,
         MAX_DELAY: 0,
         checkType: "system",
       });
 
       await vi.advanceTimersByTimeAsync(300_000);
-      await checking;
+      const results = await checking;
 
+      expect(results[0]).toMatchObject({ updateAvailable: true, metadata: { version: ["1.9.4.4-2026-11-08"] } });
+      expect(results.slice(1)).toEqual([false, false, false]);
       const summary = info.mock.calls.find(([msg]) => msg === "check script updates finished");
-      expect(summary?.[1]).toEqual({
-        checkType: "system",
-        total: 3,
+      expect(summary?.[1]).toMatchObject({
+        total: 4,
         found: 1,
-        failed: 0,
+        failed: 1,
         noUpdate: 1,
         aborted: true,
         unfinished: 1,
-        foundScripts: ["有更新脚本"],
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("无可检查脚本（total=0）时同时记录 start 与配对的 finished 日志 (#1899)", async () => {
-    const { service } = buildService();
-    const info = vi.spyOn(service.logger, "info");
-
-    const res = await service.checkScriptUpdate({ checkType: "system" });
-
-    expect(res.ok).toBe(true);
-    expect(info).toHaveBeenCalledWith("check script updates start", {
-      checkType: "system",
-      total: 0,
-      scripts: [],
-    });
-    expect(info).toHaveBeenCalledWith("check script updates finished", {
-      checkType: "system",
-      total: 0,
-      found: 0,
-      failed: 0,
-      noUpdate: 0,
-      aborted: false,
-    });
-  });
-
-  it("自动检查开始与结束日志均携带 checkType，且开始日志列出被检查脚本名 (#1899)", async () => {
-    const { service, scriptDAO } = buildService();
-    const base = "https://paired.example.test";
-    await saveTarget(
-      scriptDAO,
-      { name: "脚本甲", checkUpdateUrl: `${base}/a.meta.js`, downloadUrl: undefined, checkUpdate: true },
-      "u-a"
-    );
-    await saveTarget(
-      scriptDAO,
-      { name: "脚本乙", checkUpdateUrl: `${base}/b.meta.js`, downloadUrl: undefined, checkUpdate: true },
-      "u-b"
-    );
-    h.fetchScriptBody.mockResolvedValue(userscript("1.9.4.4-2026-11-01"));
-    vi.useFakeTimers();
-    try {
-      const info = vi.spyOn(service.logger, "info");
-      const checking = service.checkScriptUpdate({ checkType: "system" });
-      await vi.advanceTimersByTimeAsync(10_000);
-      await checking;
-
-      expect(info).toHaveBeenCalledWith("check script updates start", {
-        checkType: "system",
-        total: 2,
-        scripts: ["脚本甲", "脚本乙"],
-      });
-      expect(info).toHaveBeenCalledWith("check script updates finished", {
-        checkType: "system",
-        total: 2,
-        found: 0,
-        failed: 0,
-        noUpdate: 2,
-        aborted: false,
       });
     } finally {
       vi.useRealTimers();

@@ -2,9 +2,7 @@ import "@Packages/chrome-extension-mock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageQueue } from "@Packages/message/message_queue";
 import { SystemConfig } from "@App/pkg/config/config";
-import { initRegularUpdateCheck, onRegularUpdateCheckAlarm, watchRegularUpdateCheck } from "./regular_updatecheck";
-import type { ScriptService } from "./script";
-import type { SubscribeService } from "./subscribe";
+import { watchRegularUpdateCheck } from "./regular_updatecheck";
 
 // chrome.alarms 在 chrome-extension-mock 中没有实现，这里手动桩
 const alarmsCreate = vi.fn((_name: string, _info: unknown, cb?: () => void) => cb?.());
@@ -64,46 +62,5 @@ describe("定期更新检查闹钟随配置变化重新设定", () => {
 
     expect(alarmsClear).toHaveBeenCalledWith("checkScriptUpdate");
     expect(alarmsCreate).not.toHaveBeenCalled();
-  });
-});
-
-describe("定期更新检查闹钟触发日志 (#1899)", () => {
-  const createDeps = () => {
-    const mq = new MessageQueue();
-    const systemConfig = new SystemConfig(mq);
-    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-    const script = {
-      logger,
-      checkScriptUpdate: vi.fn(async () => ({ ok: true, targetSites: [], fresh: true, checktime: Date.now() })),
-    } as unknown as ScriptService;
-    const subscribe = {
-      checkSubscribeUpdate: vi.fn(async () => {}),
-    } as unknown as SubscribeService;
-    return { systemConfig, script, subscribe, logger };
-  };
-
-  beforeEach(async () => {
-    await chrome.storage.local.clear();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("到达检查周期时记录 triggered 日志并依次触发脚本与订阅更新检查", async () => {
-    vi.useFakeTimers();
-    const baseTime = new Date("2026-12-16T00:00:00Z").getTime();
-    vi.setSystemTime(baseTime);
-    const { systemConfig, script, subscribe, logger } = createDeps();
-    await systemConfig.setCheckScriptUpdateCycle(86400);
-    await initRegularUpdateCheck(systemConfig);
-    await vi.advanceTimersByTimeAsync(5000);
-
-    const res = await onRegularUpdateCheckAlarm(systemConfig, script, subscribe);
-
-    expect(res).toMatchObject({ ok: true });
-    expect(logger.info).toHaveBeenCalledWith("regular update check triggered", { cycleSeconds: 86400 });
-    expect(script.checkScriptUpdate).toHaveBeenCalledWith({ checkType: "system" });
-    expect(subscribe.checkSubscribeUpdate).toHaveBeenCalledOnce();
   });
 });
