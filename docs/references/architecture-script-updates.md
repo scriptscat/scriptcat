@@ -18,9 +18,9 @@
 - [`regular_updatecheck.ts`](../../src/app/service/service_worker/regular_updatecheck.ts)、
   [`index.ts`](../../src/app/service/service_worker/index.ts)：定时检查、后台结果触发站点相关的更新提醒。
 - [`script.ts`](../../src/app/service/service_worker/script.ts)：`checkScriptUpdate` / `_checkScriptUpdate`、
-  `checkUpdatesAvailable`、`batchUpdateListAction`、`openUpdatePageByUUID`，负责检查、预取和更新操作。
+  `checkUpdatesAvailable`、`batchUpdateListAction`、`openUpdatePageByUUID`、`installScript`，负责检查、预取、安装与缓存对账触发。
 - [`script_update_check.ts`](../../src/app/service/service_worker/script_update_check.ts)、
-  [`types.ts`](../../src/app/service/service_worker/types.ts)：`ScriptUpdateCheck` 的内存缓存、轻量记录、消息和结果类型。
+  [`types.ts`](../../src/app/service/service_worker/types.ts)：`ScriptUpdateCheck` 的内存缓存、本地对账、轻量记录、消息和结果类型。
 - [`client.ts`](../../src/app/service/service_worker/client.ts)、
   [`hooks.ts`](../../src/pages/batchupdate/hooks.ts)、
   [`logic.ts`](../../src/pages/batchupdate/logic.ts)：RPC 客户端、页面交互状态、记录拼装与分组；桌面和移动视图共用该逻辑。
@@ -35,8 +35,8 @@
 - 普通 `openBatchUpdatePage` 入口优先复用已有页面，再按 `noUpdateCheck: 10 * 60 * 1000` 检查是否可以跳过重复网络检查。
   页面上的“检查更新”则调用 `checkScriptUpdate({ checkType: "user" })`，不传上述跳过窗口。
   并发检查由 `CHECKING_UPDATE` 状态挡住并返回 `reason: "busy"`；命中跳过窗口返回 `fresh: false` 及原检查时间。
-- `_checkScriptUpdate` 根据更新周期、`checkUpdate`、检查地址及是否检查禁用脚本的配置确定资格；
-  `checkUpdatesAvailable` 对候选脚本进行带延迟和超时的网络检查，`_checkUpdateAvailable` 比较版本；
+- `_checkScriptUpdate` 根据更新周期、`checkUpdate`、检查地址及是否检查禁用脚本的配置确定资格，并记录检查开始与汇总日志；
+  `checkUpdatesAvailable` 对候选脚本进行带延迟和超时的网络检查（超时中止后丢弃迟到结果），`_checkUpdateAvailable` 比较版本；
   仅当下载地址与检查地址不同且 `deriveMetaUrl(downloadUrl) === checkUpdateUrl` 时允许失败回退到下载地址；其他检查地址失败不擅自换源。
 - 发现更新后提前准备新版代码。检查地址与下载地址相同时直接复用检查取得的代码，两者不同时走下载地址。
   系统检查仅在静默更新配置允许、没有新增 `@connect` 且未忽略目标版本时走该批量静默更新分支；
@@ -62,7 +62,12 @@
 
 - `UPDATE` 从缓存获取待更新代码，校验请求条目、脚本是否存在以及当前安装版本是否与快照一致。
   预检发现缓存缺失或不适用时返回 `{ ok: false, reason: "record_expired", items: [] }`，该次 RPC 尚未进行安装。
-  预检通过后调用 `installByCode` 并逐条回报成功或失败；成功项从缓存移除，失败项不会因安装失败而被移除。缓存改动后重新生成轻量记录并广播 `refreshRecord`。
+  预检通过后以 `skipUpdateCacheReconcile: true` 调用 `installByCode` 并逐条回报成功或失败；
+  仅在存在成功项时将成功项从缓存移除、重新生成轻量记录并广播 `refreshRecord`，失败项不会因安装失败而被移除。
+- 通过其他入口（安装页、编辑器、导入、静默更新等）执行 `installScript` 写入脚本后，
+  会调用 `ScriptUpdateCheck.reconcileInstalledScript` 在本地对账对应缓存（不联网，异常内部隔离、不影响已完成的安装）：
+  本地版本已追上或超过缓存目标版本时移除该条目；否则用新脚本与代码刷新快照并重算相似度及新增 `@connect`，
+  随后通过 `setCacheFull` 同步轻量记录并广播 `refreshRecord`。
 - `IGNORE` 写入脚本持久化的 `ignoreVersion`，不依赖内存缓存存在；若缓存仍在，则同步脚本快照并刷新记录。
   仅匹配目标版本的忽略状态生效；不是永远禁止该脚本的后续更新。页面仍提供已忽略的更新及恢复并更新入口。
 - `openUpdatePageByUUID` 优先复用缓存的 `newCode`，缺失时按当前脚本地址在打开详情的操作中拉取代码。调用方区分
@@ -132,8 +137,9 @@ Service Worker 负责真实检查、预取、完整缓存、适用性校验与�
 - `checkUpdatesAvailable` 预置 `false` 并用 `Promise.allSettled` 隔离失败，`_checkScriptUpdate` 仅处理发现更新的结果，
   预取代码失败可能得到空字符串。推算的检查地址回退到下载地址后，预取阶段仍可能再次请求该下载地址。
   `checkUpdate: false`、缺失候选或记录的长度不能证明某个脚本已成功检查或是最新。
-- 现有检查提交/UPDATE 预检主要对比本地版本；详情入口按 UUID 取缓存代码。不能把它们当成已完整覆盖来源、
-  同版本代码变更、新版实际代码与检查元数据一致性、跨入口并发安装或分段传输快照一致性的保证。
+- `reconcileInstalledScript` 仅覆盖经由 `installScript` 完成的本地安装对账（未涵盖删除、启停、排序或更新来源变更）；
+  现有检查提交与 `UPDATE` 预检主要对比本地版本，详情入口按 UUID 取缓存代码。不能把它们当成已完整覆盖来源变更、
+  检查期间同版本代码变更、新版实际代码与检查元数据一致性、跨入口并发安装或分段传输快照一致性的保证。
   相关改动应针对所引入或修复的风险验证，而不是假设已有这些校验。
 
 ## 回归验证 / Regression checks
