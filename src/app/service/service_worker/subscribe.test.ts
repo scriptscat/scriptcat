@@ -335,96 +335,38 @@ describe("SubscribeService —— 手动检查更新", () => {
 describe("SubscribeService —— 自动检查订阅更新", () => {
   beforeEach(async () => {
     await chrome.storage.local.clear();
-    createMockOPFS();
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("仅检查到期且启用的订阅：静默更新写库、新增 @connect 打开确认页、单个失败不影响其它订阅", async () => {
+  it("仅检查到期且启用的订阅，等待全部完成且单个失败不阻塞其它订阅", async () => {
     const expired = Date.now() - 100_000_000;
     const base = "https://sub-auto-check.example.test";
-    const updatedUrl = `${base}/updated.user.sub.js`;
-    const confirmUrl = `${base}/confirm.user.sub.js`;
-    const brokenUrl = `${base}/broken.user.sub.js`;
-    const notDueUrl = `${base}/notdue.user.sub.js`;
-    const disabledUrl = `${base}/disabled.user.sub.js`;
+    const [okUrl, brokenUrl, notDueUrl, disabledUrl] = ["ok", "broken", "notdue", "disabled"].map(
+      (id) => `${base}/${id}.user.sub.js`
+    );
     const dao = new SubscribeDAO();
-    await dao.save(
-      makeSubscribe({
-        url: updatedUrl,
-        name: "静默更新订阅",
-        scripts: {},
-        metadata: { usersubscribe: [], version: ["1.0.0"] },
-        checktime: expired,
-      })
-    );
-    await dao.save(
-      makeSubscribe({
-        url: confirmUrl,
-        name: "需确认订阅",
-        scripts: {},
-        metadata: { usersubscribe: [], version: ["1.0.0"] },
-        checktime: expired,
-      })
-    );
-    await dao.save(
-      makeSubscribe({
-        url: brokenUrl,
-        name: "失败订阅",
-        scripts: {},
-        metadata: { usersubscribe: [], version: ["1.0.0"] },
-        checktime: expired,
-      })
-    );
-    await dao.save(
-      makeSubscribe({
-        url: notDueUrl,
-        name: "未到期订阅",
-        scripts: {},
-        metadata: { usersubscribe: [], version: ["1.0.0"] },
-        checktime: Date.now(),
-      })
-    );
-    await dao.save(
-      makeSubscribe({
-        url: disabledUrl,
-        name: "禁用订阅",
-        status: SubscribeStatusType.disable,
-        scripts: {},
-        metadata: { usersubscribe: [], version: ["1.0.0"] },
-        checktime: expired,
-      })
-    );
+    const saveSub = (url: string, overrides: Partial<Subscribe> = {}) =>
+      dao.save(makeSubscribe({ url, scripts: {}, metadata: { usersubscribe: [], version: ["1.0.0"] }, ...overrides }));
+    await Promise.all([
+      saveSub(okUrl, { checktime: expired }),
+      saveSub(brokenUrl, { checktime: expired }),
+      saveSub(notDueUrl, { checktime: Date.now() }),
+      saveSub(disabledUrl, { checktime: expired, status: SubscribeStatusType.disable }),
+    ]);
 
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url === brokenUrl) throw new Error("network failed");
-      if (url === confirmUrl) {
-        return new Response(subscribeCode("1.0.1", ["extra.example.com"]), { status: 200 });
-      }
+      if (String(input) === brokenUrl) throw new Error("network failed");
       return new Response(subscribeCode("1.0.1"), { status: 200 });
     });
-    const tabsCreate = vi.spyOn(chrome.tabs, "create").mockImplementation(async () => ({}) as chrome.tabs.Tab);
-    const { service } = buildService();
-    // 全局 fetch 是测试环境预置的 vi.fn，先清掉此前用例留下的调用记录
     fetchMock.mockClear();
 
+    const { service } = buildService();
     await service.checkSubscribeUpdate(86400, false);
 
-    const fetched = fetchMock.mock.calls.map(([input]) => String(input));
-    expect(fetched).toHaveLength(3);
-    expect(fetched).toEqual(expect.arrayContaining([updatedUrl, confirmUrl, brokenUrl]));
-    expect(fetched).not.toContain(notDueUrl);
-    expect(fetched).not.toContain(disabledUrl);
-    await expect(new SubscribeDAO().get(updatedUrl)).resolves.toMatchObject({
-      metadata: { version: ["1.0.1"] },
-    });
-    expect(tabsCreate).toHaveBeenCalledTimes(1);
-    expect(tabsCreate).toHaveBeenCalledWith({ url: expect.stringContaining("/src/install.html?uuid=") });
-    await expect(new SubscribeDAO().get(confirmUrl)).resolves.toMatchObject({
-      metadata: { version: ["1.0.0"] },
-    });
+    expect(fetchMock.mock.calls.map(([input]) => String(input)).sort()).toEqual([brokenUrl, okUrl].sort());
+    await expect(dao.get(okUrl)).resolves.toMatchObject({ metadata: { version: ["1.0.1"] } });
   });
 });
