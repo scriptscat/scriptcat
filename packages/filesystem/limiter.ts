@@ -54,7 +54,7 @@ export class RateLimiter {
    */
   private async executeWithRetry<T>(fn: () => Promise<T>, op: string): Promise<T> {
     // 最多重试 10 次
-    for (let i = 0; ; i++) {
+    for (let i = 0; i <= 10; i++) {
       try {
         return await fn();
       } catch (error) {
@@ -69,6 +69,8 @@ export class RateLimiter {
         throw error;
       }
     }
+    // 理论上不会到达这里：循环最后一次的 catch 已经把原始错误抛出
+    throw new Error(`Max retries exceeded (op=${op})`);
   }
 
   private shouldRetryTransient(op: string, error: unknown): boolean {

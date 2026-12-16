@@ -663,7 +663,7 @@ describe("callLLMWithToolLoop", () => {
   it("callLLM HTTP 错误 - 纯文本错误体", async () => {
     const { service } = createTestService();
 
-    // 直接 mock callLLM，避免内部重试延迟；429 是可重试错误，withRetry 会重试 3 次
+    // 直接 mock callLLM，避免内部重试延迟；429 属于可重试错误
     vi.spyOn(service as any, "callLLM").mockRejectedValue(new Error("API error: 429 - Rate limit exceeded"));
 
     await expect(
@@ -682,7 +682,7 @@ describe("callLLMWithToolLoop", () => {
   it("callLLM HTTP 错误 - 空错误体", async () => {
     const { service } = createTestService();
 
-    // 直接 mock callLLM，避免内部重试延迟；502 是可重试错误，withRetry 会重试 3 次
+    // 直接 mock callLLM，避免内部重试延迟；502 属于可重试错误
     vi.spyOn(service as any, "callLLM").mockRejectedValue(new Error("API error: 502"));
 
     await expect(
