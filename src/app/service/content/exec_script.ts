@@ -17,8 +17,6 @@ export default class ExecScript {
 
   logger: Logger;
 
-  // proxyContext: typeof globalThis;
-
   sandboxContext?: IGM_Base & { [key: string]: any };
 
   named?: { [key: string]: any };

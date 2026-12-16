@@ -13,9 +13,3 @@ export function spotlightBox(rect: { left: number; top: number; width: number; h
     height: rect.height + pad * 2,
   };
 }
-
-export function getTargetRect(target: string): DOMRect | null {
-  if (target === "center") return null;
-  const el = document.querySelector(`[data-tour="${target}"]`);
-  return el ? el.getBoundingClientRect() : null;
-}

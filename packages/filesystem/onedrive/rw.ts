@@ -76,11 +76,6 @@ export class OneDriveFileWriter implements FileWriter {
         body: JSON.stringify({
           item: {
             "@microsoft.graph.conflictBehavior": "replace",
-            // description: "description",
-            // fileSystemInfo: {
-            //   "@odata.type": "microsoft.graph.fileSystemInfo",
-            // },
-            // name: this.path.substring(this.path.lastIndexOf("/") + 1),
           },
         }),
       })

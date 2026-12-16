@@ -418,10 +418,7 @@ export class PopupService {
         run.hasMatchOverride = script.selfMetadata?.match !== undefined;
         run.hasUserConfig = !!script.config;
       } else {
-        // 由于目前没有在 Popup 显示 @match @include @exclude, 所以以下代码暂不需要
-        // if (script.selfMetadata) {
-        //   script.metadata = getCombinedMeta(script.metadata, script.selfMetadata);
-        // }
+        // 目前不在 Popup 显示 @match / @include / @exclude，无需合并 selfMetadata
         run = scriptToMenu(script);
         run.isEffective = o.effective!;
       }

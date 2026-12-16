@@ -600,15 +600,6 @@ export class AgentChatRepo extends OPFSRepo {
       });
     });
   }
-
-  // 删除会话关联的任务
-  async deleteTasks(conversationId: string): Promise<void> {
-    await this.withFileLock(`lifecycle:${conversationId}`, async () => {
-      await this.requireConversation(conversationId);
-      const tasksDir = await this.getChildDir(TASKS_DIR);
-      await this.deleteFile(`${conversationId}.json`, tasksDir);
-    });
-  }
 }
 
 // 模块级单例：AgentChatRepo 是 OPFS 的无状态薄包装，无需每处 new。

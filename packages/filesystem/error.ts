@@ -10,18 +10,6 @@ export function isWarpTokenError(error: any): error is WarpTokenError {
   return error instanceof WarpTokenError;
 }
 
-export class WarpNetworkError {
-  error: Error;
-
-  constructor(error: Error) {
-    this.error = error;
-  }
-}
-
-export function isNetworkError(error: any): error is WarpNetworkError {
-  return error instanceof WarpNetworkError;
-}
-
 export type FileSystemProvider = "googledrive" | "onedrive" | "dropbox" | "baidu" | "webdav" | "s3" | "zip";
 
 export type FileSystemErrorOptions = {

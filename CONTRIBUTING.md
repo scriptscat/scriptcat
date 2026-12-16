@@ -65,7 +65,7 @@ ScriptCat's translation files are hosted on GitHub. Contributions via Pull Reque
 
 - Translation files live in [`src/locales`](https://github.com/scriptscat/scriptcat/tree/main/src/locales); each language has its own directory with multiple namespace files (`common.json`, `popup.json`, `script.json`, …) and an `index.ts` that re-exports them
 - **Improve an existing translation**: edit the relevant namespace `*.json` file(s) under `src/locales/<locale>/` directly
-- **Add a new language**: create a new directory under `src/locales/` (e.g. `fr-FR`), copy the namespace files from `en-US/` as templates and translate the strings, add an `index.ts` that re-exports them, then register the locale in `src/locales/locales.ts`
+- **Add a new language**: follow the new-locale checklist in [`docs/translation.md`](./docs/translation.md) (namespaces + `src/locales/locales.ts`, `src/assets/_locales/`, `docs/references/terminology-<locale>.md`, and Monaco editor language pack), then verify with `pnpm run check:i18n`
 - Open a Pull Request against the `main` branch when you are done
 
 ## Participating in Development

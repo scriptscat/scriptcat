@@ -38,11 +38,6 @@ export class SessionToolRegistry implements ToolExecutorLike {
     return this.sessionTools.delete(name);
   }
 
-  /** 列出本会话注册的所有工具名 */
-  listSessionTools(): string[] {
-    return Array.from(this.sessionTools.keys());
-  }
-
   /**
    * 获取合并后的工具定义：session + parent + extraTools
    * session 工具同名时覆盖 parent，extraTools 同名时不覆盖前两者

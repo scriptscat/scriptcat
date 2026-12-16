@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
 import { SettingCard } from "./SettingCard";
-import { SettingRow } from "./SettingRow";
 
 afterEach(cleanup);
 
@@ -18,16 +17,5 @@ describe("设置卡片原语", () => {
     expect(screen.getByText("inner")).toBeInTheDocument();
     expect(screen.getByText("inner").closest('[data-slot="surface"]')).toBeInTheDocument();
     expect(reg).toHaveBeenCalledWith("sync");
-  });
-
-  it("SettingRow 渲染标签/描述与右侧控件", () => {
-    render(
-      <SettingRow label="语言" description="界面语言">
-        <button>{"ctrl"}</button>
-      </SettingRow>
-    );
-    expect(screen.getByText("语言")).toBeInTheDocument();
-    expect(screen.getByText("界面语言")).toBeInTheDocument();
-    expect(screen.getByText("ctrl").closest("button")).toBeInTheDocument();
   });
 });

@@ -15,50 +15,6 @@ function elidedAttachmentStub(block: Exclude<ContentBlock, { type: "text" }>): s
 /** 附件的预算估算信息：字节规模 + （图片能解码时的）像素尺寸。 */
 export type AttachmentSizeInfo = { bytes: number; width?: number; height?: number };
 
-/** 读取 provider 会把附件展开成 data URL 后的实际字节规模；
- * 图片附件在环境支持时（Service Worker 有 createImageBitmap）额外解码出像素尺寸，
- * 供按 provider 尺寸计费规则估算视觉 token。 */
-export async function loadAttachmentSizes(
-  messages: ChatRequest["messages"],
-  getAttachment: (id: string) => Promise<Blob | null | undefined>
-): Promise<Map<string, AttachmentSizeInfo>> {
-  // 同一 attachmentId 可能被多个块引用；只要任一处以 image 块出现就按图片解码尺寸
-  const kinds = new Map<string, "image" | "other">();
-  for (const message of messages) {
-    if (!Array.isArray(message.content)) continue;
-    for (const block of message.content) {
-      if (block.type === "text") continue;
-      if (block.type === "image" || !kinds.has(block.attachmentId)) {
-        kinds.set(block.attachmentId, block.type === "image" ? "image" : "other");
-      }
-    }
-  }
-  const sizes = new Map<string, AttachmentSizeInfo>();
-  await Promise.all(
-    [...kinds].map(async ([id, kind]) => {
-      try {
-        const blob = await getAttachment(id);
-        if (!blob) return;
-        const info: AttachmentSizeInfo = { bytes: blob.size };
-        if (kind === "image" && typeof createImageBitmap === "function") {
-          try {
-            const bitmap = await createImageBitmap(blob);
-            info.width = bitmap.width;
-            info.height = bitmap.height;
-            bitmap.close();
-          } catch {
-            // 解码失败（损坏/不支持的格式）：退回按字节数的保守换算
-          }
-        }
-        sizes.set(id, info);
-      } catch {
-        // 无法读取的附件保留为未知大小，由预算检查决定是否省略或拒绝请求。
-      }
-    })
-  );
-  return sizes;
-}
-
 // 字节→token 的保守换算：常见 tokenizer 在 UTF-8 文本上很少低于 2 字节/token
 // （英文/Latin 文本通常 ~4 字节/token，CJK 每字符 3 字节通常对应 1-2 token）。
 // 直接把字节数当 token 数会比真实 token 数偏大数倍，导致远低于模型真实上限就被裁剪/拒绝；

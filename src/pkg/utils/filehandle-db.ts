@@ -31,14 +31,3 @@ export async function loadHandle(key: string): Promise<FileSystemFileHandle> {
     throw new Error("Handle not found or invalid");
   }
 }
-
-// Delete a file handle by key
-export async function deleteHandle(key: string): Promise<void> {
-  await db.handles.delete(key);
-}
-
-// 清除超过 15 分钟未使用的FileHandle
-export async function cleanupOldHandles(maxAgeMs = 15 * 60 * 1000): Promise<void> {
-  const now = Date.now();
-  await db.handles.filter((entry) => now - entry.timestamp > maxAgeMs).delete();
-}

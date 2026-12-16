@@ -366,10 +366,6 @@ export class BgGMXhr {
             // After response headers
             status: xhr.status,
             statusText: xhr.statusText,
-            // After load
-            // response: response,
-            // responseText: responseText,
-            // responseXML: responseXML,
             // After headers received
             responseHeaders: responseHeaders,
             responseURL: xhr.responseURL,
@@ -488,7 +484,6 @@ export class BgGMXhr {
   private readonly handleDisconnect = () => {
     this.isConnDisconnected = true;
     this.abort?.();
-    // console.warn("msgConn.onDisconnect");
   };
 
   do() {

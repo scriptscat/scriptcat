@@ -25,8 +25,6 @@ export interface FileWriter {
   write(content: string | Blob): Promise<void>;
 }
 
-export type FileReadWriter = FileReader & FileWriter;
-
 export type FileCreateOptions = {
   modifiedDate?: number;
 };

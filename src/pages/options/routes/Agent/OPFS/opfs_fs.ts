@@ -1,8 +1,6 @@
 import { isImageFileName } from "@App/app/service/agent/core/content_utils";
 import { isWorkspacePath, sanitizePath, WORKSPACE_PATH } from "@App/app/service/agent/core/opfs_helpers";
 
-export const EDITABLE_PATH = WORKSPACE_PATH;
-
 export interface FileEntry {
   name: string;
   kind: "file" | "directory";

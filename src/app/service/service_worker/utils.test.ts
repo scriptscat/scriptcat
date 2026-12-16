@@ -354,7 +354,6 @@ describe.concurrent("getUserScriptRegister", () => {
     const mockScriptMatchInfo: ScriptMatchInfo = {
       uuid: "test-uuid",
       name: "Test Script",
-      // code: "console.log('test');",
       metadata: {
         "run-at": ["document-end"],
         noframes: [],
@@ -376,19 +375,12 @@ describe.concurrent("getUserScriptRegister", () => {
       runStatus: "running",
       createtime: Date.now(),
       checktime: Date.now(),
-      // value: {},
-      // flag: "test",
-      // resource: {},
-      // originalMetadata: {},
     };
 
-    // const code = compileInjectionCode(mockScriptMatchInfo, mockScriptMatchInfo.code);
     const result = getUserScriptRegister(mockScriptMatchInfo);
-    // result.registerScript.js[0].code = code;
 
     expect(result).toHaveProperty("registerScript");
     expect(result.registerScript.id).toBe("test-uuid");
-    // expect(result.registerScript.js).toHaveLength(1);
     expect(result.registerScript.matches).toContain("*://example.com/*");
     expect(result.registerScript.allFrames).toBe(false);
     expect(result.registerScript.world).toBe("MAIN");

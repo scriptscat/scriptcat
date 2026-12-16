@@ -94,6 +94,13 @@ detail matters:
 - `scriptcat/no-test-large-boundary-fixture` (`src/pages/**/*.test.{ts,tsx}`) — requires a line-level rationale for
   explicit `PAGE_SIZE + 1`/`PAGE_ROWS + 1`-style `Array.from({ length: ... })` fixtures, so pagination and filtering
   tests keep their boundary explicit; render cost remains a semantic test-review concern.
+- `scriptcat/no-test-waitfor-interaction` (`src/pages/**/*.test.{ts,tsx}`) — bans firing events or calling
+  `userEvent` inside `waitFor(...)` callbacks, where retries repeat the interaction.
+- `scriptcat/no-test-waitfor-query` (`src/pages/**/*.test.{ts,tsx}`) — bans wrapping a lone `getBy*` assertion in
+  `waitFor(...)` when `findBy*` matches the async boundary directly.
+- `scriptcat/no-test-fixed-sleep` (`src/pages/**/*.test.{ts,tsx}`, `e2e/**/*.ts`) — bans unannotated fixed delays
+  (`waitForTimeout` and timer-backed `new Promise` sleeps); bounded closure windows require a line-level disable
+  comment naming the contract.
 
 Three conventions are enforced via built-in rules in `eslint.config.mjs`: `no-restricted-imports` bans
 `@radix-ui/react-*` single packages (use the merged `radix-ui`) and the `sonner` `toast` export (use `notify`);
@@ -156,7 +163,7 @@ React 19 + shadcn/ui (Radix UI primitives, "new-york" style) + Tailwind CSS v4 +
 
 This project uses Vitest for unit tests and Playwright for end-to-end tests.
 
-> Test design, meaningful-test & cleanup guidance, run mechanics, and Vitest performance hygiene live in [testing.md](./references/develop-testing.md). To verify a change end-to-end without growing the suite, see [verification.md](./verification.md).
+> Test design, meaningful-test & cleanup guidance, run mechanics, and Vitest performance hygiene live in [develop-testing.md](./references/develop-testing.md). To verify a change end-to-end without growing the suite, see [verification.md](./verification.md).
 
 ## i18n
 

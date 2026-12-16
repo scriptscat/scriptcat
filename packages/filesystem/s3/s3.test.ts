@@ -10,7 +10,6 @@ function createMockClient(overrides?: Partial<S3Client>): S3Client {
     getEndpointUrl: vi.fn().mockReturnValue("https://s3.us-east-1.amazonaws.com"),
     hasCustomEndpoint: vi.fn().mockReturnValue(false),
     getRegion: vi.fn().mockReturnValue("us-east-1"),
-    isForcePathStyle: vi.fn().mockReturnValue(true),
     ...overrides,
   };
   // 让 instanceof S3Client 检查通过

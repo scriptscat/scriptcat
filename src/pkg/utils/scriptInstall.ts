@@ -87,16 +87,3 @@ export const createTempCodeEntry = async (
   const si = [update, createScriptInfo(uuid, "", url, source, metadata), options];
   return si;
 };
-
-export const createScriptInfoLocal = async (
-  uuid: string,
-  code: string,
-  url: string,
-  source: InstallSource,
-  metadata: SCMetadata
-) => {
-  await saveTempCode(uuid, code);
-  const info = createScriptInfo(uuid, "", url, source, metadata);
-  info.code = code;
-  return info;
-};

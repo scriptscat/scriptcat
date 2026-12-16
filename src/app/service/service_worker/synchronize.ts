@@ -48,8 +48,6 @@ import { md5OfText } from "@App/pkg/utils/crypto";
 import { startDownload } from "./download";
 import type { TSortedScript } from "../queue";
 
-// type SynchronizeTarget = "local";
-
 type SyncFiles = {
   script: FileInfo;
   meta: FileInfo;

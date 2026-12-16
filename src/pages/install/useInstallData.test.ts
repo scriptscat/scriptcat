@@ -31,7 +31,6 @@ vi.mock("@App/pkg/utils/script", async (io) => ({
 vi.mock("@App/pkg/utils/filehandle-db", () => ({
   loadHandle: vi.fn(),
   saveHandle: vi.fn(async () => {}),
-  cleanupOldHandles: vi.fn(async () => {}),
 }));
 vi.mock("@App/pkg/utils/file-tracker", () => ({
   startFileTrack: vi.fn(),
