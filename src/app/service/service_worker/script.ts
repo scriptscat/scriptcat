@@ -1492,10 +1492,6 @@ export class ScriptService {
     return this.normalizeScriptSortTask;
   }
 
-  async getScriptAndCode(uuid: string) {
-    return this.scriptDAO.getAndCode(uuid);
-  }
-
   // 脚本排序，after为排序后的uuid列表
   async sortScript({ after }: { before: string[]; after: string[] }) {
     return stackAsyncTask(CLOUD_SYNC_QUEUE_KEY, async () => {

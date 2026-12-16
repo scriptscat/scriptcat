@@ -6,7 +6,7 @@ import { cn } from "@App/pkg/utils/cn";
 import { AgentEntityCard } from "../components/AgentEntityCard";
 import { AgentCardMenu, type AgentCardMenuItem } from "../components/AgentCardMenu";
 import { StatusDot, CapabilityTag } from "../components/tags";
-import { nextRunText } from "./cron";
+import { nextRunText } from "@App/pkg/utils/cron";
 
 export function TaskRow({
   task,

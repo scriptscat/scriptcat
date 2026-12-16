@@ -13,7 +13,7 @@ import { CountBar, type CountBarSegment } from "../components/CountBar";
 import { TaskRow } from "./TaskRow";
 import { TaskFormDialog, type TaskFormValue } from "./TaskFormDialog";
 import { TaskHistorySheet } from "./TaskHistorySheet";
-import { nextRunText } from "./cron";
+import { nextRunText } from "@App/pkg/utils/cron";
 
 export default function AgentTasks() {
   const { t } = useTranslation(["agent", "common"]);

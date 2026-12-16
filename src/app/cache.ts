@@ -81,19 +81,6 @@ class ExtCache implements CacheStorage {
     });
   }
 
-  dels(keys: string[]): Promise<void> {
-    return new Promise((resolve) => {
-      chrome.storage.session.remove(keys, () => {
-        const lastError = chrome.runtime.lastError;
-        if (lastError) {
-          console.error("chrome.runtime.lastError in chrome.storage.session.remove:", lastError);
-          // 无视storage API错误，继续执行
-        }
-        resolve();
-      });
-    });
-  }
-
   clear(): Promise<void> {
     return new Promise((resolve) => {
       chrome.storage.session.clear(() => {
@@ -171,16 +158,6 @@ class Cache extends ExtCache {
         .then(() => ret);
     });
   }
-
-  incr(key: string, increase: number): Promise<number> {
-    return this.tx(key, (value: number | undefined, tx) => {
-      value = (value || 0) + increase;
-      tx.set(value);
-      return value;
-    });
-  }
 }
-
-export type ICacheSet<T> = (result: T | undefined) => Promise<T | undefined> | T | undefined;
 
 export const cacheInstance = new Cache();

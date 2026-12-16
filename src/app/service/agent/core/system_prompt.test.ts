@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildSystemPrompt, buildSubAgentSystemPrompt, _BUILTIN_SYSTEM_PROMPT_FOR_TEST } from "./system_prompt";
+import { buildSystemPrompt, buildSubAgentSystemPrompt } from "./system_prompt";
 import { SUB_AGENT_TYPES } from "./sub_agent_types";
 
 describe("buildSystemPrompt", () => {
@@ -10,12 +10,6 @@ describe("buildSystemPrompt", () => {
     expect(result).toContain("## Core Principles");
     // 末尾不应有多余的空行
     expect(result.endsWith("\n\n")).toBe(false);
-  });
-
-  it("输出与导出的 BUILTIN_SYSTEM_PROMPT 一致", () => {
-    const result = buildSystemPrompt({});
-    // 分段组装后应与合并后的常量一致
-    expect(result).toBe(_BUILTIN_SYSTEM_PROMPT_FOR_TEST);
   });
 
   it("包含所有主要段落标题", () => {

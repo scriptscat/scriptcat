@@ -1,7 +1,6 @@
 import type { SearchType } from "@App/app/service/service_worker/types";
 import { requestFilterResult } from "@App/pages/store/features/script";
 
-export type SearchFilterKeyEntry = { type: SearchType; keyword: string };
 export type SearchFilterRequest = { type: SearchType; keyword: string; bySelect?: boolean };
 
 // 静态变量不随重绘重置

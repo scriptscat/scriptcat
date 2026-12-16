@@ -520,11 +520,7 @@ export class ChatService {
     // abort（stop / 非后台断开）时结束等待中的脚本工具调用，避免循环卡死
     abortController.signal.addEventListener("abort", () => {
       if (pendingScriptCall && !isDisconnected) {
-        try {
-          msgConn.sendMessage({ action: "cancelToolBatch" });
-        } catch {
-          // 端口在 abort 竞态中关闭，pending 仍会在下面本地 settle。
-        }
+        msgConn.sendMessage({ action: "cancelToolBatch" });
       }
       settlePendingScriptCall("Tool execution aborted");
     });
@@ -545,11 +541,7 @@ export class ChatService {
         const timer = setTimeout(() => {
           // 先通知客户端作废该批次（包装层补 requestId）：超时后客户端可能仍在串行执行
           // 剩余 handler，其副作用会与下一批次交叠
-          try {
-            msgConn.sendMessage({ action: "cancelToolBatch" });
-          } catch {
-            // 端口已断开，无需通知
-          }
+          msgConn.sendMessage({ action: "cancelToolBatch" });
           settle(
             toolCalls.map((tc) => ({
               id: tc.id,
@@ -561,11 +553,7 @@ export class ChatService {
 
         pendingScriptCall = { toolCalls, settle };
         if (!params.ephemeral) this.conversationsAwaitingScriptTools.add(params.conversationId);
-        try {
-          msgConn.sendMessage({ action: "executeTools", data: toolCalls });
-        } catch {
-          // 包装层已把断开的批次转成 failBatch 错误结果回填，这里仅防御极端时序下的底层抛错
-        }
+        msgConn.sendMessage({ action: "executeTools", data: toolCalls });
 
         if (abortController.signal.aborted) {
           settle(scriptToolAbortedResults("Tool execution aborted"));

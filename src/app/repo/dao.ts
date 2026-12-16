@@ -80,10 +80,6 @@ export abstract class DAO<T> {
     throw ErrSaveError;
   }
 
-  public findById(id: number) {
-    return this.table.get(id);
-  }
-
   public clear() {
     return this.table.clear();
   }

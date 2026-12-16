@@ -21,17 +21,6 @@ export interface ScriptMatchInfo extends Script {
 
 export { ScriptLoadInfo };
 
-/**
- * 用于缓存的脚本匹配信息。
- * 为了优化性能，存储时删除了 code、value 与 resource。
- */
-export type TScriptMatchInfoEntry = {
-  code: "";
-  value: Record<string, never>;
-  resource: Record<string, never>;
-  sort?: number;
-} & Omit<ScriptMatchInfo, "code" | "value" | "resource">;
-
 /** 事件触发请求 */
 export interface EmitEventRequest {
   uuid: string;
@@ -178,18 +167,6 @@ export type ScriptMenuItem = {
 };
 
 /**
- * 一组选单项目，对应到一个脚本 (uuid)。
- * - uuid：脚本唯一 ID。
- * - groupKey：分组键，确保 UI 显示时不重复。
- * - menus：此脚本在当前分页的所有选单项目。
- */
-export type GroupScriptMenuItem = {
-  uuid: string;
-  groupKey: string;
-  menus: ScriptMenuItem[];
-};
-
-/**
  * GM_registerMenuCommand 信息传递的呼叫参数型别：
  * [唯一键, 显示名称, options(不包含 id 属性)]
  *
@@ -238,7 +215,6 @@ export type ScriptMenu = {
   icon?: string; // 脚本图标 URL（由 getPopupData 即时附加在响应中，不写回 session 缓存）
   // 不需要完整 metadata。目前在 Popup 未使用 metadata。
   // 有需要时请把 metadata 里需要的部份抽出 (例如 @match @include @exclude)，避免 chrome.storage.session 储存量过大
-  // metadata: SCMetadata; // 脚本元数据
   runStatus?: SCRIPT_RUN_STATUS; // 脚本运行状态
   runNum: number; // 脚本运行次数
   runNumByIframe: number; // iframe运行次数

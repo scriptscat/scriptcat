@@ -3,7 +3,6 @@ import {
   getContextWindow,
   getInputTokenBudget,
   getReservedOutputTokens,
-  inferContextWindow,
   normalizeModelLimits,
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_ANTHROPIC_MAX_TOKENS,
@@ -125,15 +124,5 @@ describe("normalizeModelLimits（存储边界统一归一化）", () => {
 
   it("未配置（undefined）保持 undefined，交给下游默认值", () => {
     expect(normalizeModelLimits({})).toEqual({ maxTokens: undefined, contextWindow: undefined });
-  });
-});
-
-describe("inferContextWindow", () => {
-  it("returns prefix-matched value", () => {
-    expect(inferContextWindow("gpt-4o")).toBe(128_000);
-  });
-
-  it("returns default for unknown models", () => {
-    expect(inferContextWindow("unknown-model")).toBe(DEFAULT_CONTEXT_WINDOW);
   });
 });

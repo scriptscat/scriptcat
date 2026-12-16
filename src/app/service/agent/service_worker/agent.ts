@@ -47,9 +47,6 @@ import type { AttachmentSnapshot } from "@App/app/service/agent/core/attachment_
 import { ChatService } from "./chat_service";
 import { createAbortError, throwIfAborted } from "@App/app/service/agent/core/abort_utils";
 
-// 保留对外 API（测试文件直接从 "./agent" import 这三个函数）
-export { isRetryableError, withRetry, classifyErrorCode } from "./retry_utils";
-
 export class AgentService {
   private toolRegistry = new ToolRegistry();
   // Skill 相关功能委托给 SkillService
@@ -265,11 +262,6 @@ export class AgentService {
     }
     // 加载已安装的 Skills
     this.skillService.loadSkills();
-  }
-
-  // 获取工具注册表（供外部注册内置工具）
-  getToolRegistry(): ToolRegistry {
-    return this.toolRegistry;
   }
 
   // ---- Skill 管理（瘦委托到 SkillService）----
