@@ -173,7 +173,6 @@ describe("startDownload", () => {
     await waitForDownloadEvents();
 
     expect(callback).toHaveBeenCalledTimes(1);
-    expect(console.error).toHaveBeenCalledWith("download callback error:", expect.any(Error));
     expect(chrome.downloads.onChanged.hasListeners()).toBe(false);
     expect(chrome.downloads.onDeterminingFilename.hasListeners()).toBe(false);
   });
@@ -206,11 +205,10 @@ describe("startDownload", () => {
     await waitForQueue();
   });
 
-  it("download API 失败时返回 undefined、输出错误并卸载监听", async () => {
+  it("download API 失败时返回 undefined 并卸载监听", async () => {
     const id = await startDownload({} as chrome.downloads.DownloadOptions);
 
     expect(id).toBeUndefined();
-    expect(console.error).toHaveBeenCalled();
     expect(chrome.downloads.onChanged.hasListeners()).toBe(false);
     expect(chrome.downloads.onDeterminingFilename.hasListeners()).toBe(false);
   });

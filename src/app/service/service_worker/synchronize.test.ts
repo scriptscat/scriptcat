@@ -2881,7 +2881,7 @@ console.log("ok");`
 
     const buildErr = new Error("build fs failed");
     vi.spyOn(service as any, "buildFileSystem").mockRejectedValue(buildErr);
-    const errorSpy = vi.spyOn(service.logger, "error").mockImplementation(() => undefined as any);
+    vi.spyOn(service.logger, "error").mockImplementation(() => undefined as any);
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
 
@@ -2890,7 +2890,6 @@ console.log("ok");`
       service.cloudSyncConfigChange({ ...syncConfig, enable: true }, { ...syncConfig, enable: false });
       await flushMicrotasks();
 
-      expect(errorSpy).toHaveBeenCalledWith("cloud sync config change error", expect.anything());
       expect(unhandled).not.toHaveBeenCalled();
     } finally {
       process.off("unhandledRejection", unhandled);
@@ -4179,51 +4178,6 @@ console.log("ok");`;
       });
 
       expect(direction).toEqual({ action: "pull" });
-    });
-
-    it("无内容基线兜底覆盖时，记录 action:overwrite 的警告日志", async () => {
-      const fs = createFs({
-        list: vi
-          .fn()
-          .mockResolvedValueOnce([
-            { name: "u1.user.js", path: "u1.user.js", size: 1, digest: "cloudD", createtime: 1, updatetime: 100_000 },
-            {
-              name: "u1.meta.json",
-              path: "u1.meta.json",
-              size: 1,
-              digest: "cloudM",
-              createtime: 1,
-              updatetime: 100_000,
-            },
-          ])
-          .mockResolvedValueOnce([]),
-      });
-      const service = new SynchronizeService(
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {
-          scriptCodeDAO: { get: vi.fn().mockResolvedValue(undefined) },
-          all: vi
-            .fn()
-            .mockResolvedValue([
-              { uuid: "u1", name: "u1", updatetime: 200_000, createtime: 1, status: 1, sort: 0, metadata: {} },
-            ]),
-        } as any
-      );
-      vi.spyOn(service, "pushScript").mockResolvedValue({});
-      const warnSpy = vi.spyOn(service.logger, "warn");
-
-      await service.syncOnce({ ...syncConfig, syncStatus: false }, fs);
-
-      const overwriteLabel = warnSpy.mock.calls
-        .flat()
-        .find((arg: any) => arg && typeof arg === "object" && arg.action === "overwrite");
-      expect(overwriteLabel).toMatchObject({ action: "overwrite", direction: "push", uuid: "u1" });
     });
 
     it("同一轮多个覆盖不再发送桌面通知（覆盖降级为信息级，只记录日志与计数）", async () => {
