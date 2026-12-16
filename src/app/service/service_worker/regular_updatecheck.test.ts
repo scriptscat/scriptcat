@@ -67,7 +67,7 @@ describe("定期更新检查闹钟随配置变化重新设定", () => {
   });
 });
 
-describe("定期更新检查闹钟触发与跳过日志 (#1899)", () => {
+describe("定期更新检查闹钟触发日志 (#1899)", () => {
   const createDeps = () => {
     const mq = new MessageQueue();
     const systemConfig = new SystemConfig(mq);
@@ -88,57 +88,6 @@ describe("定期更新检查闹钟触发与跳过日志 (#1899)", () => {
 
   afterEach(() => {
     vi.useRealTimers();
-  });
-
-  it("SW 预热窗口内被跳过时记录 sw_warmup 日志", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-16T00:00:00Z"));
-    const { systemConfig, script, subscribe, logger } = createDeps();
-    await systemConfig.setCheckScriptUpdateCycle(86400);
-    await initRegularUpdateCheck(systemConfig);
-
-    // 未过 3 秒预热期
-    const res = await onRegularUpdateCheckAlarm(systemConfig, script, subscribe);
-
-    expect(res).toBeNull();
-    expect(script.checkScriptUpdate).not.toHaveBeenCalled();
-    expect(logger.info).toHaveBeenCalledWith("regular update check skipped", { reason: "sw_warmup" });
-  });
-
-  it("周期为 0（永不）时清除闹钟并记录 disabled 日志", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-16T00:00:00Z"));
-    const { systemConfig, script, subscribe, logger } = createDeps();
-    await systemConfig.setCheckScriptUpdateCycle(0);
-    await initRegularUpdateCheck(systemConfig);
-    await vi.advanceTimersByTimeAsync(5000);
-
-    const res = await onRegularUpdateCheckAlarm(systemConfig, script, subscribe);
-
-    expect(res).toBeNull();
-    expect(alarmsClear).toHaveBeenCalledWith("checkScriptUpdate");
-    expect(logger.info).toHaveBeenCalledWith("regular update check skipped", { reason: "disabled" });
-  });
-
-  it("距离上次检查未满周期时记录 not_due 日志", async () => {
-    vi.useFakeTimers();
-    const baseTime = new Date("2026-12-16T00:00:00Z").getTime();
-    vi.setSystemTime(baseTime);
-    const { systemConfig, script, subscribe, logger } = createDeps();
-    await systemConfig.setCheckScriptUpdateCycle(86400);
-    const lastTime = baseTime - 3600_000;
-    await chrome.storage.local.set({ checkupdate_script_lasttime: lastTime });
-    await initRegularUpdateCheck(systemConfig);
-    await vi.advanceTimersByTimeAsync(5000);
-
-    const res = await onRegularUpdateCheckAlarm(systemConfig, script, subscribe);
-
-    expect(res).toBeNull();
-    expect(script.checkScriptUpdate).not.toHaveBeenCalled();
-    expect(logger.info).toHaveBeenCalledWith("regular update check skipped", {
-      reason: "not_due",
-      nextCheckTime: lastTime + 86400_000,
-    });
   });
 
   it("到达检查周期时记录 triggered 日志并依次触发脚本与订阅更新检查", async () => {

@@ -1261,7 +1261,6 @@ export class ScriptService {
     const executeSlienceUpdate = opts.checkType === "system" && (await this.systemConfig.getSilenceUpdateScript());
     const checkCycle = await this.systemConfig.getCheckScriptUpdateCycle();
     if (!checkCycle) {
-      this.logger.info("check script updates skipped", { checkType: opts.checkType, reason: "disabled" });
       return {
         ok: false,
         err: "checkCycle is undefined.",
@@ -1446,14 +1445,12 @@ export class ScriptService {
   async checkScriptUpdate(opts: TCheckScriptUpdateOption): Promise<TCheckScriptUpdateResult> {
     let res: TCheckScriptUpdateResult;
     if ((this.scriptUpdateCheck.state.status & UpdateStatusCode.CHECKING_UPDATE) === UpdateStatusCode.CHECKING_UPDATE) {
-      this.logger.info("check script updates skipped", { checkType: opts.checkType, reason: "busy" });
       res = {
         ok: false,
         reason: "busy",
         err: "checkScriptUpdate is busy. Please try again later.",
       };
     } else if (this.scriptUpdateCheck.canSkipScriptUpdateCheck(opts)) {
-      this.logger.info("check script updates skipped", { checkType: opts.checkType, reason: "recent" });
       return {
         ok: true,
         targetSites: this.scriptUpdateCheck.getTargetSites(),

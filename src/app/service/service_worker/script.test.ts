@@ -2269,47 +2269,6 @@ describe("ScriptService 批量更新检查日志 (#1899)", () => {
       vi.useRealTimers();
     }
   });
-
-  it("更新检查因 busy / recent / disabled 被跳过时记录 skipped 日志 (#1899)", async () => {
-    const { service, systemConfig } = buildService();
-    const info = vi.spyOn(service.logger, "info");
-
-    // 1. disabled: 更新周期设为 0
-    vi.spyOn(systemConfig, "getCheckScriptUpdateCycle").mockResolvedValueOnce(0);
-    await service.checkScriptUpdate({ checkType: "system" });
-    expect(info).toHaveBeenCalledWith("check script updates skipped", {
-      checkType: "system",
-      reason: "disabled",
-    });
-
-    // 2. recent: 先成功完成一次（total=0），再带 noUpdateCheck 窗口触发跳过
-    info.mockClear();
-    await service.checkScriptUpdate({ checkType: "system" });
-    await service.checkScriptUpdate({ checkType: "user", noUpdateCheck: 60_000 });
-    expect(info).toHaveBeenCalledWith("check script updates skipped", {
-      checkType: "user",
-      reason: "recent",
-    });
-
-    // 3. busy: 进行中时再次触发
-    info.mockClear();
-    let release!: () => void;
-    const gate = new Promise<[]>((resolve) => {
-      release = () => resolve([]);
-    });
-    vi.spyOn(service, "checkUpdatesAvailable").mockReturnValueOnce(gate);
-    const first = service.checkScriptUpdate({ checkType: "system" });
-    await vi.waitFor(() => expect(service.checkUpdatesAvailable).toHaveBeenCalledOnce());
-    const second = await service.checkScriptUpdate({ checkType: "system" });
-    release();
-    await first;
-
-    expect(second).toMatchObject({ ok: false, reason: "busy" });
-    expect(info).toHaveBeenCalledWith("check script updates skipped", {
-      checkType: "system",
-      reason: "busy",
-    });
-  });
 });
 
 describe("ScriptService.requestCheckUpdate —— 返回带类型的检查结果 (#1872)", () => {
