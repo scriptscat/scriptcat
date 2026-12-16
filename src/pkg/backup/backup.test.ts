@@ -361,4 +361,51 @@ describe.concurrent("backup", () => {
     const resp = await parseBackupZipFile(zipFile);
     expect(resp.config).toEqual(config);
   });
+
+  it.concurrent("导出时跳过既无 source 又无 base64 的空资源，同时保留有效与 0 字节资源 (#1902)", async () => {
+    const zipFile = createJSZip();
+    const fs = new ZipFileSystem(zipFile);
+    await new BackupExport(fs).export({
+      script: [
+        {
+          code: "// ==UserScript==\n// @name empty-res\n// @match https://a.com/*\n// ==/UserScript==\n",
+          options: {
+            options: {} as never,
+            settings: { enabled: true, position: 1 },
+            meta: { name: "empty-res", uuid: "u-empty", sc_uuid: "u-empty", modified: 1, file_url: "" },
+          },
+          storage: { data: {}, ts: 0 },
+          requires: [
+            {
+              meta: { name: "m3u8_detector.user.js", url: "file:///D:/m3u8_detector.user.js", ts: 1, mimetype: "" },
+              source: undefined,
+              base64: "",
+            },
+            {
+              meta: { name: "ok.js", url: "https://example.com/ok.js", ts: 1, mimetype: "application/javascript" },
+              source: "console.log('ok')",
+              base64: "data:application/javascript;base64,Y29uc29sZS5sb2coJ29rJyk=",
+            },
+          ],
+          requiresCss: [],
+          resources: [
+            {
+              meta: { name: "empty.txt", url: "https://example.com/empty.txt", ts: 1, mimetype: "text/plain" },
+              source: undefined,
+              base64: "data:text/plain;base64,",
+            },
+          ],
+        },
+      ],
+      subscribe: [],
+    });
+
+    const resp = await parseBackupZipFile(zipFile);
+    expect(resp.script[0].requires).toHaveLength(1);
+    expect(resp.script[0].requires[0].meta.name).toBe("ok.js");
+    expect(resp.script[0].requires[0].source).toBe("console.log('ok')");
+    expect(resp.script[0].resources).toHaveLength(1);
+    expect(resp.script[0].resources[0].meta.name).toBe("empty.txt");
+    expect(resp.script[0].resources[0].base64).toBe("data:text/plain;base64,");
+  });
 });

@@ -13,6 +13,11 @@ import { AgentModelRepo } from "@App/app/repo/agent_model";
 import ChromeStorage from "@App/pkg/config/chrome_storage";
 import { createMockOPFS } from "@App/app/repo/test-helpers";
 import { cacheInstance } from "@App/app/cache";
+import { ResourceService } from "./resource";
+import { createJSZip } from "@App/pkg/utils/jszip-x";
+import ZipFileSystem from "@Packages/filesystem/zip/zip";
+import { parseBackupZipFile } from "@App/pkg/backup/utils";
+import { SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_NORMAL, type Script } from "@App/app/repo/scripts";
 
 initTestEnv();
 
@@ -190,6 +195,143 @@ describe("SynchronizeService", () => {
     });
     const sync = new ChromeStorage("system", true);
     expect(await sync.get("menu_expand_num")).toBe(12);
+  });
+
+  it("脚本含读取失败的 file:/// @require 时备份不应崩溃，跳过失败资源并保留脚本与有效资源 (#1902)", async () => {
+    const failedUrl = "file:///D:/dev/m3u8_detector.user.js";
+    const okUrl = "https://example.com/helper.js";
+    const script = {
+      uuid: "script-with-file-require",
+      name: "file-require-script",
+      namespace: "test",
+      type: SCRIPT_TYPE_NORMAL,
+      status: SCRIPT_STATUS_ENABLE,
+      sort: 0,
+      createtime: 1000,
+      updatetime: 2000,
+      metadata: {
+        match: ["https://example.com/*"],
+        require: [failedUrl, okUrl],
+      },
+    } as unknown as Script;
+
+    const resourceService = new ResourceService({} as any, {} as any);
+    await resourceService.resourceDAO.save({
+      url: okUrl,
+      content: "window.ok = 1;",
+      contentType: "application/javascript",
+      base64: "data:application/javascript;base64,d2luZG93Lm9rID0gMTs=",
+      hash: { md5: "m", sha1: "", sha256: "", sha384: "", sha512: "" },
+      link: { [script.uuid]: true },
+      type: "require",
+      createtime: 1000,
+      updatetime: 2000,
+    });
+    vi.spyOn(resourceService, "createResourceByUrlFetch").mockRejectedValue(
+      new Error("resource fetch failed: Failed to fetch")
+    );
+    const loggerError = vi.spyOn(resourceService.logger, "error").mockImplementation(() => {});
+
+    const scriptCodeDAO = {
+      get: vi.fn().mockResolvedValue({
+        uuid: script.uuid,
+        code: "// ==UserScript==\n// @name file-require-script\n// @match https://example.com/*\n// ==/UserScript==\n",
+      }),
+    };
+    const scriptDAO = {
+      all: vi.fn().mockResolvedValue([script]),
+      scriptCodeDAO,
+    };
+    const valueService = {
+      getScriptValueDetails: vi.fn().mockResolvedValue([{}, undefined]),
+    };
+
+    const service = new SynchronizeService(
+      {} as any,
+      {} as any,
+      {} as any,
+      valueService as any,
+      resourceService,
+      {} as any,
+      {} as any,
+      scriptDAO as any
+    );
+
+    try {
+      const zipFile = createJSZip();
+      const fs = new ZipFileSystem(zipFile);
+      await service.backup(fs);
+
+      const parsed = await parseBackupZipFile(zipFile);
+      expect(parsed.script).toHaveLength(1);
+      expect(parsed.script[0].options?.meta.name).toBe("file-require-script");
+      expect(parsed.script[0].requires).toHaveLength(1);
+      expect(parsed.script[0].requires[0].meta.url).toBe(okUrl);
+      expect(parsed.script[0].requires[0].source).toBe("window.ok = 1;");
+    } finally {
+      loggerError.mockRestore();
+    }
+  });
+
+  it("resourceToBackdata 过滤空占位资源并保留有效文本和 0 字节资源", () => {
+    const service = new SynchronizeService(
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { scriptCodeDAO: {} } as any
+    );
+    const result = service.resourceToBackdata({
+      emptyPlaceholder: {
+        url: "file:///D:/missing.js",
+        content: "",
+        contentType: "",
+        base64: "",
+        hash: { md5: "", sha1: "", sha256: "", sha384: "", sha512: "" },
+        link: {},
+        type: "require",
+        createtime: 1,
+        updatetime: 1,
+      },
+      emptyContent: {
+        url: "https://example.com/broken.js",
+        content: "",
+        contentType: "application/javascript",
+        base64: "",
+        hash: { md5: "", sha1: "", sha256: "", sha384: "", sha512: "" },
+        link: {},
+        type: "require",
+        createtime: 1,
+        updatetime: 1,
+      },
+      zeroByteValid: {
+        url: "https://example.com/empty.txt",
+        content: "",
+        contentType: "text/plain",
+        base64: "data:text/plain;base64,",
+        hash: { md5: "d41d8cd98f00b204e9800998ecf8427e", sha1: "", sha256: "", sha384: "", sha512: "" },
+        link: {},
+        type: "resource",
+        createtime: 1,
+        updatetime: 1,
+      },
+    });
+
+    expect(result).toEqual([
+      {
+        meta: {
+          name: "empty.txt",
+          url: "https://example.com/empty.txt",
+          ts: 1,
+          mimetype: "text/plain",
+        },
+        source: undefined,
+        base64: "data:text/plain;base64,",
+      },
+    ]);
   });
 
   it("serializes concurrent syncOnce calls", async () => {
