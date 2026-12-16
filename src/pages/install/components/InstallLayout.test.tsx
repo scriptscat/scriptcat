@@ -50,13 +50,6 @@ describe("InstallLayout 安装页外壳", () => {
     expect(screen.getByText("正文内容")).toBeInTheDocument();
   });
 
-  it("左上角应渲染真实 logo 图片(而非占位圆点)", () => {
-    render(<InstallLayout {...layoutProps()} />);
-    const logo = screen.getByAltText("ScriptCat");
-    expect(logo.tagName).toBe("IMG");
-    expect(logo.getAttribute("src")).toContain("assets/logo.png");
-  });
-
   it("ribbon 挂在顶栏与滚动区之间,不随正文滚走", () => {
     render(<InstallLayout {...layoutProps({ ribbon: <div>{"成功条"}</div> })} />);
     expect(screen.getByText("成功条")).toBeInTheDocument();

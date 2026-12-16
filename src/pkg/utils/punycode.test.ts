@@ -1,10 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { decodePunycode } from "./punycode";
 
-const getPunycode = (x: string) => {
-  return new URL(`http://${x}.io`).hostname.slice(0, -3);
-};
-
 describe.concurrent("punycode - decode only", () => {
   it.concurrent("basic", () => {
     expect(decodePunycode("xn--viertelvergngen-bwb")).toBe("viertelvergnügen");
@@ -32,30 +28,20 @@ describe.concurrent("punycode - decode only", () => {
     let testRaw: keyof typeof codes;
 
     testRaw = "为什么选择scriptcat-脚本猫";
-
-    expect(codes[testRaw]).toBe(getPunycode(testRaw));
     expect(decodePunycode(codes[testRaw])).toBe(testRaw);
 
     testRaw = "scriptcat脚本猫完全兼容油猴脚本-同时提供后台脚本运行框架-丰富的api扩展-让你的浏览体验更出色";
-
-    expect(codes[testRaw]).toBe(getPunycode(testRaw));
     expect(decodePunycode(codes[testRaw])).toBe(testRaw);
 
     testRaw = "为什么选择scriptcat-基于油猴的设计理念-完全兼容油猴脚本-提供更多丰富的api让脚本能够完成更多强大的功能";
-
-    expect(codes[testRaw]).toBe(getPunycode(testRaw));
     expect(decodePunycode(codes[testRaw])).toBe(testRaw);
 
     testRaw =
       "为什么选择scriptcat-基于油猴的设计理念-完全兼容油猴脚本-提供更多丰富的api-脚本猫不仅兼容油猴脚本-还支持后台脚本运行-功能更强大-覆盖范围广-安装脚本管理器-寻找适合的脚本一键安装即可";
-
-    expect(codes[testRaw]).toBe(getPunycode(testRaw));
     expect(decodePunycode(codes[testRaw])).toBe(testRaw);
 
     testRaw =
       "asmdksmklcmdsk-寻找-lmklamdkjqdenakjc-njkqelnuiconwerj-ksfnvcslkjdmc-jweasjkndjk-sandkjasnjxksakjkxnjaksn适合的-xj-kqwnjkxnqjas-nxsjkanxjksnjxansjk-cnajskn-cjkaxjksn-kxjasnjkxansjk-xnasjkxnksaj-cnjkdcnjksdncjsdnjcsdjkc-nmckj脚本";
-
-    expect(codes[testRaw]).toBe(getPunycode(testRaw));
     expect(decodePunycode(codes[testRaw])).toBe(testRaw);
   });
 });

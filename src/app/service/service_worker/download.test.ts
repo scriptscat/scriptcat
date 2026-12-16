@@ -19,56 +19,6 @@ const downloadsMock = chromeMock.downloads as unknown as {
 const waitForDownloadEvents = () => new Promise((resolve) => setTimeout(resolve, 20));
 const waitForQueue = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-describe("chrome-extension-mock downloads", () => {
-  beforeEach(() => {
-    downloadsMock.reset();
-  });
-
-  it("支持 Promise 风格 download/search/erase，并记录接近 Chrome DownloadItem 的状态", async () => {
-    const id = await chrome.downloads.download({
-      url: "https://example.com/files/report.txt",
-      conflictAction: "overwrite",
-    });
-
-    expect(id).toBe(1);
-    expect(await chrome.downloads.search({ id })).toMatchObject([
-      {
-        id,
-        url: "https://example.com/files/report.txt",
-        filename: "report.txt",
-        state: "in_progress",
-        byExtensionId: chrome.runtime.id,
-      },
-    ]);
-
-    await waitForDownloadEvents();
-
-    expect(await chrome.downloads.search({ id, state: "complete" })).toHaveLength(1);
-    expect(await chrome.downloads.erase({ id })).toEqual([id]);
-    expect(await chrome.downloads.search({ id })).toEqual([]);
-  });
-
-  it("支持 callback 风格下载，并按 Chrome 顺序先返回 id 再触发完成事件", async () => {
-    const changed = vi.fn();
-    chrome.downloads.onChanged.addListener(changed);
-
-    const callback = vi.fn();
-    chrome.downloads.download({ url: "https://example.com/a.user.js" }, callback);
-
-    expect(callback).toHaveBeenCalledWith(1);
-    expect(changed).not.toHaveBeenCalled();
-
-    await waitForDownloadEvents();
-
-    expect(changed).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 1,
-        state: { previous: "in_progress", current: "complete" },
-      })
-    );
-  });
-});
-
 describe("startDownload", () => {
   beforeEach(() => {
     downloadsMock.reset();

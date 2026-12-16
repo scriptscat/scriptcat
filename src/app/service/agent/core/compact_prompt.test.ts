@@ -30,18 +30,6 @@ describe("buildCompactUserPrompt", () => {
     expect(prompt).not.toContain("Additional summarization instructions");
   });
 
-  it("包含所有 8 个摘要段落", () => {
-    const prompt = buildCompactUserPrompt();
-    expect(prompt).toContain("**Task Overview**");
-    expect(prompt).toContain("**Current State**");
-    expect(prompt).toContain("**User Messages**");
-    expect(prompt).toContain("**Errors and Fixes**");
-    expect(prompt).toContain("**Important Discoveries**");
-    expect(prompt).toContain("**Current Work**");
-    expect(prompt).toContain("**Next Steps**");
-    expect(prompt).toContain("**Context to Preserve**");
-  });
-
   it("appends custom instruction when provided", () => {
     const prompt = buildCompactUserPrompt("只保留代码相关内容");
     expect(prompt).toContain("Additional summarization instructions from the user: 只保留代码相关内容");

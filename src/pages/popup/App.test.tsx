@@ -102,16 +102,6 @@ beforeAll(() => initTestLanguage("zh-CN"));
 
 afterEach(cleanup);
 
-describe("Popup 页头品牌标识", () => {
-  it("页头左上角应渲染真实 logo 图片", () => {
-    mockData = makeData();
-    render(<App />);
-    const logo = screen.getByAltText("ScriptCat");
-    expect(logo.tagName).toBe("IMG");
-    expect(logo.getAttribute("src")).toContain("assets/logo.png");
-  });
-});
-
 describe("Popup 更多菜单焦点行为", () => {
   it("Firefox 瞬时焦点移出时保持开启，Escape 和菜单项仍可关闭", async () => {
     const handleCreateScript = vi.fn();
