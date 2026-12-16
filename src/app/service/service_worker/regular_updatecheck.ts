@@ -84,7 +84,10 @@ export const onRegularUpdateCheckAlarm = async (
   subscribe?: SubscribeService
 ) => {
   const now = Date.now();
-  if (!allowRegularUpdateCheck || now < allowRegularUpdateCheck) return null; // 避免SW启动时alarm触发
+  if (!allowRegularUpdateCheck || now < allowRegularUpdateCheck) {
+    script.logger.info("regular update check skipped", { reason: "sw_warmup" });
+    return null; // 避免SW启动时alarm触发
+  }
   const [result, updateCycleSecond] = await Promise.all([
     chrome.storage.local.get(["checkupdate_script_lasttime"]),
     systemConfig.getCheckScriptUpdateCycle(), // check_script_update_cycle
@@ -93,14 +96,19 @@ export const onRegularUpdateCheckAlarm = async (
     // 按道理，不会跑到这个条件
     // Alarm应没有触发才对。无论为何，还是清一下alarm吧
     chrome.alarms.clear("checkScriptUpdate");
+    script.logger.info("regular update check skipped", { reason: "disabled" });
     // 不需要检查更新。退出操作
     return null;
   }
   const checkupdate_script_lasttime = (result.checkupdate_script_lasttime as number) || 0;
   const targetWhen = checkupdate_script_lasttime + updateCycleSecond * 1000;
-  if (targetWhen - ALARM_TRIGGER_WINDOW_MS > now) return null; // 已检查过了（alarm触发了）
+  if (targetWhen - ALARM_TRIGGER_WINDOW_MS > now) {
+    script.logger.info("regular update check skipped", { reason: "not_due", nextCheckTime: targetWhen });
+    return null; // 已检查过了（alarm触发了）
+  }
   const storeTime = Math.floor(now / 2) * 2; // 双数
   await setCheckupdateScriptLasttime(storeTime, script.logger); // 双数值：alarm触发了，但不知道有没有真的检查好（例如中途浏览器关了）
+  script.logger.info("regular update check triggered", { cycleSeconds: updateCycleSecond });
   const res = await script.checkScriptUpdate({ checkType: "system" });
   try {
     if (subscribe) {

@@ -319,4 +319,141 @@ describe("SubscribeService —— 手动检查更新", () => {
     expect(res).toBe(false);
     expect(tabsCreate).not.toHaveBeenCalled();
   });
+
+  it("拉取或解析订阅失败时手动检查仍返回 false", async () => {
+    const { client, fetchMock } = await setup(subscribeCode("0.3.3"));
+    fetchMock.mockRejectedValueOnce(new Error("network error"));
+
+    await expect(client.checkUpdate(SUB_URL)).resolves.toBe(false);
+
+    fetchMock.mockResolvedValueOnce(new Response("<html>not a subscribe</html>", { status: 200 }));
+
+    await expect(client.checkUpdate(SUB_URL)).resolves.toBe(false);
+  });
+});
+
+describe("SubscribeService —— 自动更新检查日志与汇总 (#1899)", () => {
+  beforeEach(async () => {
+    await chrome.storage.local.clear();
+    createMockOPFS();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("未安装任何订阅时不输出冗余的订阅检查日志", async () => {
+    const { service } = buildService();
+    const info = vi.spyOn(service.logger, "info");
+
+    await service.checkSubscribeUpdate(86400, false);
+
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it("存在订阅但均未到检查周期时记录配对的 start 与 finished（total=0）", async () => {
+    await new SubscribeDAO().save(makeSubscribe({ checktime: Date.now() }));
+    const { service } = buildService();
+    const info = vi.spyOn(service.logger, "info");
+
+    await service.checkSubscribeUpdate(86400, false);
+
+    expect(info).toHaveBeenCalledWith("check subscribe updates start", {
+      checkType: "system",
+      total: 0,
+      subscribes: [],
+    });
+    expect(info).toHaveBeenCalledWith("check subscribe updates finished", {
+      checkType: "system",
+      total: 0,
+      found: 0,
+      failed: 0,
+      noUpdate: 0,
+    });
+  });
+
+  it("自动检查多个订阅时等待全部完成并记录开始名单与结果汇总", async () => {
+    const expired = Date.now() - 100_000_000;
+    const base = "https://sub-summary.example.test";
+    const dao = new SubscribeDAO();
+    await dao.save(
+      makeSubscribe({
+        url: `${base}/updated.user.sub.js`,
+        name: "静默更新订阅",
+        scripts: {},
+        metadata: { usersubscribe: [], version: ["1.0.0"] },
+        checktime: expired,
+      })
+    );
+    await dao.save(
+      makeSubscribe({
+        url: `${base}/confirm.user.sub.js`,
+        name: "需确认订阅",
+        scripts: {},
+        metadata: { usersubscribe: [], version: ["1.0.0"] },
+        checktime: expired,
+      })
+    );
+    await dao.save(
+      makeSubscribe({
+        url: `${base}/latest.user.sub.js`,
+        name: "最新订阅",
+        scripts: {},
+        metadata: { usersubscribe: [], version: ["1.0.0"] },
+        checktime: expired,
+      })
+    );
+    await dao.save(
+      makeSubscribe({
+        url: `${base}/broken.user.sub.js`,
+        name: "失败订阅",
+        scripts: {},
+        metadata: { usersubscribe: [], version: ["1.0.0"] },
+        checktime: expired,
+      })
+    );
+    await dao.save(
+      makeSubscribe({
+        url: `${base}/disabled.user.sub.js`,
+        name: "禁用订阅",
+        status: SubscribeStatusType.disable,
+        scripts: {},
+        metadata: { usersubscribe: [], version: ["1.0.0"] },
+        checktime: expired,
+      })
+    );
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/broken.user.sub.js")) throw new Error("network failed");
+      if (url.endsWith("/updated.user.sub.js")) return new Response(subscribeCode("1.0.1"), { status: 200 });
+      if (url.endsWith("/confirm.user.sub.js")) {
+        return new Response(subscribeCode("1.0.1", ["extra.example.com"]), { status: 200 });
+      }
+      return new Response(subscribeCode("1.0.0"), { status: 200 });
+    });
+    vi.spyOn(chrome.tabs, "create").mockImplementation(async () => ({}) as chrome.tabs.Tab);
+
+    const { service } = buildService();
+    const info = vi.spyOn(service.logger, "info");
+
+    await service.checkSubscribeUpdate(86400, false);
+
+    expect(info).toHaveBeenCalledWith("check subscribe updates start", {
+      checkType: "system",
+      total: 4,
+      subscribes: expect.arrayContaining(["静默更新订阅", "需确认订阅", "最新订阅", "失败订阅"]),
+    });
+    const finishCall = info.mock.calls.find(([msg]) => msg === "check subscribe updates finished");
+    expect(finishCall?.[1]).toEqual({
+      checkType: "system",
+      total: 4,
+      found: 2,
+      failed: 1,
+      noUpdate: 1,
+      foundSubscribes: expect.arrayContaining(["静默更新订阅", "需确认订阅"]),
+      failedSubscribes: ["失败订阅"],
+    });
+    expect((finishCall?.[1] as { foundSubscribes: string[] }).foundSubscribes).toHaveLength(2);
+  });
 });

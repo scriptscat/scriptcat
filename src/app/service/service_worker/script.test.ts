@@ -2079,23 +2079,236 @@ describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退
     expect(results[0]).toBe(false);
     expect(results[1]).toMatchObject({ updateAvailable: true, metadata: { version: ["1.9.4.4-2026-11-08"] } });
   });
+});
 
-  it("批量检查结束后记录汇总日志：总数、有更新、失败、无更新各多少 (#1899)", async () => {
+describe("ScriptService 批量更新检查日志 (#1899)", () => {
+  const userscript = (version: string) =>
+    [
+      "// ==UserScript==",
+      "// @name        日志目标",
+      "// @namespace   scriptcat-test",
+      `// @version     ${version}`,
+      "// ==/UserScript==",
+      "console.log(1);",
+    ].join("\n");
+
+  const saveTarget = (scriptDAO: ScriptDAO, overrides: Partial<Script> = {}, uuid = "u-log") =>
+    scriptDAO.save(
+      makeScript({
+        uuid,
+        name: "日志目标",
+        namespace: "scriptcat-test",
+        metadata: { name: ["日志目标"], namespace: ["scriptcat-test"], version: ["1.9.4.4-2026-11-01"] },
+        checkUpdate: true,
+        ...overrides,
+      })
+    );
+
+  beforeEach(async () => {
+    await chrome.storage.local.clear();
+    h.fetchScriptBody.mockReset();
+  });
+
+  it("批量检查结束后记录汇总日志：总数、有更新、失败、无更新及脚本名单 (#1899)", async () => {
     const { service, scriptDAO } = buildService();
     const base = "https://summary.example.test";
-    await saveTarget(scriptDAO, { checkUpdateUrl: `${base}/broken.meta.js`, downloadUrl: undefined }, "u-broken");
-    await saveTarget(scriptDAO, { checkUpdateUrl: `${base}/found.meta.js`, downloadUrl: undefined }, "u-found");
-    await saveTarget(scriptDAO, { checkUpdateUrl: `${base}/latest.meta.js`, downloadUrl: undefined }, "u-latest");
+    await saveTarget(
+      scriptDAO,
+      { name: "失败脚本", checkUpdateUrl: `${base}/broken.meta.js`, downloadUrl: undefined },
+      "u-broken"
+    );
+    await saveTarget(
+      scriptDAO,
+      { name: "有更新脚本", checkUpdateUrl: `${base}/found.meta.js`, downloadUrl: undefined },
+      "u-found"
+    );
+    await saveTarget(
+      scriptDAO,
+      { name: "最新脚本", checkUpdateUrl: `${base}/latest.meta.js`, downloadUrl: undefined },
+      "u-latest"
+    );
     h.fetchScriptBody.mockImplementation(async (url: string) => {
       if (url === `${base}/broken.meta.js`) throw new Error("fetch script info failed");
       return userscript(url === `${base}/found.meta.js` ? "1.9.4.4-2026-11-08" : "1.9.4.4-2026-11-01");
     });
     const info = vi.spyOn(service.logger, "info");
 
-    await service.checkUpdatesAvailable(["u-broken", "u-found", "u-latest"], { MIN_DELAY: 0, MAX_DELAY: 0 });
+    await service.checkUpdatesAvailable(["u-broken", "u-found", "u-latest"], {
+      MIN_DELAY: 0,
+      MAX_DELAY: 0,
+      checkType: "system",
+    });
 
     const summary = info.mock.calls.find(([msg]) => msg === "check script updates finished");
-    expect(summary?.[1]).toEqual({ total: 3, found: 1, failed: 1, noUpdate: 1, aborted: false });
+    expect(summary?.[1]).toEqual({
+      checkType: "system",
+      total: 3,
+      found: 1,
+      failed: 1,
+      noUpdate: 1,
+      aborted: false,
+      foundScripts: ["有更新脚本"],
+      failedScripts: ["失败脚本"],
+    });
+  });
+
+  it("批量检查超时中止时，未完成脚本记为 unfinished 而不误计入 noUpdate 或 failed (#1899)", async () => {
+    vi.useFakeTimers();
+    try {
+      const { service, scriptDAO } = buildService();
+      const base = "https://timeout.example.test";
+      await saveTarget(
+        scriptDAO,
+        { name: "有更新脚本", checkUpdateUrl: `${base}/found.meta.js`, downloadUrl: undefined },
+        "u-found"
+      );
+      await saveTarget(
+        scriptDAO,
+        { name: "最新脚本", checkUpdateUrl: `${base}/latest.meta.js`, downloadUrl: undefined },
+        "u-latest"
+      );
+      await saveTarget(
+        scriptDAO,
+        { name: "卡住脚本", checkUpdateUrl: `${base}/hang.meta.js`, downloadUrl: undefined },
+        "u-hang"
+      );
+      h.fetchScriptBody.mockImplementation((url: string, signal?: AbortSignal) => {
+        if (url === `${base}/hang.meta.js`) {
+          return new Promise<string>((_resolve, reject) => {
+            signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+          });
+        }
+        return Promise.resolve(
+          userscript(url === `${base}/found.meta.js` ? "1.9.4.4-2026-11-08" : "1.9.4.4-2026-11-01")
+        );
+      });
+      const info = vi.spyOn(service.logger, "info");
+
+      const checking = service.checkUpdatesAvailable(["u-found", "u-latest", "u-hang"], {
+        MIN_DELAY: 0,
+        MAX_DELAY: 0,
+        checkType: "system",
+      });
+
+      await vi.advanceTimersByTimeAsync(300_000);
+      await checking;
+
+      const summary = info.mock.calls.find(([msg]) => msg === "check script updates finished");
+      expect(summary?.[1]).toEqual({
+        checkType: "system",
+        total: 3,
+        found: 1,
+        failed: 0,
+        noUpdate: 1,
+        aborted: true,
+        unfinished: 1,
+        foundScripts: ["有更新脚本"],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("无可检查脚本（total=0）时同时记录 start 与配对的 finished 日志 (#1899)", async () => {
+    const { service } = buildService();
+    const info = vi.spyOn(service.logger, "info");
+
+    const res = await service.checkScriptUpdate({ checkType: "system" });
+
+    expect(res.ok).toBe(true);
+    expect(info).toHaveBeenCalledWith("check script updates start", {
+      checkType: "system",
+      total: 0,
+      scripts: [],
+    });
+    expect(info).toHaveBeenCalledWith("check script updates finished", {
+      checkType: "system",
+      total: 0,
+      found: 0,
+      failed: 0,
+      noUpdate: 0,
+      aborted: false,
+    });
+  });
+
+  it("自动检查开始与结束日志均携带 checkType，且开始日志列出被检查脚本名 (#1899)", async () => {
+    const { service, scriptDAO } = buildService();
+    const base = "https://paired.example.test";
+    await saveTarget(
+      scriptDAO,
+      { name: "脚本甲", checkUpdateUrl: `${base}/a.meta.js`, downloadUrl: undefined, checkUpdate: true },
+      "u-a"
+    );
+    await saveTarget(
+      scriptDAO,
+      { name: "脚本乙", checkUpdateUrl: `${base}/b.meta.js`, downloadUrl: undefined, checkUpdate: true },
+      "u-b"
+    );
+    h.fetchScriptBody.mockResolvedValue(userscript("1.9.4.4-2026-11-01"));
+    vi.useFakeTimers();
+    try {
+      const info = vi.spyOn(service.logger, "info");
+      const checking = service.checkScriptUpdate({ checkType: "system" });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await checking;
+
+      expect(info).toHaveBeenCalledWith("check script updates start", {
+        checkType: "system",
+        total: 2,
+        scripts: ["脚本甲", "脚本乙"],
+      });
+      expect(info).toHaveBeenCalledWith("check script updates finished", {
+        checkType: "system",
+        total: 2,
+        found: 0,
+        failed: 0,
+        noUpdate: 2,
+        aborted: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("更新检查因 busy / recent / disabled 被跳过时记录 skipped 日志 (#1899)", async () => {
+    const { service, systemConfig } = buildService();
+    const info = vi.spyOn(service.logger, "info");
+
+    // 1. disabled: 更新周期设为 0
+    vi.spyOn(systemConfig, "getCheckScriptUpdateCycle").mockResolvedValueOnce(0);
+    await service.checkScriptUpdate({ checkType: "system" });
+    expect(info).toHaveBeenCalledWith("check script updates skipped", {
+      checkType: "system",
+      reason: "disabled",
+    });
+
+    // 2. recent: 先成功完成一次（total=0），再带 noUpdateCheck 窗口触发跳过
+    info.mockClear();
+    await service.checkScriptUpdate({ checkType: "system" });
+    await service.checkScriptUpdate({ checkType: "user", noUpdateCheck: 60_000 });
+    expect(info).toHaveBeenCalledWith("check script updates skipped", {
+      checkType: "user",
+      reason: "recent",
+    });
+
+    // 3. busy: 进行中时再次触发
+    info.mockClear();
+    let release!: () => void;
+    const gate = new Promise<[]>((resolve) => {
+      release = () => resolve([]);
+    });
+    vi.spyOn(service, "checkUpdatesAvailable").mockReturnValueOnce(gate);
+    const first = service.checkScriptUpdate({ checkType: "system" });
+    await vi.waitFor(() => expect(service.checkUpdatesAvailable).toHaveBeenCalledOnce());
+    const second = await service.checkScriptUpdate({ checkType: "system" });
+    release();
+    await first;
+
+    expect(second).toMatchObject({ ok: false, reason: "busy" });
+    expect(info).toHaveBeenCalledWith("check script updates skipped", {
+      checkType: "system",
+      reason: "busy",
+    });
   });
 });
 
