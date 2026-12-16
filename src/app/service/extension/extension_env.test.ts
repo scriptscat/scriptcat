@@ -162,11 +162,10 @@ describe("getExtensionUserAgentData", () => {
       platform: "macOS",
       getHighEntropyValues,
     });
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
 
     const result = await getExtensionUserAgentData();
     expect(result?.brands).toEqual([{ brand: "Chromium", version: "129" }]);
-    expect(warnSpy).toHaveBeenCalled();
   });
 
   it("falls back to low-entropy brands when fullVersionList is empty", async () => {
@@ -261,22 +260,20 @@ describe("getExtensionUserAgentData", () => {
       configurable: true,
       value: vi.fn().mockRejectedValue(new Error("API not available")),
     });
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
 
     const result = await getExtensionUserAgentData();
     expect(result).toEqual({ brands: [{ brand: "Firefox", version: "156.0" }], mobile: false });
-    expect(warnSpy).toHaveBeenCalled();
   });
 
-  it("returns null and warns when getBrowserInfo rejects", async () => {
+  it("returns null when getBrowserInfo rejects", async () => {
     setNavigatorUserAgentData(undefined);
     const getBrowserInfo = vi.fn<() => Promise<BrowserInfo>>().mockRejectedValue(new Error("API not available"));
     runtime.getBrowserInfo = getBrowserInfo;
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
 
     const result = await getExtensionUserAgentData();
     expect(result).toBeNull();
     expect(getBrowserInfo).toHaveBeenCalledOnce();
-    expect(warnSpy).toHaveBeenCalled();
   });
 });

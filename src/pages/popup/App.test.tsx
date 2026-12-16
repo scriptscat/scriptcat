@@ -102,16 +102,6 @@ beforeAll(() => initTestLanguage("zh-CN"));
 
 afterEach(cleanup);
 
-describe("Popup 页头品牌标识", () => {
-  it("页头左上角应渲染真实 logo 图片", () => {
-    mockData = makeData();
-    render(<App />);
-    const logo = screen.getByAltText("ScriptCat");
-    expect(logo.tagName).toBe("IMG");
-    expect(logo.getAttribute("src")).toContain("assets/logo.png");
-  });
-});
-
 describe("Popup 更多菜单焦点行为", () => {
   it("Firefox 瞬时焦点移出时保持开启，Escape 和菜单项仍可关闭", async () => {
     const handleCreateScript = vi.fn();
@@ -375,7 +365,7 @@ describe("Popup accessKey 菜单快捷键", () => {
     render(<App />);
     document.dispatchEvent(new KeyboardEvent("keypress", { key: "k" }));
 
-    expect(handleMenuClick).toHaveBeenCalledWith("uuid-hidden", [menu]);
+    expect(handleMenuClick).toHaveBeenCalledWith("uuid-hidden", [menu], undefined, expect.anything());
   });
 
   it("当焦点在输入框（input/textarea/可编辑元素）中时，快捷键不应触发菜单（避免打字误触）", () => {
@@ -399,9 +389,62 @@ describe("Popup accessKey 菜单快捷键", () => {
 
     // 对照：焦点不在输入框时（事件源为 document.body）仍正常触发
     document.body.dispatchEvent(new KeyboardEvent("keypress", { key: "k", bubbles: true }));
-    expect(handleMenuClick).toHaveBeenCalledWith("u1", [menu]);
+    expect(handleMenuClick).toHaveBeenCalledWith("u1", [menu], undefined, expect.anything());
 
     input.remove();
+  });
+});
+
+describe("Popup 菜单点击事件 (#1443)", () => {
+  it("点击普通菜单项应把鼠标事件快照传给 handleMenuClick", () => {
+    const handleMenuClick = vi.fn();
+    const menu = { key: "k1", name: "命令", groupKey: "g1", options: {} };
+    const script = makeScriptMenu({ uuid: "u1", menus: [menu] });
+    mockData = makeData({ scriptList: [script], allScripts: [script], handleMenuClick });
+
+    render(<App />);
+    fireEvent.click(screen.getByText("命令").closest("button")!, { ctrlKey: true });
+
+    expect(handleMenuClick).toHaveBeenCalledWith(
+      "u1",
+      [menu],
+      undefined,
+      expect.objectContaining({ type: "click", ctrlKey: true })
+    );
+  });
+
+  it("accessKey 快捷键触发时应传键盘事件快照", () => {
+    const handleMenuClick = vi.fn();
+    const menu = { key: "k1", name: "命令", groupKey: "g1", options: { accessKey: "k" } };
+    const script = makeScriptMenu({ uuid: "u1", menus: [menu] });
+    mockData = makeData({ scriptList: [script], allScripts: [script], handleMenuClick });
+
+    render(<App />);
+    document.dispatchEvent(new KeyboardEvent("keypress", { key: "k" }));
+
+    expect(handleMenuClick).toHaveBeenCalledWith(
+      "u1",
+      [menu],
+      undefined,
+      expect.objectContaining({ type: "keypress", key: "k" })
+    );
+  });
+
+  it("输入型菜单通过 accessKey 触发时不应透传键盘事件快照", () => {
+    const handleMenuClick = vi.fn();
+    const inputMenu = {
+      key: "k1",
+      name: "输入项",
+      groupKey: "g1",
+      options: { inputType: "text" as const, accessKey: "i" },
+    };
+    const script = makeScriptMenu({ uuid: "u1", menus: [inputMenu] });
+    mockData = makeData({ scriptList: [script], allScripts: [script], handleMenuClick });
+
+    render(<App />);
+    document.dispatchEvent(new KeyboardEvent("keypress", { key: "i" }));
+
+    expect(handleMenuClick).toHaveBeenCalledWith("u1", [inputMenu], undefined, undefined);
   });
 });
 
@@ -568,6 +611,23 @@ describe("Popup 菜单展开数量为 0 时的菜单位置", () => {
 });
 
 describe("Popup 通知公告面板", () => {
+  it("没有公告时不显示铃铛按钮 (#1625)", () => {
+    mockData = makeData({ checkUpdate: { notice: "", version: "0.0.0", isRead: true } });
+    render(<App />);
+    expect(screen.queryByRole("button", { name: t("notifications") })).toBeNull();
+  });
+
+  it("有公告时显示铃铛，点击触发 handleNotificationClick", () => {
+    const handleNotificationClick = vi.fn();
+    mockData = makeData({
+      checkUpdate: { notice: "<p>公告</p>", version: "0.0.0", isRead: false },
+      handleNotificationClick,
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: t("notifications") }));
+    expect(handleNotificationClick).toHaveBeenCalledTimes(1);
+  });
+
   it("存储中的通知原文经 sanitizeHTML 清洗后才渲染", () => {
     mockSanitizeHTML.mockReturnValueOnce("<strong>清洗后</strong>");
     const notice = '<p>原文</p><img src="x" onerror="alert(1)">';

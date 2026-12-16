@@ -294,7 +294,6 @@ describe.concurrent("checkUrlMatch-1", () => {
     expect(checkUrlMatch("*")).toBeNull();
     expect(checkUrlMatch("*://*.example.com/*/*")).toEqual(["*", ".example.com", "*/*"]);
     expect(checkUrlMatch("*://*.example.com/*/*/*")).toEqual(["*", ".example.com", "*/*/*"]);
-    // expect(checkUrlMatch("*://*.example.com/*/**")).toEqual(["*", ".example.com", "*/*"]); // 实际操作pattern已被修正，不会有 **
     expect(checkUrlMatch("*://*/query?a=*")).toEqual(["*", "", "query?a=*"]);
   });
 
@@ -542,7 +541,6 @@ describe.concurrent("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     ]);
     const { matches, includeGlobs } = getApiMatchesAndGlobs(scriptUrlPatterns);
     // 可以是 "*://*/*" 或者 *://*.bilibili.com/* 或 (*://www.bilibili.com/* 及 *://live.bilibili.com/*)
-    // expect(matches).toEqual(["*://*/*"]);
     expect(matches.sort()).toEqual(["*://www.bilibili.com/*", "*://live.bilibili.com/*"].sort());
     // 忽略次序
     expect(includeGlobs.sort()).toEqual(

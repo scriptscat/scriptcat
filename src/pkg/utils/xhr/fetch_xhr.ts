@@ -165,9 +165,6 @@ export class FetchXHR {
 
       let responseOverrided: ReadableStream<Uint8Array<ArrayBufferLike>> | null = null;
 
-      // Storage buffers for different responseTypes
-      // const chunks: Uint8Array<ArrayBufferLike>[] = [];
-
       // From Chromium 105, you can start a request before you have the whole body available by using the Streams API.
       // https://developer.chrome.com/docs/capabilities/web-apis/fetch-streaming-requests?hl=en
       // -> TextDecoderStream
@@ -315,7 +312,6 @@ export class FetchXHR {
               if (done) {
                 if (streamDecoding) {
                   const data = textDecoder!.decode(); // flush trailing bytes
-                  // this.onDataReceived({ chunk: true, type: "text", data: data });
                   pushBuffer(data);
                 }
                 break;
@@ -334,7 +330,6 @@ export class FetchXHR {
           pushBuffer(buf);
           if (streamDecoding) {
             const data = textDecoder!.decode(); // flush trailing bytes
-            // this.onDataReceived({ chunk: true, type: "text", data: data });
             pushBuffer(data);
           }
         }

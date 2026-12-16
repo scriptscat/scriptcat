@@ -45,7 +45,13 @@ import {
   versionCompare,
   type ScriptProvider,
 } from "./usePopupData";
-import type { ScriptMenu, ScriptMenuItem, TPopupPageStatus } from "@App/app/service/service_worker/types";
+import type {
+  MenuClickEventInit,
+  ScriptMenu,
+  ScriptMenuItem,
+  TPopupPageStatus,
+} from "@App/app/service/service_worker/types";
+import { serializeMenuEvent } from "@App/pkg/utils/menu_event";
 import { ScriptIcon } from "@App/pages/options/routes/ScriptList/components";
 import PopupWarnings from "./PopupWarnings";
 import { SCRIPT_RUN_STATUS_RUNNING, SCRIPT_RUN_STATUS_ERROR } from "@App/app/repo/scripts";
@@ -65,17 +71,21 @@ export default function App() {
   // accessKey 键盘快捷键：基于全量脚本注册，确保对被截断/搜索过滤掉的脚本同样生效
   const { handleMenuClick, allScripts } = data;
   useEffect(() => {
-    const checkItems = new Map<string, { uuid: string; key: string; menus: ScriptMenuItem[] }>();
+    const checkItems = new Map<string, { uuid: string; key: string; menus: ScriptMenuItem[]; isInput: boolean }>();
     for (const script of allScripts) {
       const visibleMenus = getVisibleMenuItems(script.menus);
       for (const menuItem of visibleMenus) {
         const accessKey = menuItem.options?.accessKey;
         if (typeof accessKey === "string") {
-          const sameGroup = script.menus.filter((m) => m.groupKey === menuItem.groupKey);
+          const isInput = Boolean(menuItem.options?.inputType);
+          const sameGroup = script.menus.filter(
+            (m) => m.groupKey === menuItem.groupKey && Boolean(m.options?.inputType) === isInput
+          );
           checkItems.set(`${script.uuid}:${menuItem.groupKey}`, {
             uuid: script.uuid,
             key: accessKey.toUpperCase(),
             menus: sameGroup,
+            isInput,
           });
         }
       }
@@ -86,8 +96,8 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       if (target?.matches?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return;
       const keyUpper = e.key.toUpperCase();
-      checkItems.forEach(({ uuid, key, menus }) => {
-        if (keyUpper === key) void handleMenuClick(uuid, menus);
+      checkItems.forEach(({ uuid, key, menus, isInput }) => {
+        if (keyUpper === key) void handleMenuClick(uuid, menus, undefined, isInput ? undefined : serializeMenuEvent(e));
       });
     };
     document.addEventListener("keypress", listener);
@@ -136,16 +146,12 @@ export default function App() {
           </div>
         )}
         {/* 通知公告面板 */}
-        {data.showAlert && (
+        {data.showAlert && data.checkUpdate.notice && (
           <div className="px-4 py-2 border-b border-border bg-primary-light">
-            {data.checkUpdate.notice ? (
-              <div
-                className="text-xs text-foreground"
-                dangerouslySetInnerHTML={{ __html: sanitizeHTML(data.checkUpdate.notice) }}
-              />
-            ) : (
-              <div className="text-xs text-muted-foreground">{t("no_data")}</div>
-            )}
+            <div
+              className="text-xs text-foreground"
+              dangerouslySetInnerHTML={{ __html: sanitizeHTML(data.checkUpdate.notice) }}
+            />
           </div>
         )}
         {data.showSearch && <SearchBar value={data.searchQuery} onChange={data.handleSearch} />}
@@ -268,9 +274,12 @@ function Header({
       <HeaderIconButton aria-label={t("settings")} onClick={onOpenSettings}>
         <Settings className="w-4 h-4" />
       </HeaderIconButton>
-      <HeaderIconButton aria-label={t("notifications")} badge={hasUnreadNotice} onClick={onNotificationClick}>
-        <Bell className="w-4 h-4" />
-      </HeaderIconButton>
+      {/* 没有公告时点铃铛什么也看不到，直接不显示(#1625) */}
+      {checkUpdate.notice && (
+        <HeaderIconButton aria-label={t("notifications")} badge={hasUnreadNotice} onClick={onNotificationClick}>
+          <Bell className="w-4 h-4" />
+        </HeaderIconButton>
+      )}
       <MoreMenu
         onCreateScript={onCreateScript}
         onMenuCheckUpdate={onMenuCheckUpdate}
@@ -553,7 +562,7 @@ interface ScriptRowProps {
   onExcludeFromMatch?: (uuid: string) => void;
   onOnlyRunOnUrl?: (uuid: string) => void;
   onAllowUrl?: (uuid: string) => void;
-  onMenuClick: (uuid: string, menus: ScriptMenuItem[], inputValue?: any) => void;
+  onMenuClick: (uuid: string, menus: ScriptMenuItem[], inputValue?: any, event?: MenuClickEventInit) => void;
   onRun?: (uuid: string) => void;
   onStop?: (uuid: string) => void;
 }
@@ -604,9 +613,9 @@ function ScriptRow({
         key={menuItem.groupKey}
         icon={<MenuIcon className="w-3.5 h-3.5" />}
         title={menuItem.options?.title}
-        onClick={() => {
+        onClick={(e) => {
           const sameGroup = script.menus.filter((m) => m.groupKey === menuItem.groupKey && !m.options?.inputType);
-          onMenuClick(script.uuid, sameGroup);
+          onMenuClick(script.uuid, sameGroup, undefined, serializeMenuEvent(e.nativeEvent));
         }}
       >
         {menuItem.name}
@@ -795,7 +804,7 @@ function InputMenuItem({
   menuItem: ScriptMenuItem;
   allMenus: ScriptMenuItem[];
   uuid: string;
-  onMenuClick: (uuid: string, menus: ScriptMenuItem[], inputValue?: any) => void;
+  onMenuClick: (uuid: string, menus: ScriptMenuItem[], inputValue?: any, event?: MenuClickEventInit) => void;
 }) {
   const opts = menuItem.options!;
   const [value, setValue] = useState<string | number | boolean>(opts.inputDefaultValue ?? "");

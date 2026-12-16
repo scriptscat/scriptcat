@@ -131,6 +131,8 @@
   "mouse_wheel_scroll_sensitivity_description": "Moltiplicatore applicato allo scorrimento della rotellina del mouse.",
   "smooth_scrolling": "Scorrimento fluido",
   "smooth_scrolling_description": "Anima lo scorrimento dell'editor.",
+  "word_wrap": "A capo automatico",
+  "word_wrap_description": "Manda a capo le righe lunghe alla larghezza dell'editor invece di scorrere in orizzontale.",
   "editor_config_description": "Configura tramite compilerOptions. Vedi",
   "editor_type_definition_description": "Puoi personalizzare le tue definizioni di tipo: l'editor degli script le caricherà automaticamente",
   "eslint_rules_reset": "Regole ESLint ripristinate",

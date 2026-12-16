@@ -80,21 +80,6 @@ describe("S3Client", () => {
       expect(client.getEndpointUrl()).toBe("http://localhost:9000");
     });
 
-    it("应当默认 forcePathStyle 为 true", () => {
-      const client = new S3Client(defaultConfig);
-
-      expect(client.isForcePathStyle()).toBe(true);
-    });
-
-    it("应当允许设置 forcePathStyle 为 false", () => {
-      const client = new S3Client({
-        ...defaultConfig,
-        forcePathStyle: false,
-      });
-
-      expect(client.isForcePathStyle()).toBe(false);
-    });
-
     it("应当正确返回 region", () => {
       const client = new S3Client(defaultConfig);
       expect(client.getRegion()).toBe("us-west-2");

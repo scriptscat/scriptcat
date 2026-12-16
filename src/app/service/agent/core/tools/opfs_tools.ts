@@ -99,7 +99,7 @@ export function setCreateBlobUrlFn(fn: CreateBlobUrlFn): void {
 
 /** 根据文件扩展名推断 MIME 类型（仅用于元数据，文本/二进制判断由 isText 负责） */
 export function guessMimeType(path: string): string {
-  const ext = path.split(".").pop()?.toLowerCase() || "";
+  const ext = path.split(".").pop()!.toLowerCase();
   const map: Record<string, string> = {
     txt: "text/plain",
     md: "text/markdown",

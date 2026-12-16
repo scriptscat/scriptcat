@@ -354,7 +354,6 @@ export const createProxyContext = <const Context extends GMWorldContext>(
   context: any,
   roots: RealmRoots = { realmGlobal: global, hostWindow: window }
 ): Context => {
-  // let withContext: Context | undefined | { [key: string]: any } = undefined;
   // 为避免做成混乱。 ScriptCat脚本中 self, globalThis, parent 为固定值不能修改
 
   const { sharedInitCopy, eventKeys } =

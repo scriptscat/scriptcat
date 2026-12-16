@@ -288,14 +288,20 @@ export class ScriptService {
   }
 
   // 直接通过code静默安装脚本
-  async installByCode(param: { uuid: string; code: string; upsertBy: InstallSource }) {
+  async installByCode(
+    param: { uuid: string; code: string; upsertBy: InstallSource },
+    options?: { skipUpdateCacheReconcile?: boolean }
+  ) {
     const { code, upsertBy, uuid } = param;
     const { script } = await prepareScriptByCode(code, "", uuid, true);
-    await this.installScript({
-      script,
-      code,
-      upsertBy,
-    });
+    await this.installScript(
+      {
+        script,
+        code,
+        upsertBy,
+      },
+      options
+    );
     return script;
   }
 
@@ -312,7 +318,10 @@ export class ScriptService {
   }
 
   // 安装脚本 / 更新脚本
-  async installScript(param: TScriptInstallParam): Promise<TScriptInstallReturn> {
+  async installScript(
+    param: TScriptInstallParam,
+    options?: { skipUpdateCacheReconcile?: boolean }
+  ): Promise<TScriptInstallReturn> {
     param.upsertBy = param.upsertBy || "user";
     const { script, upsertBy, createtime, updatetime } = param;
     // 删 storage cache
@@ -418,6 +427,15 @@ export class ScriptService {
       // 广播一下
       // Runtime 会负责更新 CompiledResource
       this.publishInstallScript(script, { update, upsertBy });
+      if (!options?.skipUpdateCacheReconcile) {
+        // 批量更新页的检查结果只是内存缓存,不会随安装自动变化,这里按新写入的脚本对账;
+        // 缓存对账失败不能把已写库并广播的安装报成失败
+        try {
+          this.scriptUpdateCheck.reconcileInstalledScript(script, param.code);
+        } catch (e) {
+          logger.error("reconcile batch update cache failed", Logger.E(e));
+        }
+      }
 
       // 传回(由后台控制的)实际更新时间，让 editor 中的script能保持正确的更新时间
       return { update, updatetime: script.updatetime };
@@ -922,6 +940,7 @@ export class ScriptService {
     opts: {
       MIN_DELAY: number;
       MAX_DELAY: number;
+      checkType?: TCheckScriptUpdateOption["checkType"];
     }
   ) {
     // 检查更新有无
@@ -929,7 +948,18 @@ export class ScriptService {
     // 更新 checktime 并返回 script资料列表
     const scripts = await this.scriptDAO.updates(uuids, { checktime: Date.now() });
     const checkScripts = scripts.filter((script) => script && typeof script === "object" && script.checkUpdateUrl);
-    if (checkScripts.length === 0) return [];
+    const checkTypeLabel = opts.checkType ? { checkType: opts.checkType } : {};
+    if (checkScripts.length === 0) {
+      this.logger.info("check script updates finished", {
+        ...checkTypeLabel,
+        total: 0,
+        found: 0,
+        failed: 0,
+        noUpdate: 0,
+        aborted: false,
+      });
+      return [];
+    }
     const n = checkScripts.length;
     let i = 0;
     const { MIN_DELAY, MAX_DELAY } = opts;
@@ -966,16 +996,35 @@ export class ScriptService {
       }, CHECK_UPDATE_TIMEOUT_MS);
     });
 
+    const foundScripts: string[] = [];
+    const failedScripts: string[] = [];
+    let noUpdate = 0;
     await Promise.race([
       timeoutPromise,
       Promise.allSettled(
         (uuids as string[]).map(async (uuid, _idx) => {
           const script = scripts[_idx];
-          const res =
-            !script || script.uuid !== uuid || !checkScripts.includes(script)
-              ? false
-              : await this._checkUpdateAvailable(script, delayFn, abortController.signal);
-          if (!res) return false;
+          if (!script || script.uuid !== uuid || !checkScripts.includes(script)) return false;
+          let res: Awaited<ReturnType<ScriptService["_checkUpdateAvailable"]>>;
+          try {
+            res = await this._checkUpdateAvailable(script, delayFn, abortController.signal);
+          } catch (e) {
+            // 超时中止引发的取消不计入 failed，归到 unfinished
+            if (!abortController.signal.aborted) {
+              failedScripts.push(script.name);
+            }
+            throw e;
+          }
+          if (!res) {
+            if (!abortController.signal.aborted) {
+              noUpdate++;
+            }
+            return false;
+          }
+          if (abortController.signal.aborted) {
+            return false;
+          }
+          foundScripts.push(script.name);
           results.set(uuid, res);
           return res;
         })
@@ -983,6 +1032,24 @@ export class ScriptService {
         clearTimeout(timeoutId);
       }),
     ]);
+    const aborted = abortController.signal.aborted;
+    const foundList = [...foundScripts];
+    const failedList = [...failedScripts];
+    const found = foundList.length;
+    const failed = failedList.length;
+    const unfinished = Math.max(0, n - found - failed - noUpdate);
+    // 自动检查没有界面反馈，留一条汇总日志方便排查（#1899）；超时中止时未完成项单列 unfinished，不误计入 noUpdate
+    this.logger.info("check script updates finished", {
+      ...checkTypeLabel,
+      total: n,
+      found,
+      failed,
+      noUpdate,
+      aborted,
+      ...(unfinished > 0 ? { unfinished } : {}),
+      ...(foundList.length > 0 ? { foundScripts: foundList } : {}),
+      ...(failedList.length > 0 ? { failedScripts: failedList } : {}),
+    });
     return [...results.values()];
   }
 
@@ -1214,6 +1281,12 @@ export class ScriptService {
       return true;
     });
 
+    this.logger.info("check script updates start", {
+      checkType: opts.checkType,
+      total: checkScripts.length,
+      scripts: checkScripts.map((script) => script.name),
+    });
+
     const checkDelay =
       opts?.checkType === "user"
         ? {
@@ -1227,7 +1300,7 @@ export class ScriptService {
 
     const checkScriptsResult = await this.checkUpdatesAvailable(
       checkScripts.map((script) => script.uuid),
-      checkDelay
+      { ...checkDelay, checkType: opts.checkType }
     );
     const checkResults = [];
     const slienceUpdates = [];
@@ -1474,10 +1547,6 @@ export class ScriptService {
     return this.normalizeScriptSortTask;
   }
 
-  async getScriptAndCode(uuid: string) {
-    return this.scriptDAO.getAndCode(uuid);
-  }
-
   // 脚本排序，after为排序后的uuid列表
   async sortScript({ after }: { before: string[]; after: string[] }) {
     return stackAsyncTask(CLOUD_SYNC_QUEUE_KEY, async () => {
@@ -1677,7 +1746,10 @@ export class ScriptService {
       for (const uuid of set) {
         const entry = data.get(uuid);
         try {
-          await this.installByCode({ uuid, code: entry!.newCode, upsertBy: "user" });
+          await this.installByCode(
+            { uuid, code: entry!.newCode, upsertBy: "user" },
+            { skipUpdateCacheReconcile: true }
+          );
           res.push({
             uuid,
             success: true,
@@ -1692,7 +1764,7 @@ export class ScriptService {
           });
         }
       }
-      if (this.scriptUpdateCheck.cacheFull?.list) {
+      if (updated.size > 0 && this.scriptUpdateCheck.cacheFull?.list) {
         this.scriptUpdateCheck.cacheFull = {
           ...this.scriptUpdateCheck.cacheFull,
           list: this.scriptUpdateCheck.cacheFull.list.filter((entry) => {
@@ -1721,8 +1793,8 @@ export class ScriptService {
 
     this.group.on("getAllScripts", this.getAllScripts.bind(this));
     this.group.on("getInstallInfo", this.getInstallInfo);
-    this.group.on("install", this.installScript.bind(this));
-    // 消息层会把 IGetSender 作为第二参传入，不能直接 bind：否则 sender 会落进 deleteBy
+    // 消息层会把 IGetSender 作为第二参传入，不能直接 bind：否则 sender 会落进内部 options / deleteBy
+    this.group.on("install", (param: TScriptInstallParam) => this.installScript(param));
     this.group.on("deletes", (uuids: string[]) => this.deleteScripts(uuids));
     this.group.on("purges", this.purgeScripts.bind(this));
     this.group.on("restores", this.restoreScripts.bind(this));
@@ -1743,7 +1815,9 @@ export class ScriptService {
     this.group.on("sortScript", this.sortScript.bind(this));
     this.group.on("pinToTop", this.pinToTop.bind(this));
     this.group.on("importByUrl", this.importByUrl.bind(this));
-    this.group.on("installByCode", this.installByCode.bind(this));
+    this.group.on("installByCode", (param: { uuid: string; code: string; upsertBy: InstallSource }) =>
+      this.installByCode(param)
+    );
     this.group.on("setCheckUpdateUrl", this.setCheckUpdateUrl.bind(this));
     this.group.on("updateMetadata", this.updateMetadata.bind(this));
     this.group.on("getBatchUpdateRecordLite", this.getBatchUpdateRecordLite.bind(this));

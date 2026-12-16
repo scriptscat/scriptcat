@@ -131,6 +131,8 @@
   "mouse_wheel_scroll_sensitivity_description": "마우스 휠 스크롤 양에 적용할 배율입니다.",
   "smooth_scrolling": "부드러운 스크롤",
   "smooth_scrolling_description": "에디터 스크롤에 애니메이션을 적용합니다.",
+  "word_wrap": "자동 줄 바꿈",
+  "word_wrap_description": "긴 줄을 가로 스크롤 대신 에디터 너비에서 줄 바꿈합니다.",
   "editor_config_description": "compilerOptions를 통해 설정할 수 있습니다. 참고:",
   "editor_type_definition_description": "직접 타입 정의를 사용자 지정할 수 있으며, 스크립트 에디터가 이 타입 정의를 자동으로 불러옵니다",
   "eslint_rules_reset": "ESLint 규칙이 초기화되었습니다",

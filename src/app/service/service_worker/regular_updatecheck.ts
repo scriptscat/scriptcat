@@ -101,6 +101,7 @@ export const onRegularUpdateCheckAlarm = async (
   if (targetWhen - ALARM_TRIGGER_WINDOW_MS > now) return null; // 已检查过了（alarm触发了）
   const storeTime = Math.floor(now / 2) * 2; // 双数
   await setCheckupdateScriptLasttime(storeTime, script.logger); // 双数值：alarm触发了，但不知道有没有真的检查好（例如中途浏览器关了）
+  script.logger.info("regular update check triggered", { cycleSeconds: updateCycleSecond });
   const res = await script.checkScriptUpdate({ checkType: "system" });
   try {
     if (subscribe) {

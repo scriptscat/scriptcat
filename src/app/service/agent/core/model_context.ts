@@ -91,15 +91,6 @@ export function getInputTokenBudget(config: AgentModelConfig): number {
   return Math.max(0, contextWindow - getReservedOutputTokens(config) - safetyMargin);
 }
 
-/** 根据模型名称推断上下文窗口大小（不考虑用户配置） */
-export function inferContextWindow(model: string): number {
-  const modelLower = model.toLowerCase();
-  for (const [prefix, size] of MODEL_CONTEXT_PREFIXES) {
-    if (modelLower.startsWith(prefix)) return size;
-  }
-  return DEFAULT_CONTEXT_WINDOW;
-}
-
 // 允许的 token 数上限：远超已知最大模型（Gemini/GPT-4.1 约 1M），为未来更大模型留余量，
 // 同时拒绝明显异常的值（Infinity、Number.MAX_SAFE_INTEGER 等）
 const MAX_REASONABLE_TOKEN_LIMIT = 10_000_000;

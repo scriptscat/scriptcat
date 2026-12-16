@@ -31,7 +31,8 @@ describe("ExternalAccessBanner 外部接入安装横幅", () => {
 
   it("更新态使用更新文案", () => {
     render(<ExternalAccessBanner contentHash="hash" source="raw code" isUpdate={true} />);
-    // 更新横幅存在（文案随语言变化，只断言 testid 渲染）。
-    expect(screen.getByTestId("external-access-install-banner")).toBeInTheDocument();
+    expect(screen.getByTestId("external-access-install-banner")).toHaveTextContent(
+      "通过「外部接入」请求更新此脚本 —— 需你决定。"
+    );
   });
 });

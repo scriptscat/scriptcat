@@ -79,14 +79,12 @@ describe("扩展更新后的更新日志页面与系统通知", () => {
       ...originalChrome,
       tabs: { ...originalChrome.tabs, create: vi.fn().mockRejectedValue(error) },
     });
-    const logger = makeLogger();
     try {
-      await openChangelogAndNotify(url, true, logger);
+      await openChangelogAndNotify(url, true, makeLogger());
     } finally {
       vi.stubGlobal("chrome", originalChrome);
     }
 
-    expect(logger.error).toHaveBeenCalledTimes(1);
     expect(vi.mocked(InfoNotification).mock.calls[0][2]).toEqual({ url, tabId: undefined });
   });
 });

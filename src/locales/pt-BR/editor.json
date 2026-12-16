@@ -131,6 +131,8 @@
   "mouse_wheel_scroll_sensitivity_description": "Multiplicador aplicado ao delta de rolagem da roda do mouse.",
   "smooth_scrolling": "Rolagem suave",
   "smooth_scrolling_description": "Anima a rolagem do editor.",
+  "word_wrap": "Quebra de linha",
+  "word_wrap_description": "Quebra linhas longas na largura do editor em vez de rolar horizontalmente.",
   "editor_config_description": "Configure via compilerOptions. Veja",
   "editor_type_definition_description": "Você pode personalizar suas próprias definições de tipos, e o editor de script carregará automaticamente essas definições",
   "eslint_rules_reset": "Regras do ESLint redefinidas",

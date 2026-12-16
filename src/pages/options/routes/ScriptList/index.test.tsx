@@ -300,6 +300,35 @@ describe("回收站关闭时的删除提示", () => {
   });
 });
 
+// 配置未加载完成时（useSystemConfig 返回 undefined）无法确认回收站状态，
+// 不能默认当作开启而弹出可能必然失败的撤销按钮（#1621）。
+describe("回收站配置未加载完成时的删除提示", () => {
+  it("只提示删除成功，不出现撤销按钮", async () => {
+    get.mockImplementation((key: string) => (key === "trash_enabled" ? new Promise(() => {}) : Promise.resolve(30)));
+    mockScriptData.scriptList = [
+      {
+        uuid: "u1",
+        name: "TestScript",
+        namespace: "",
+        metadata: {},
+        type: SCRIPT_TYPE_NORMAL,
+        status: SCRIPT_STATUS_ENABLE,
+        sort: 0,
+        runStatus: SCRIPT_RUN_STATUS_COMPLETE,
+        createtime: 0,
+        checktime: 0,
+      },
+    ];
+    render(<ScriptList />, { wrapper: MemoryRouter });
+
+    fireEvent.click(screen.getByText("trigger-delete"));
+
+    await waitFor(() => expect(notify.success).toHaveBeenCalled());
+    expect(notify.success).toHaveBeenCalledWith(t("delete_success"), { description: "TestScript" });
+    expect(notify.success).not.toHaveBeenCalledWith(t("script:trash_moved_single"), expect.anything());
+  });
+});
+
 describe("脚本列表用户配置弹窗", () => {
   it("行内预加载后深链打开应复用同一份脚本值", async () => {
     mockScriptData.scriptList = [

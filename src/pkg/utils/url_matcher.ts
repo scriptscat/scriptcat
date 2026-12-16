@@ -481,7 +481,6 @@ export const getApiMatchesAndGlobs = (scriptUrlPatterns: URLRuleEntry[]) => {
         let m: RegExpExecArray | null = null;
         if ((m = /^([-_a-z0-9.:*?]+)$/.exec(globPattern))) {
           // 非网域的简单 globPattern (*apple*, *apple.com*)
-          // globPattern = globPattern;
           regConvFallback = true;
         } else if ((m = /^([-a-z*?]+):\/\/([-_a-z0-9.:*?]+)(\/|$)/.exec(globPattern))) {
           // 简单 globPattern, 提取网域 ( *://www.google.com/search?q=*, https://www.apple.com/page=?1&g= )

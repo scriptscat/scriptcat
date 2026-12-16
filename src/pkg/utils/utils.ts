@@ -378,18 +378,6 @@ export function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-/*
-export function blobToText(blob: Blob): Promise<string | null> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onloadend = function () {
-      resolve(<string>this.result);
-    };
-    reader.readAsText(blob);
-  });
-}
-*/
-
 export function base64ToBlob(dataURI: string) {
   const mimeString = dataURI.split(",")[0].split(":")[1].split(";")[0];
   const byteString = atob(dataURI.split(",")[1]);

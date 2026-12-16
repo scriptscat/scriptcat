@@ -131,6 +131,8 @@
   "mouse_wheel_scroll_sensitivity_description": "Множитель для величины прокрутки колесом мыши.",
   "smooth_scrolling": "Плавная прокрутка",
   "smooth_scrolling_description": "Анимировать прокрутку редактора.",
+  "word_wrap": "Перенос строк",
+  "word_wrap_description": "Переносить длинные строки по ширине редактора вместо горизонтальной прокрутки.",
   "editor_config_description": "Настройте через compilerOptions. Документация:",
   "editor_type_definition_description": "Вы можете настроить собственные определения типов, которые редактор скриптов будет автоматически загружать",
   "eslint_rules_reset": "Правила ESLint сброшены",

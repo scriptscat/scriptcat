@@ -58,18 +58,6 @@ export function getTextContent(content: MessageContent): string {
 }
 
 /**
- * 将 MessageContent 统一为 ContentBlock[]
- * - string: 转为 [{ type: "text", text }]
- * - ContentBlock[]: 原样返回
- */
-export function normalizeContent(content: MessageContent): ContentBlock[] {
-  if (typeof content === "string") {
-    return content ? [{ type: "text", text: content }] : [];
-  }
-  return content;
-}
-
-/**
  * 类型守卫：判断 content 是否为 ContentBlock[]
  */
 export function isContentBlocks(content: MessageContent): content is ContentBlock[] {

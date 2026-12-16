@@ -127,10 +127,14 @@ declare function GM_getResourceText(name: string): string | undefined;
 /** Get a URL (data: or blob:) for a `@resource` by name. */
 declare function GM_getResourceURL(name: string, isBlobUrl?: boolean): string | undefined;
 
-/** Register a menu command in the ScriptCat popup. */
+/**
+ * Register a menu command in the ScriptCat popup.
+ * Plain menus pass a synthetic `MouseEvent` or `KeyboardEvent` to `listener`;
+ * input menus (`inputType` set) pass the user's input value.
+ */
 declare function GM_registerMenuCommand(
   name: string,
-  listener?: (inputValue?: any) => void,
+  listener?: (inputValueOrEvent?: any) => void,
   options_or_accessKey?:
     | {
         id?: number | string;
@@ -151,11 +155,11 @@ declare function GM_unregisterMenuCommand(id: number): void;
 
 /**
  * Register a menu item with an input field, allowing the user to enter a value.
- * The callback receives the user's input.
+ * The callback receives the user's input when `inputType` is set, or a synthetic `MouseEvent` / `KeyboardEvent` otherwise.
  */
 declare function CAT_registerMenuInput(
   name: string,
-  listener?: (inputValue?: any) => void,
+  listener?: (inputValueOrEvent?: any) => void,
   options_or_accessKey?:
     | {
         id?: number | string;
@@ -299,10 +303,14 @@ declare const GM: {
   /** Get a URL for a `@resource`. */
   getResourceURL(name: string, isBlobUrl?: boolean): Promise<string | undefined>;
 
-  /** Register a menu command. */
+  /**
+   * Register a menu command.
+   * Plain menus pass a synthetic `MouseEvent` or `KeyboardEvent` to `listener`;
+   * input menus (`inputType` set) pass the user's input value.
+   */
   registerMenuCommand(
     name: string,
-    listener?: (inputValue?: any) => void,
+    listener?: (inputValueOrEvent?: any) => void,
     options_or_accessKey?:
       | {
           id?: number | string;
@@ -538,6 +546,7 @@ declare namespace GMTypes {
     domain?: string;
     path?: string;
     secure?: boolean;
+    sameSite?: Cookie["sameSite"];
     session?: boolean;
     httpOnly?: boolean;
     expirationDate?: number;

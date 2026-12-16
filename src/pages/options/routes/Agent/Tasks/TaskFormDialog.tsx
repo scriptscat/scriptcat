@@ -17,7 +17,7 @@ import { Textarea } from "@App/pages/components/ui/textarea";
 import { Switch } from "@App/pages/components/ui/switch";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@App/pages/components/ui/select";
 import type { AgentTask, AgentModelConfig } from "@App/app/service/agent/core/types";
-import { nextRunText } from "./cron";
+import { nextRunText } from "@App/pkg/utils/cron";
 
 // 在联合类型每个分支上分别 Omit，保留 internal/event 各自的专有字段
 type DistributiveOmit<T, K extends keyof any> = T extends unknown ? Omit<T, K> : never;

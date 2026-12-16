@@ -127,14 +127,30 @@ describe("Semaphore", () => {
   });
 
   // 不用 it.concurrent：spy 全局 console.warn，并发执行会污染其它用例
-  it("double release 输出警告", () => {
+  it("double release 不破坏信号量并发上限", async () => {
     const sem = new Semaphore(1);
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const order: number[] = [];
 
-    sem.release();
-    expect(warnSpy).toHaveBeenCalledWith("Semaphore double release detected");
+    try {
+      // 多余的 release 不得凭空释放槽位
+      sem.release();
 
-    warnSpy.mockRestore();
+      await sem.acquire();
+      order.push(1);
+      const blocked = sem.acquire().then(() => {
+        order.push(2);
+      });
+
+      await Promise.resolve();
+      expect(order).toEqual([1]);
+
+      sem.release();
+      await blocked;
+      expect(order).toEqual([1, 2]);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
 
