@@ -344,6 +344,21 @@ describe("ResourceService - getResource", () => {
     expect(updateResource).toHaveBeenCalledWith("new-script", expect.objectContaining({ url }), "require", oldResource);
     expect(res).toBe(updatedResource);
   });
+
+  it("forceUpdate 拉取失败且无有效旧资源时应返回 undefined 而非空占位", async () => {
+    const url = "file:///tmp/missing-force.js";
+    const emptyResource: Resource = {
+      ...resourceModel(url, ""),
+      contentType: "",
+      base64: "",
+    };
+    vi.spyOn(service, "getResourceModel").mockResolvedValue(undefined);
+    vi.spyOn(service, "updateResource").mockResolvedValue(emptyResource);
+
+    const res = await service.getResource("new-script", url, "require", true);
+
+    expect(res).toBeUndefined();
+  });
 });
 
 describe("ResourceService - getResourceByTypes", () => {
@@ -409,6 +424,49 @@ describe("ResourceService - getResourceByTypes", () => {
     expect(resourceByType.require[sharedKey]).toBe(requireResource);
     expect(resourceByType["require-css"][sharedKey]).toBe(cssResource);
     expect(resourceByType.resource[sharedKey]).toBe(namedResource);
+  });
+
+  it("file:/// 资源拉取失败时不返回空占位记录，但仍在 DAO 中记录占位 (#1902)", async () => {
+    const url = "file:///D:/dev/m3u8_detector.user.js";
+    vi.spyOn(service, "createResourceByUrlFetch").mockRejectedValue(
+      new Error("resource fetch failed: Failed to fetch")
+    );
+    const loggerError = vi.spyOn(service.logger, "error").mockImplementation(() => {});
+
+    try {
+      const script = normalScript("script-file-fail", { require: [url] });
+      // 首次拉取失败（无旧缓存）
+      const [first] = await service.getResourceByTypes(script, ["require"]);
+      expect(first).toEqual({});
+      const stored = await service.resourceDAO.get(url);
+      expect(stored?.contentType).toBe("");
+
+      // 再次拉取失败（DAO 已有空占位缓存，file:/// 仍会重试）
+      const [second] = await service.getResourceByTypes(script, ["require"]);
+      expect(second).toEqual({});
+    } finally {
+      loggerError.mockRestore();
+    }
+  });
+
+  it("首次未缓存的远程资源拉取失败时也不应返回空占位记录", async () => {
+    const url = "https://example.com/unreachable-first-try.js";
+    vi.spyOn(service, "createResourceByUrlFetch").mockRejectedValue(
+      new Error("resource fetch failed: Failed to fetch")
+    );
+    const loggerError = vi.spyOn(service.logger, "error").mockImplementation(() => {});
+
+    try {
+      const [res] = await service.getResourceByTypes(normalScript("script-remote-fail", { require: [url] }), [
+        "require",
+      ]);
+
+      expect(res).toEqual({});
+      const stored = await service.resourceDAO.get(url);
+      expect(stored?.contentType).toBe("");
+    } finally {
+      loggerError.mockRestore();
+    }
   });
 });
 

@@ -84,7 +84,8 @@ export class ResourceService {
     const oldResource = await this.getResourceModel(u);
 
     if (forceUpdate) {
-      return this.updateResource(uuid, u, type, oldResource);
+      const updated = await this.updateResource(uuid, u, type, oldResource);
+      return updated?.contentType ? updated : undefined;
     }
 
     if (!oldResource) {
@@ -102,7 +103,8 @@ export class ResourceService {
       oldResource.updatetime <= Date.now() - RESOURCE_CACHE_TTL_MS;
 
     if (shouldUpdate) {
-      return this.updateResource(uuid, u, type, oldResource);
+      const updated = await this.updateResource(uuid, u, type, oldResource);
+      return updated?.contentType ? updated : undefined;
     }
 
     // TTL 命中：内容无需重新下载，但仍要登记当前脚本对该资源的引用。
@@ -188,8 +190,8 @@ export class ResourceService {
                 freshResource = await this.updateResource(uuid, u, type, oldResources);
                 // 没有 oldResources 时，下载资源失败还是会生成一个空 Resource，避免重复尝试失败的下载
               }
-              if (freshResource) {
-                // 空资源也储存一下，确保 resourceDAO 的记录和 script 的 resourceValue 记录一致
+              // 下载失败写入的空占位记录(contentType === "")仅用于缓存去重，不应作为有效资源返回给调用方(#1902)
+              if (freshResource?.contentType) {
                 ret[resourceKey] = freshResource;
               }
             }

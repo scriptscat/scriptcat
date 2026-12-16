@@ -994,6 +994,8 @@ describe("getScriptsForTab 附加边界场景", () => {
     const mockResourceService = {
       getScriptResourceValue: vi.fn().mockResolvedValue({}),
       getScriptResourceValueByType: vi.fn().mockResolvedValue({ require: {}, "require-css": {}, resource: {} }),
+      getResourceModel: vi.fn().mockResolvedValue(undefined),
+      updateResource: vi.fn().mockResolvedValue(undefined),
     };
     const mockValueService = { getScriptValue: vi.fn().mockResolvedValue({}) };
 
@@ -1009,6 +1011,7 @@ describe("getScriptsForTab 附加边界场景", () => {
       scriptRes,
       compiledResource,
       mockCompiledResourceDAO,
+      mockResourceService,
       mockScriptDAO,
       mockScriptCodeDAO,
       mockSystemConfig,
@@ -1067,6 +1070,92 @@ describe("getScriptsForTab 附加边界场景", () => {
 
     const result = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: undefined });
     expect(result).toBeNull();
+  });
+
+  it("file:/// 资源首次读取失败未进入缓存时，后续刷新失败不污染缓存，恢复可读后可热加载", async () => {
+    const localRequireUrl = "file:///tmp/dev-helper.js";
+    const localResourceUrl = "file:///tmp/dev-data.txt";
+    const { runtime, script, scriptRes, mockResourceService } = createFullContext({
+      metadata: {
+        match: ["https://www.example.com/*"],
+        require: [localRequireUrl],
+        resource: [`data ${localResourceUrl}`],
+        grant: ["GM_getResourceText"],
+      },
+    });
+    await runtime.applyScriptMatchInfo(scriptRes);
+
+    const getScriptsSpy = vi
+      .spyOn(chrome.userScripts as any, "getScripts")
+      .mockResolvedValue([{ id: script.uuid, js: [{ code: "" }] }]);
+    const updateUserscriptsSpy = vi.spyOn(chrome.userScripts, "update").mockResolvedValue(undefined);
+
+    try {
+      // 首次构建缓存时 file:/// 读取失败，getScriptResourceValueByType 不返回空占位
+      mockResourceService.getScriptResourceValueByType.mockResolvedValue({
+        require: {},
+        "require-css": {},
+        resource: {},
+      });
+      // 首次刷新仍失败（返回空占位），不应污染缓存也不应触发 userScripts.update
+      mockResourceService.updateResource.mockImplementation(async (_uuid, u, type) => ({
+        url: u.url,
+        content: "",
+        contentType: "",
+        base64: "",
+        hash: { md5: "", sha1: "", sha256: "", sha384: "", sha512: "" },
+        link: { [script.uuid]: true },
+        type,
+        createtime: 1000,
+        updatetime: 1000,
+      }));
+
+      const firstLoad = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: 0 });
+      expect(firstLoad).not.toBeNull();
+      const firstList = [...firstLoad!.injectScriptList, ...firstLoad!.contentScriptList];
+      expect(firstList).toHaveLength(1);
+      expect(firstList[0].resource.data).toBeUndefined();
+      expect(updateUserscriptsSpy).not.toHaveBeenCalled();
+
+      // 后续本地文件恢复可读，命中 pageLoadCaches 时应刷新并热加载 @require 与 @resource
+      mockResourceService.updateResource.mockImplementation(async (_uuid, u, type) =>
+        type === "require"
+          ? {
+              url: u.url,
+              content: "window.devHelper = true;",
+              contentType: "application/javascript",
+              base64: "data:application/javascript;base64,d2luZG93LmRldkhlbHBlciA9IHRydWU7",
+              hash: { md5: "m1", sha1: "", sha256: "", sha384: "", sha512: "sha512-require" },
+              link: { [script.uuid]: true },
+              type,
+              createtime: 1000,
+              updatetime: 2000,
+            }
+          : {
+              url: u.url,
+              content: "hello-local",
+              contentType: "text/plain",
+              base64: "data:text/plain;base64,aGVsbG8tbG9jYWw=",
+              hash: { md5: "m2", sha1: "", sha256: "", sha384: "", sha512: "sha512-resource" },
+              link: { [script.uuid]: true },
+              type,
+              createtime: 1000,
+              updatetime: 2000,
+            }
+      );
+
+      const secondLoad = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: 0 });
+      expect(secondLoad).not.toBeNull();
+      const secondList = [...secondLoad!.injectScriptList, ...secondLoad!.contentScriptList];
+      expect(secondList).toHaveLength(1);
+      expect(secondList[0].resource.data?.content).toBe("hello-local");
+      expect(updateUserscriptsSpy).toHaveBeenCalledTimes(1);
+      const updatedScripts = updateUserscriptsSpy.mock.calls[0][0] as Array<{ js?: Array<{ code?: string }> }>;
+      expect(updatedScripts[0].js?.[0].code).toContain("window.devHelper = true;");
+    } finally {
+      getScriptsSpy.mockRestore();
+      updateUserscriptsSpy.mockRestore();
+    }
   });
 
   it("noframes 脚本在 frameId 非 0（子框架请求）时被过滤，返回 null", async () => {

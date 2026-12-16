@@ -353,6 +353,10 @@ export class SynchronizeService {
     const ret: ResourceBackup[] = [];
     for (const key of Object.keys(resource)) {
       const resourceValue = resource[key];
+      // 跳过下载失败的空占位记录或无内容的条目，避免写入无效备份项(#1902)
+      if (!resourceValue.contentType || (!resourceValue.content && !resourceValue.base64)) {
+        continue;
+      }
       ret.push({
         meta: {
           name: this.getUrlName(resourceValue.url),
