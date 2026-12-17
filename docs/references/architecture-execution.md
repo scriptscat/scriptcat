@@ -45,7 +45,10 @@ patterns and registers the compiled payload (the `scripting` bundle) with `chrom
 registration. At document time the content/inject pair
 ([`script_runtime.ts`](../../src/app/service/content/script_runtime.ts),
 [`exec_script.ts`](../../src/app/service/content/exec_script.ts)) evaluates the compiled function with the GM
-context.
+context. `@run-at` is enforced on this side by `scheduleScriptExec`
+([`utils.ts`](../../src/app/service/content/utils.ts)) rather than by the browser's `runAt`: a registered script's
+`window[flag]` only appears after the browser's `runAt`, so the scheduler lets it through at once, while a
+delivered script has no registration and relies on the scheduler alone.
 
 ### Path B — Background scripts → Offscreen → Sandbox
 
