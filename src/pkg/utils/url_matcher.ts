@@ -466,6 +466,11 @@ export const getApiMatchesAndGlobs = (scriptUrlPatterns: URLRuleEntry[]) => {
     const m = glob ? /^([-a-z*?]+):\/\/([-_a-z0-9.:*?]+)(\/|$)/.exec(glob) : null;
     if (m) {
       addGlob(`${m[1]}://${m[2]}/*`);
+      // 正则到网域就结束（没要求紧跟 /）时，网址在网域后还可以带 :端口，而上面的 glob 要求网域后紧跟 /，
+      // 会漏掉这类网址。网域以通配符结尾时表达不出"可选端口"，只能放宽为任意后缀
+      if (m[3] === "") {
+        addGlob(`${m[1]}://${m[2]}${/[*?]$/.test(m[2]) ? "" : ":"}*/*`);
+      }
     } else {
       regexUnbounded = true;
     }

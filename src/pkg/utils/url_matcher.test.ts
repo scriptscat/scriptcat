@@ -572,6 +572,25 @@ describe.concurrent("getApiMatchesAndGlobs-3 （正则 @include 的收窄）", (
   });
 
   it.concurrent.each([
+    ["网域结尾（没要求紧跟 /）", "/^https?:\\/\\/sitea\\.test/", ["http*://sitea.test/*", "http*://sitea.test:*/*"]],
+    ["网域以字符类结尾", "/^https?:\\/\\/example\\.com[:]/", ["http*://example.com?/*", "http*://example.com?*/*"]],
+  ])("[A] 正则到网域就结束（%s）时补上带端口的变体：网址在网域后还可能带 :端口", (_label, regex, globs) => {
+    const result = getApiMatchesAndGlobs(extractUrlPatterns([`// @include         ${regex}`]));
+
+    expect(result).toEqual({ matches: [PLACEHOLDER_MATCH_PATTERN], includeGlobs: globs, regexUnbounded: false });
+  });
+
+  it.concurrent("[A] 正则要求网域后紧跟 / 时不补端口：这类正则本身不匹配带端口的网址", () => {
+    const result = getApiMatchesAndGlobs(extractUrlPatterns(["// @include         /^https?:\\/\\/sitea\\.test\\//"]));
+
+    expect(result).toEqual({
+      matches: [PLACEHOLDER_MATCH_PATTERN],
+      includeGlobs: ["http*://sitea.test/*"],
+      regexUnbounded: false,
+    });
+  });
+
+  it.concurrent.each([
     ["没有 scheme 的局部正则", "/live\\.bilibili\\.com\\/(blanc\\/)?\\d+([/?]|$)/"],
     ["只有网域片段", "/live\\.bilibili\\.com/"],
     ["以 :// 开头", "/://www\\.bil?ibili\\.com\\/(blanc\\/)?\\d+([/?]|$)/"],
