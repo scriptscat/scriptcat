@@ -67,6 +67,34 @@ Stacking only works if everyone agrees on the order. Use **this fixed ladder** �
 
 Script list and Logger can hold thousands of rows. Keep large lists responsive: **page or windowed-render** rather than mounting every row, and never block first paint on the full set — show the skeleton/shell ([state patterns](#state-patterns)) while the list streams in. Don't introduce a virtualization lib unprompted; if a list is bounded (settings, permissions) plain rendering is fine.
 
+### Sortable lists and drag handles
+
+Separate the order of the items from the data each row displays. A refresh can change a label or enabled
+state without changing the order. A reorder can change positions without changing any labels.
+
+- In a dnd-kit list, keep sensor options, modifiers and callbacks stable while their inputs are unchanged.
+  Give `SortableContext` the IDs in rendered order. Reuse that array when the sequence is unchanged, even
+  if the parent replaces the records. Compare the sequence directly or use an unambiguous key. Only join
+  IDs with a delimiter the ID contract excludes. Otherwise `["a,b", "c"]` and `["a", "b,c"]` can both
+  produce `a,b,c` with `join(",")`.
+- Pass changed data immutably. For memoized rows, use the default shallow comparison. Comparing only IDs
+  can leave labels, selection, disabled states or event handlers stale.
+- When the whole list cannot be reordered, render plain rows or cards without `DndContext`,
+  `SortableContext` or per-item sortable hooks. Put the hooks in a sortable wrapper. A single locked item
+  in an otherwise sortable list is a separate case.
+- Attach drag listeners and keyboard semantics to the handle. Keep row actions usable independently.
+  Announce the item and position in the user's language and preserve the original order on cancellation.
+
+Check an unchanged refresh, a single changed item and a real reorder separately. Verify both the displayed
+values and which rows recompute when claiming a rendering improvement. Exercise keyboard pickup, movement,
+drop and cancel, plus touch scrolling and adjacent controls where supported.
+
+See the Network Rules [table](../../src/pages/options/routes/Tools/NetworkRules/RuleTable.tsx) and
+[cards](../../src/pages/options/routes/Tools/NetworkRules/RuleCards.tsx). The
+[row cost test](../../src/pages/options/routes/Tools/NetworkRules/RowRenderCost.test.tsx) measures work
+with dragging disabled. The [interaction tests](../../src/pages/options/routes/Tools/NetworkRules/DragAccessibility.test.tsx)
+exercise the handles and announcements.
+
 ### Text expansion (i18n)
 
 Copy is translated into the locale set [`translation.md`](../translation.md#各语言术语规范--per-locale-terminology)

@@ -14,6 +14,7 @@
 - [`references/design-components.md`](./references/design-components.md) — component palette, variants,
   selection guidance.
 - [`references/design-patterns.md`](./references/design-patterns.md) — layout shell, responsive patterns,
+  [sortable lists and drag handles](./references/design-patterns.md#sortable-lists-and-drag-handles),
   layering (z-index), motion, state patterns, accessibility.
 
 The hard rules behind all of it (no hard-coded colors, hover via pseudo-classes, `cn()` / CVA / `lucide`) are

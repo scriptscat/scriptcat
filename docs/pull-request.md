@@ -76,7 +76,11 @@ For a material behavior, configuration, security, performance, compatibility, pe
 6. acceptance evidence; and
 7. the remaining limitation or risk.
 
-Keep this chain proportional. A confirmed one-line correction or a small documentation fix needs only the relevant parts; a non-trivial design choice should explain why doing nothing or a plausible smaller alternative was not selected and what would reopen the decision.
+Judge the depth of the explanation by what could change for a caller or user. A one-line permission change
+may need the full chain. A wording correction usually needs only the correction and its check. When the
+impact is unclear, identify the affected boundary and explain which evidence settles the question. For a
+non-trivial design choice, explain why doing nothing or a smaller alternative was rejected and what would
+reopen the decision.
 
 Keep these roles separate:
 
@@ -86,6 +90,11 @@ Keep these roles separate:
 - a specification, compatibility contract, security policy, accepted test oracle, or maintainer decision owns normative correctness.
 
 An issue or PR does not by itself prove that a bug exists, that a remedy is necessary, that a change is correct, or that external publication or residual-risk acceptance is authorized.
+
+If a proposal conflicts with a rule, check the owning guide for an applicable exception. When an authorized
+owner explicitly accepts a deviation, record the affected rule, the scope of that decision and the remaining
+risk where reviewers can see it. Keep the decision separate from verification results. Silence or a repeated
+request alone establishes neither an exception nor acceptance of risk.
 
 Consider risk for every material change. Use an explicit limitation or rollback paragraph when the change affects shared APIs, persistence, permissions, security/privacy, browser compatibility, cross-context messaging, asynchronous lifecycle, or release/build behavior. Identify residual risk and the decision owner; do not claim that a significant residual risk has been accepted without that owner's decision.
 
@@ -121,7 +130,7 @@ Activate only the rows touched by the actual change; mixed changes use their uni
 
 | Changed contract | Extra evidence to expect |
 | --- | --- |
-| Bug fix | Before reproducer, expected behavior, regression test or justified manual evidence, and the same reproducer after the fix |
+| Bug fix | Expected behavior, [reproduction or equivalent causal proof](./references/develop-testing.md#establishing-the-cause-of-a-reported-bug), regression test or justified manual evidence, and a check of the same trigger after the fix |
 | New behavior | User/system need, observable acceptance criteria, and compatibility/scope boundaries |
 | Refactor | Concrete structural problem and evidence that behavior/public contracts are preserved |
 | Performance/resource | Baseline, workload, environment, method, before/after result, and accepted correctness/complexity trade-off |
@@ -142,6 +151,20 @@ For non-trivial changes, make the description useful for review:
 - `已知限制` records unsupported cases, explicit scope boundaries, and follow-up work.
 - `建议审查重点` lists concrete behaviors or risks reviewers should verify.
 - `验证` lists exact commands and concise results, including known warnings or why a check was not run.
+
+### Reviewing a revised patch
+
+Start with the [current base and head](#scope-claims-and-final-diff-evidence). Inspect every changed file.
+When several paths implement the same behavior, group them by contract and name the path you checked
+directly. Explain which paths share that reasoning and check separately wherever ownership, timing or
+failure handling differs. For example, after checking a saved value in storage, verify separately that
+an already open view receives the update if the contract promises live refresh.
+
+For each actionable finding, give the current location, a reachable trigger, its consequence and the
+expected behavior. On re-review, follow the trigger through the revised code even if the original line
+moved. State what still reproduces, what narrowed, what was fixed and what no longer applies, with the
+evidence for each change in status. Keep new findings separate. If a check is blocked, say what would
+settle it. A resolved conversation alone cannot establish a fix.
 
 ## Documentation-only PRs
 
