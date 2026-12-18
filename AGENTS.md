@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-This is ScriptCat's repo-wide **negative contract** for coding agents: failure modes to avoid, not a recipe for doing ordinary engineering. Do not read it as a replacement for task-specific evidence, tests, source code, or the owning guides. Claude Code (v2.1.277+), Codex, and other agents read this file directly, and `.github/copilot-instructions.md` is a symlink to it; do not add a `CLAUDE.md` or `CLAUDE.local.md` — Claude Code then loads only those and skips this file — or other divergent instruction files.
+This is ScriptCat's repo-wide **negative contract** for coding agents: failure modes to avoid, not a recipe for doing ordinary engineering. Do not read it as a replacement for task-specific evidence, tests, source code, or the owning guides.
 
 ## Scope and sources
 

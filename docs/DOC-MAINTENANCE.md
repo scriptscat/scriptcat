@@ -98,7 +98,7 @@ of sanitization patterns can otherwise look like matches — so don't rely on a 
 
 | Doc | Owns |
 | --- | --- |
-| [`../AGENTS.md`](../AGENTS.md) | Repo-wide negative contract: engineering principles, decision/autonomy discipline, architecture boundary warnings, and shared agent contract. Agents read it directly; `.github/copilot-instructions.md` is a symlink alias and does not own a separate policy. There is deliberately no `CLAUDE.md` (see `AGENTS.md`). |
+| [`../AGENTS.md`](../AGENTS.md) | Repo-wide negative contract: engineering principles, decision/autonomy discipline, architecture boundary warnings, and shared agent contract. Agents read it directly; `.github/copilot-instructions.md` is a symlink alias and does not own a separate policy. There is deliberately no `CLAUDE.md`: Claude Code (v2.1.277+) loads `AGENTS.md` only when no `CLAUDE.md` or `CLAUDE.local.md` exists. |
 | [`develop.md`](./develop.md) | The concrete "how": commands, structure, style, i18n, commit/PR. Testing → [`references/develop-testing.md`](./references/develop-testing.md). |
 | [`pull-request.md`](./pull-request.md) | The PR body: structure and evidence rules. The human-facing template stays lightweight. |
 | [`design.md`](./design.md) | The design system; tokens, component palette, and layout/motion/state/a11y patterns → the three `references/design-*.md`. |
