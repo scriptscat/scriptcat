@@ -12,7 +12,8 @@ across contexts to a privileged handler, then streams the result back. The imple
   — the privileged half: permission verification, cross-origin requests, DNR rule building.
 - **Offscreen side** ([`src/app/service/offscreen/gm_api.ts`](../../src/app/service/offscreen/gm_api.ts)) —
   DOM-dependent operations for background scripts (page-context XHR, `window.open`, clipboard).
-- **Values** flow through `ValueService` and are broadcast so every tab running the same script sees updates.
+- **Values** flow through `ValueService` and are delivered to the frames running a script with the same storage
+  name; see [Value updates](#value-updates).
 
 ### Registration: the `@GMContext.API` decorator
 
@@ -53,6 +54,25 @@ userscript GM_xmlhttpRequest(details)            // inject realm
 The **persistent connection** (`MessageConnect`, opened via `connect()`) matters here: the response is streamed
 back in chunks rather than returned by a single request/reply, which is how progress events and large bodies
 work.
+
+### Value updates
+
+`ValueService.setValues` ([`service_worker/value.ts`](../../src/app/service/service_worker/value.ts)) hands each
+saved update to `ValueUpdateDelivery`
+([`service_worker/value_delivery.ts`](../../src/app/service/service_worker/value_delivery.ts)), which sends it with
+`tabs.sendMessage` only to the frames registered as running that storage name. Frames register on `pageLoad` and,
+after a bfcache restore, on `pageShow`; the registry lives in `chrome.storage.session` so it survives the SW being
+stopped. `scripting` forwards each delivered batch to the content/inject world, and `ScriptExecutor` writes updates
+for scripts whose code has not been injected yet (`run-at` document-end/idle) into their initial values.
+
+Delivery is best effort: an update that cannot reach a frame is dropped, not replayed later. Known gaps:
+
+- **bfcache.** While a page sits in the back/forward cache it is not registered, so writes made meanwhile never
+  reach it; after the restore it keeps its old cached values until the key is written again.
+- **Frames outside any tab** (a website embedded in another extension's popup or side panel) cannot be targeted by
+  `tabs.sendMessage`. Their own `GM_setValue` still completes, because the SW returns the update in the response,
+  but writes from other pages do not reach them.
+- **Oversized updates.** A single update larger than the extension message limit (64 MiB) is logged and skipped.
 
 ### Adding a GM API (sketch)
 
