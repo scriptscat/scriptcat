@@ -6,7 +6,7 @@
 
 | 文档 | 说明 |
 | --- | --- |
-| [`../AGENTS.md`](../AGENTS.md) | 仓库级禁止式约束（工程原则、决策与评审、自主操作、架构边界警示）与 AI coding agent 的共享约定所有者；`CLAUDE.md` 与 `.github/copilot-instructions.md` 均通过符号链接复用它，不维护独立契约。 |
+| [`../AGENTS.md`](../AGENTS.md) | 仓库级禁止式约束（工程原则、决策与评审、自主操作、架构边界警示）与 AI coding agent 的共享约定所有者；Claude Code（v2.1.277+）、Codex 等直接读取它，`.github/copilot-instructions.md` 通过符号链接复用它，不维护独立契约；仓库刻意不保留 `CLAUDE.md`。 |
 | [`develop.md`](./develop.md) | 开发规范:命令、目录结构、编码风格、UI/主题、i18n、提交/PR 流程;测试设计/清理口径与运行机制(含 Vitest 性能)拆到 [`references/develop-testing.md`](./references/develop-testing.md)。**写代码前先读。** |
 | [`pull-request.md`](./pull-request.md) | PR 描述指南:代理与贡献者使用的详细章节、按变更类型取舍规则、验证与审查信息要求。 |
 | [`design.md`](./design.md) | 设计系统参考:主题机制、shadcn 组件选型、新建页面配方总览;令牌完整值拆到 [`references/design-tokens.md`](./references/design-tokens.md),组件清单拆到 [`references/design-components.md`](./references/design-components.md),布局/响应式/动效/状态/无障碍范式拆到 [`references/design-patterns.md`](./references/design-patterns.md)。**做页面/对话框/区块前先读。** |
