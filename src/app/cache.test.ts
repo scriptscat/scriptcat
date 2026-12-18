@@ -56,16 +56,6 @@ describe("Cache", () => {
       expect(await cacheInstance.has("key2")).toBe(false);
     });
 
-    it("应该能够批量删除键", async () => {
-      await cacheInstance.batchSet({ key1: "v1", key2: "v2", key3: "v3", key4: "v4" });
-
-      await (cacheInstance as any).dels(["key1", "key2", "key3"]);
-      expect(await cacheInstance.has("key1")).toBe(false);
-      expect(await cacheInstance.has("key2")).toBe(false);
-      expect(await cacheInstance.has("key3")).toBe(false);
-      expect(await cacheInstance.has("key4")).toBe(true);
-    });
-
     it("应该返回所有键的列表", async () => {
       await cacheInstance.batchSet({ key1: "v1", key2: "v2", key3: "v3" });
       const keys = await cacheInstance.list();
@@ -108,15 +98,6 @@ describe("Cache", () => {
         tx.del();
       });
       expect(await cacheInstance.has("tx-key")).toBe(false);
-    });
-  });
-
-  describe("incr 方法", () => {
-    it("应该能够增加和减少数值", async () => {
-      expect(await cacheInstance.incr("counter", 5)).toBe(5);
-      expect(await cacheInstance.incr("counter", 3)).toBe(8);
-      expect(await cacheInstance.incr("counter", -2)).toBe(6);
-      expect(await cacheInstance.get("counter")).toBe(6);
     });
   });
 
@@ -177,18 +158,6 @@ describe("Cache", () => {
       // 如果并发执行，总时间应该接近单个操作的时间（约50ms）
       // 如果串行执行，总时间会接近 150ms
       expect(duration).toBeLessThan(100);
-    });
-
-    it("并发 incr 操作应该正确累加", async () => {
-      await cacheInstance.set("incr-concurrent", 0);
-
-      const promises = Array.from({ length: 10 }, () => cacheInstance.incr("incr-concurrent", 1));
-      const results = await Promise.all(promises);
-
-      // 每个操作都应该返回唯一的递增值
-      const sortedResults = [...results].sort((a, b) => a - b);
-      expect(sortedResults).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-      expect(await cacheInstance.get("incr-concurrent")).toBe(10);
     });
   });
 

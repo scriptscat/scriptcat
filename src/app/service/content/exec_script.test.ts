@@ -291,34 +291,7 @@ describe("沙盒环境测试", () => {
         expect(_this["onload"]?.name).toEqual("thisOnLoad");
         expect(_global["onload"]).toBeNull();
       });
-
-      // 在模拟环境无法测试：在模拟环境模拟 dispatchEvent 呼叫 this.onload 没有意义
-      // it("验证 onload 事件调用", () => {
-      //   const mockFn = vi.fn();
-      //   _this["onload"] = function thisOnLoad() {
-      //     mockFn();
-      //   };
-      //   // 验证调用
-      //   global.dispatchEvent(new Event("load"));
-      //   expect(mockFn).toHaveBeenCalledTimes(1);
-      // });
-
-      // 在模拟环境无法测试：在实际操作中和TM一致
-      // 在非拦截式沙盒里删除 沙盒onload 后，会取得页面的真onload
-      // 在非拦截式沙盒里删除 真onload 后，会变undefined
-      // it.concurrent("删除 onload 后应该为 null", () => {
-      //   const mockFn = vi.fn();
-      //   _this["onload"] = function thisOnLoad() {
-      //     mockFn();
-      //   };
-      //   // 验证删除
-      //   delete _this["onload"];
-      //   expect(_this["onload"]).toBeNull(); // 删除应该是null，而不是undefined
-
-      //   // 验证删除后调用
-      //   global.dispatchEvent(new Event("load"));
-      //   expect(mockFn).not.toHaveBeenCalled(); // 删除后不应该再调用
-      // });
+      // 在模拟环境中无法真实测试 dispatchEvent 触发 onload 及非拦截沙盒删除 onload 的行为，需依赖真实浏览器验证。
     });
 
     describe("全局环境 onload 设置", () => {

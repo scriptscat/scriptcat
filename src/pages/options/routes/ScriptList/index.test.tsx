@@ -4,7 +4,8 @@ import { act, render, cleanup, screen, fireEvent, waitFor } from "@testing-libra
 import { MemoryRouter } from "react-router-dom";
 import { t } from "@App/locales/locales";
 import { initTestLanguage } from "@Tests/initTestLanguage";
-import { requestDeleteScripts } from "@App/pages/store/features/script";
+import { renderWithRouterTooltip } from "@Tests/renderWithTooltip";
+import { requestDeleteScripts, scriptClient } from "@App/pages/store/features/script";
 import type { ScriptLoading } from "@App/pages/store/features/script";
 import { SCRIPT_RUN_STATUS_COMPLETE, SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_NORMAL } from "@App/app/repo/scripts";
 
@@ -79,6 +80,7 @@ vi.mock("./ScriptTable", () => ({
     handleDelete: (s: unknown) => void;
     toggleSelect: (uuid: string) => void;
     onBatchDelete: () => void;
+    onBatchCheckUpdate: () => void;
     setViewMode: (mode: "table" | "card") => void;
     setSearchRequest: (req: { keyword: string; type: "auto" | "name" | "script_code" }) => void;
     setSelectedFilters: (updater: (prev: { status: unknown }) => { status: number }) => void;
@@ -89,6 +91,10 @@ vi.mock("./ScriptTable", () => ({
       <button onClick={() => props.handleDelete(testScript)}>{"trigger-delete"}</button>
       <button onClick={() => props.toggleSelect("u1")}>{"trigger-select"}</button>
       <button onClick={() => props.onBatchDelete()}>{"trigger-batch-delete"}</button>
+      <button onClick={() => ["u1", "u2", "u3"].forEach((uuid) => props.toggleSelect(uuid))}>
+        {"trigger-select-3"}
+      </button>
+      <button onClick={() => props.onBatchCheckUpdate()}>{"trigger-batch-check-update"}</button>
       <button onClick={() => props.setSearchRequest({ keyword: "helper", type: "name" })}>{"trigger-search"}</button>
       <button onClick={() => props.setSelectedFilters((prev) => ({ ...prev, status: 1 }))}>{"trigger-filter"}</button>
       <button onClick={() => props.setSortState(() => ({ key: "name", order: "asc" }))}>{"trigger-sort"}</button>
@@ -150,6 +156,100 @@ describe("脚本列表删除接口调用", () => {
   });
 });
 
+describe("批量检查更新的反馈", () => {
+  const checkUpdate = vi.mocked(scriptClient.requestCheckUpdate);
+  const withUrl = (uuid: string) => ({
+    uuid,
+    name: `脚本${uuid}`,
+    metadata: {},
+    sort: 0,
+    checkUpdateUrl: `https://e.com/${uuid}.meta.js`,
+  });
+  const selectAndCheck = () => {
+    renderWithRouterTooltip(<ScriptList />);
+    fireEvent.click(screen.getByText("trigger-select-3"));
+    fireEvent.click(screen.getByText("trigger-batch-check-update"));
+  };
+  // 进度 toast 的副标题是 React 节点（文字 + 进度条），渲染出来看文字
+  const lastLoadingText = () => {
+    const opts = vi.mocked(notify.loading).mock.calls.at(-1)?.[1];
+    return render(<>{opts?.description}</>).container.textContent;
+  };
+  const notFound = { status: "failed", reason: { kind: "http", status: 404, message: "fetch script info failed" } };
+
+  beforeEach(() => {
+    mockScriptData.scriptList = [
+      withUrl("u1"),
+      withUrl("u2"),
+      { uuid: "u3", name: "u3", metadata: {}, sort: 0 },
+    ] as unknown as ScriptLoading[];
+    vi.mocked(notify.loading).mockReturnValue("toast-1");
+  });
+
+  it("只检查有更新地址的脚本，进度随每个结果推进，结束后报告发现的新版本数", async () => {
+    checkUpdate.mockImplementation((uuid) => Promise.resolve({ status: uuid === "u1" ? "found" : "latest" }) as never);
+    selectAndCheck();
+
+    expect(checkUpdate.mock.calls.map(([uuid]) => uuid)).toEqual(["u1", "u2"]);
+    expect(notify.loading).toHaveBeenCalledWith(t("script:batch_check_update_checking", { count: 2 }), {
+      description: expect.anything(),
+    });
+    await waitFor(() =>
+      expect(notify.success).toHaveBeenCalledWith(t("script:batch_check_update_found", { count: 1 }), { id: "toast-1" })
+    );
+    expect(lastLoadingText()).toBe(`2 / 2 · ${t("script:update_check.progress_found", { count: 1 })}`);
+  });
+
+  it("全部已是最新时报告检查了多少个脚本", async () => {
+    checkUpdate.mockResolvedValue({ status: "latest" } as never);
+    selectAndCheck();
+
+    await waitFor(() =>
+      expect(notify.success).toHaveBeenCalledWith(t("script:batch_check_update_latest", { count: 2 }), {
+        id: "toast-1",
+      })
+    );
+  });
+
+  it("部分失败时只给一条汇总提示，同时报出新版本数，并可打开按原因分组的详情", async () => {
+    checkUpdate.mockImplementation((uuid) => Promise.resolve(uuid === "u1" ? notFound : { status: "found" }) as never);
+    selectAndCheck();
+
+    await waitFor(() =>
+      expect(notify.error).toHaveBeenCalledWith(t("script:update_check.done_failed_found", { failed: 1, found: 1 }), {
+        id: "toast-1",
+        description: t("script:update_check.failed_marked"),
+        action: { label: t("script:update_check.view_details"), onClick: expect.any(Function) },
+      })
+    );
+    expect(notify.success).not.toHaveBeenCalled();
+
+    const action = vi.mocked(notify.error).mock.calls[0][1]?.action;
+    act(() => action?.onClick());
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(t("script:update_check.reason.http_404.title"));
+    expect(dialog).toHaveTextContent("脚本u1");
+    expect(dialog).toHaveTextContent(t("script:update_check.details_summary", { total: 2, found: 1, latest: 0 }));
+  });
+
+  it("检查进行中再次点击不会重复发起检查", () => {
+    checkUpdate.mockReturnValue(new Promise(() => {}) as never);
+    selectAndCheck();
+    fireEvent.click(screen.getByText("trigger-batch-check-update"));
+
+    expect(checkUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it("选中的脚本都没有更新地址时直接说明，不发起检查", () => {
+    mockScriptData.scriptList = [{ uuid: "u3", name: "u3", metadata: {}, sort: 0 }] as unknown as ScriptLoading[];
+    selectAndCheck();
+
+    expect(checkUpdate).not.toHaveBeenCalled();
+    expect(notify.info).toHaveBeenCalledWith(t("script:batch_check_update_none"));
+  });
+});
+
 describe("脚本列表加载失败", () => {
   it("显示错误详情并允许重试", () => {
     mockScriptData.scriptListError = new Error("list failed");
@@ -197,6 +297,35 @@ describe("回收站关闭时的删除提示", () => {
     expect(notify.success).not.toHaveBeenCalledWith(t("script:trash_moved_single"), expect.anything());
     const call = vi.mocked(notify.success).mock.calls[0];
     expect(call[1]).not.toHaveProperty("action");
+  });
+});
+
+// 配置未加载完成时（useSystemConfig 返回 undefined）无法确认回收站状态，
+// 不能默认当作开启而弹出可能必然失败的撤销按钮（#1621）。
+describe("回收站配置未加载完成时的删除提示", () => {
+  it("只提示删除成功，不出现撤销按钮", async () => {
+    get.mockImplementation((key: string) => (key === "trash_enabled" ? new Promise(() => {}) : Promise.resolve(30)));
+    mockScriptData.scriptList = [
+      {
+        uuid: "u1",
+        name: "TestScript",
+        namespace: "",
+        metadata: {},
+        type: SCRIPT_TYPE_NORMAL,
+        status: SCRIPT_STATUS_ENABLE,
+        sort: 0,
+        runStatus: SCRIPT_RUN_STATUS_COMPLETE,
+        createtime: 0,
+        checktime: 0,
+      },
+    ];
+    render(<ScriptList />, { wrapper: MemoryRouter });
+
+    fireEvent.click(screen.getByText("trigger-delete"));
+
+    await waitFor(() => expect(notify.success).toHaveBeenCalled());
+    expect(notify.success).toHaveBeenCalledWith(t("delete_success"), { description: "TestScript" });
+    expect(notify.success).not.toHaveBeenCalledWith(t("script:trash_moved_single"), expect.anything());
   });
 });
 

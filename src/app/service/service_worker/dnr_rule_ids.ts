@@ -6,10 +6,9 @@
  *
  * | 作用域   | ID              | 用途                                              |
  * | -------- | --------------- | ------------------------------------------------- |
- * | dynamic  | 1               | 安装重定向规则集的整体清理位（script.ts）         |
- * | dynamic  | 2               | 单次安装失败后放行该 URL（script.ts）             |
- * | session  | 1000 - 1099     | .user.js / .cat.md 安装重定向（script.ts）        |
- * | session  | 1100 - 1199     | 上面每条重定向对应的请求阶段守卫（script.ts）     |
+ * | dynamic  | 1 - 2           | 旧版本的安装重定向用过，老安装里可能残留，勿复用  |
+ * | session  | 1000 - 1099     | .user.js / .cat.md 安装重定向（script_install_navigation.ts） |
+ * | session  | 1100 - 1199     | 上面每条重定向对应的请求阶段守卫（同上）          |
  * | dynamic  | 2001 - 2520     | 预留给 PR #1264，尚未落地                         |
  * | session  | 999             | GM_xhr 请求标记头清理（gm_api/mv3_utils.ts）      |
  * | session  | > 10000         | GM_xhr 单次请求头改写（gm_api/dnr_id_controller.ts） |

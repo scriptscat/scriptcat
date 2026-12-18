@@ -61,6 +61,7 @@ import {
   type URLRuleEntry,
 } from "@App/pkg/utils/url_matcher";
 import { parseUserConfig } from "@App/pkg/utils/yaml";
+import { parseResourceDeclaration } from "@App/pkg/utils/resource";
 import type { CompiledResource, Resource, ResourceType } from "@App/app/repo/resource";
 import { CompiledResourceDAO, CompiledResourceNamespace } from "@App/app/repo/resource";
 import { setOnTabURLChanged } from "./url_monitor";
@@ -133,8 +134,7 @@ const bgScriptStorageNames = new Set<string>();
 
 // For Firefox, StorageArea.setAccessLevel is not implemented.
 // See https://bugzilla.mozilla.org/show_bug.cgi?id=1724754
-// const deliveryStorage = isFirefox() ? chrome.storage.local : chrome.storage.session;
-const deliveryStorage = chrome.storage.local; // 日后再处理
+const deliveryStorage = chrome.storage.local;
 
 export class RuntimeService {
   scriptMatchEnable: UrlMatch<string> = new UrlMatch<string>();
@@ -1407,21 +1407,37 @@ export class RuntimeService {
     };
   }
 
-  private getLocalResourceCacheList(resourceByType: TRuntimeResourceByType) {
-    const localResources: TLocalResourceCache[] = [];
+  private getLocalResourceCacheList(scriptRes: ScriptRunResource, resourceByType: TRuntimeResourceByType) {
+    // 从脚本 metadata 而非 resourceByType 收集 file:/// 声明：初始读取失败时 resourceByType 不含空占位，
+    // 仍需保留刷新条目以便文件恢复可读后能热加载。
+    const localResources = new Map<string, TLocalResourceCache>();
     for (const type of ["require", "require-css", "resource"] as const) {
-      for (const [resourceKey, res] of Object.entries(resourceByType[type])) {
-        if (res.url.startsWith("file:///")) {
-          localResources.push({
-            resourceKey,
-            url: res.url,
-            type,
-            sha512: res.hash?.sha512,
-          });
+      const metadataEntries = scriptRes.metadata[type];
+      if (!metadataEntries) continue;
+      for (const mdValue of metadataEntries) {
+        let resourceKey: string;
+        let resourcePath: string;
+        if (type === "resource") {
+          const declaration = parseResourceDeclaration(mdValue);
+          if (!declaration) continue;
+          resourceKey = declaration.name;
+          resourcePath = declaration.url;
+        } else {
+          resourceKey = mdValue;
+          resourcePath = mdValue;
         }
+        if (!resourcePath.startsWith("file:///")) continue;
+        const u = parseUrlSRI(resourcePath);
+        const res = resourceByType[type][resourceKey];
+        localResources.set(`${type}:${resourceKey}`, {
+          resourceKey,
+          url: u.originalUrl,
+          type,
+          sha512: res?.hash?.sha512,
+        });
       }
     }
-    return localResources;
+    return [...localResources.values()];
   }
 
   private async buildPageLoadScriptCache(
@@ -1449,7 +1465,7 @@ export class RuntimeService {
       userConfigStr: codeInfo.userConfigStr,
       userConfig: codeInfo.userConfig,
       resourceByType: this.cloneRuntimeResourceByType(resourceByType),
-      localResources: this.getLocalResourceCacheList(resourceByType),
+      localResources: this.getLocalResourceCacheList(scriptRes, resourceByType),
     };
   }
 
@@ -1507,7 +1523,7 @@ export class RuntimeService {
                 localResource.type,
                 oldResources
               );
-              if (!updatedResource || updatedResource.hash?.sha512 === localResource.sha512) return;
+              if (!updatedResource?.contentType || updatedResource.hash?.sha512 === localResource.sha512) return;
               const nextResource = { ...updatedResource } as TRuntimeResource;
               if (nextResource.content) {
                 nextResource.base64 = undefined;

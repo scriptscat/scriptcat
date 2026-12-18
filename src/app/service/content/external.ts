@@ -1,4 +1,4 @@
-import { ExternalWhitelist } from "@App/app/const";
+import { DocumentationSite, ExternalWhitelist } from "@App/app/const";
 import { sendMessage } from "@Packages/message/client";
 import type { Message } from "@Packages/message/types";
 
@@ -22,6 +22,15 @@ const createScriptcatExpose = (msg: Message) => {
   };
   return scriptExpose;
 };
+
+// 安装完成页在文档站上，只有它需要读取刚安装的脚本和修改该页面的开关
+const createInstallCompleteExpose = (msg: Message): App.ExternalScriptCatInstallComplete => ({
+  getInstallCompleteInfo: () => sendMessage<App.InstallCompleteInfo>(msg, "scripting/installComplete/getInfo"),
+  getInstallCompletePage: () =>
+    sendMessage<boolean>(msg, "scripting/installComplete/getEnabled").then((enabled) => enabled === true),
+  setInstallCompletePage: (enabled: boolean) =>
+    sendMessage<void>(msg, "scripting/installComplete/setEnabled", enabled).then(() => undefined),
+});
 
 // 尝试写入 external，失败则忽略
 const safeSetExternal = <T extends object>(external: any, key: string, value: T) => {
@@ -76,7 +85,12 @@ export const onInjectPageLoaded = (msg: Message) => {
   const scriptExpose = createScriptcatExpose(msg);
 
   // 尝试设置 external.Scriptcat
-  safeSetExternal(external, "Scriptcat", scriptExpose);
+  const isDocumentationSite = hostname === new URL(DocumentationSite).hostname;
+  safeSetExternal(
+    external,
+    "Scriptcat",
+    isDocumentationSite ? { ...scriptExpose, ...createInstallCompleteExpose(msg) } : scriptExpose
+  );
 
   // 如果页面已有 Tampermonkey，则做兼容补丁；否则将 Tampermonkey 也指向 Scriptcat 接口
   const patched = patchTampermonkeyIsInstalled(external, scriptExpose);

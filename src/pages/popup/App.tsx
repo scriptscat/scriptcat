@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { Accordion as AccordionPrimitive, Collapsible as CollapsiblePrimitive } from "radix-ui";
 import {
   Settings,
@@ -45,7 +45,13 @@ import {
   versionCompare,
   type ScriptProvider,
 } from "./usePopupData";
-import type { ScriptMenu, ScriptMenuItem, TPopupPageStatus } from "@App/app/service/service_worker/types";
+import type {
+  MenuClickEventInit,
+  ScriptMenu,
+  ScriptMenuItem,
+  TPopupPageStatus,
+} from "@App/app/service/service_worker/types";
+import { serializeMenuEvent } from "@App/pkg/utils/menu_event";
 import { ScriptIcon } from "@App/pages/options/routes/ScriptList/components";
 import PopupWarnings from "./PopupWarnings";
 import { SCRIPT_RUN_STATUS_RUNNING, SCRIPT_RUN_STATUS_ERROR } from "@App/app/repo/scripts";
@@ -54,6 +60,7 @@ import { isChineseUser, localePath } from "@App/locales/locales";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { cn } from "@App/pkg/utils/cn";
+import { sanitizeHTML } from "@App/pkg/utils/sanitize";
 import { collectUserAgentHints, describeUserAgent, type UserAgentHints } from "@App/pkg/utils/user_agent";
 import { usePreventEvent } from "../components/ui/use-prevent-event";
 
@@ -64,17 +71,21 @@ export default function App() {
   // accessKey 键盘快捷键：基于全量脚本注册，确保对被截断/搜索过滤掉的脚本同样生效
   const { handleMenuClick, allScripts } = data;
   useEffect(() => {
-    const checkItems = new Map<string, { uuid: string; key: string; menus: ScriptMenuItem[] }>();
+    const checkItems = new Map<string, { uuid: string; key: string; menus: ScriptMenuItem[]; isInput: boolean }>();
     for (const script of allScripts) {
       const visibleMenus = getVisibleMenuItems(script.menus);
       for (const menuItem of visibleMenus) {
         const accessKey = menuItem.options?.accessKey;
         if (typeof accessKey === "string") {
-          const sameGroup = script.menus.filter((m) => m.groupKey === menuItem.groupKey);
+          const isInput = Boolean(menuItem.options?.inputType);
+          const sameGroup = script.menus.filter(
+            (m) => m.groupKey === menuItem.groupKey && Boolean(m.options?.inputType) === isInput
+          );
           checkItems.set(`${script.uuid}:${menuItem.groupKey}`, {
             uuid: script.uuid,
             key: accessKey.toUpperCase(),
             menus: sameGroup,
+            isInput,
           });
         }
       }
@@ -85,8 +96,8 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       if (target?.matches?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return;
       const keyUpper = e.key.toUpperCase();
-      checkItems.forEach(({ uuid, key, menus }) => {
-        if (keyUpper === key) void handleMenuClick(uuid, menus);
+      checkItems.forEach(({ uuid, key, menus, isInput }) => {
+        if (keyUpper === key) void handleMenuClick(uuid, menus, undefined, isInput ? undefined : serializeMenuEvent(e));
       });
     };
     document.addEventListener("keypress", listener);
@@ -135,13 +146,12 @@ export default function App() {
           </div>
         )}
         {/* 通知公告面板 */}
-        {data.showAlert && (
+        {data.showAlert && data.checkUpdate.notice && (
           <div className="px-4 py-2 border-b border-border bg-primary-light">
-            {data.checkUpdate.notice ? (
-              <div className="text-xs text-foreground" dangerouslySetInnerHTML={{ __html: data.checkUpdate.notice }} />
-            ) : (
-              <div className="text-xs text-muted-foreground">{t("no_data")}</div>
-            )}
+            <div
+              className="text-xs text-foreground"
+              dangerouslySetInnerHTML={{ __html: sanitizeHTML(data.checkUpdate.notice) }}
+            />
           </div>
         )}
         {data.showSearch && <SearchBar value={data.searchQuery} onChange={data.handleSearch} />}
@@ -264,9 +274,12 @@ function Header({
       <HeaderIconButton aria-label={t("settings")} onClick={onOpenSettings}>
         <Settings className="w-4 h-4" />
       </HeaderIconButton>
-      <HeaderIconButton aria-label={t("notifications")} badge={hasUnreadNotice} onClick={onNotificationClick}>
-        <Bell className="w-4 h-4" />
-      </HeaderIconButton>
+      {/* 没有公告时点铃铛什么也看不到，直接不显示(#1625) */}
+      {checkUpdate.notice && (
+        <HeaderIconButton aria-label={t("notifications")} badge={hasUnreadNotice} onClick={onNotificationClick}>
+          <Bell className="w-4 h-4" />
+        </HeaderIconButton>
+      )}
       <MoreMenu
         onCreateScript={onCreateScript}
         onMenuCheckUpdate={onMenuCheckUpdate}
@@ -294,6 +307,63 @@ function HeaderIconButton({
 }
 
 // ========== More Menu (匹配设计稿 DropdownPanel - More Menu) ==========
+const MORE_MENU_SIDE_OFFSET = 4;
+const MORE_MENU_EDGE_GAP = 8;
+
+// popup 窗口高度跟着文档内容走，而菜单是 portal 里的 fixed 浮层，不计入文档高度：本页内容很短时（如浏览器
+// 不允许运行脚本的页面）窗口只有两百多像素，菜单下半截被窗口截掉(#1881)。菜单挂上时把文档撑到菜单底边以下，
+// 浏览器随之把窗口拉高；菜单开始关闭时退回打开前的高度，过渡结束再撤掉内联值，窗口缩回原高。
+// 窗口逐帧跟随 min-height，popup.html 给它的过渡就是窗口伸缩的动画。
+// 菜单此刻的位置已被 Radix 按矮窗口挤过，不能拿来算，所以用按钮底边 + 间距 + 菜单自身高度；
+// 用 px 而不是视口单位，避免内容高度依赖窗口高度（见 App 根容器的注释）。
+function useMenuWindowHeight() {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const openRef = useRef(false);
+  const baseHeightRef = useRef(0);
+  const reserveMenuHeight = useCallback((content: HTMLDivElement | null) => {
+    // 菜单每次重渲染都会以 null→节点 重挂 ref，收起只在 onOpenChange 里做；
+    // 关闭后的退出动画期间菜单仍在、也会重挂，此时不能再撑回去
+    if (!content || !triggerRef.current || !openRef.current) return;
+    const root = document.documentElement;
+    const menuBottom = triggerRef.current.getBoundingClientRect().bottom + MORE_MENU_SIDE_OFFSET + content.offsetHeight;
+    const target = Math.ceil(menuBottom + MORE_MENU_EDGE_GAP);
+    if (!root.style.minHeight) {
+      baseHeightRef.current = root.scrollHeight;
+      // 内容本来就放得下菜单时不碰窗口
+      if (target <= baseHeightRef.current) return;
+      // 过渡要从当前高度起步，否则从样式表的 150px 起跳，前一段窗口不动；落定起点这一下不能带过渡
+      root.style.transition = "none";
+      root.style.minHeight = `${baseHeightRef.current}px`;
+      root.getBoundingClientRect();
+      root.style.transition = "";
+    }
+    root.style.minHeight = `${target}px`;
+  }, []);
+  const onMenuOpenChange = useCallback((open: boolean) => {
+    openRef.current = open;
+    const root = document.documentElement;
+    if (open || !root.style.minHeight) return;
+    root.style.minHeight = `${baseHeightRef.current}px`;
+    const release = (event: Event) => {
+      // transitionend 会从子元素冒上来；收起途中又打开菜单时，过渡改道去新的目标高度，不能撤
+      if (event.target !== root) return;
+      root.removeEventListener("transitionend", release);
+      root.removeEventListener("transitioncancel", release);
+      if (!openRef.current) root.style.minHeight = "";
+    };
+    root.addEventListener("transitionend", release);
+    root.addEventListener("transitioncancel", release);
+  }, []);
+  // 菜单开着时整块被卸下（不经过 onOpenChange），撑高的值不能留在文档上
+  useEffect(
+    () => () => {
+      document.documentElement.style.minHeight = "";
+    },
+    []
+  );
+  return { triggerRef, reserveMenuHeight, onMenuOpenChange };
+}
+
 function MoreMenu({
   onCreateScript,
   onMenuCheckUpdate,
@@ -317,10 +387,12 @@ function MoreMenu({
       cancelled = true;
     };
   }, []);
+  const { triggerRef, reserveMenuHeight, onMenuOpenChange } = useMenuWindowHeight();
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu modal={false} onOpenChange={onMenuOpenChange}>
       <DropdownMenuTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           aria-label={t("more_menu")}
           className="w-7 h-7 rounded-md flex items-center justify-center text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/50 transition-colors"
@@ -328,7 +400,13 @@ function MoreMenu({
           <MoreVertical className="w-4 h-4" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48" onFocusOutside={preventEvent}>
+      <DropdownMenuContent
+        ref={reserveMenuHeight}
+        align="end"
+        sideOffset={MORE_MENU_SIDE_OFFSET}
+        className="w-48"
+        onFocusOutside={preventEvent}
+      >
         <DropdownMenuItem onClick={onCreateScript}>
           <Plus className="w-4 h-4" />
           {t("script:create_script")}
@@ -484,7 +562,7 @@ interface ScriptRowProps {
   onExcludeFromMatch?: (uuid: string) => void;
   onOnlyRunOnUrl?: (uuid: string) => void;
   onAllowUrl?: (uuid: string) => void;
-  onMenuClick: (uuid: string, menus: ScriptMenuItem[], inputValue?: any) => void;
+  onMenuClick: (uuid: string, menus: ScriptMenuItem[], inputValue?: any, event?: MenuClickEventInit) => void;
   onRun?: (uuid: string) => void;
   onStop?: (uuid: string) => void;
 }
@@ -535,9 +613,9 @@ function ScriptRow({
         key={menuItem.groupKey}
         icon={<MenuIcon className="w-3.5 h-3.5" />}
         title={menuItem.options?.title}
-        onClick={() => {
+        onClick={(e) => {
           const sameGroup = script.menus.filter((m) => m.groupKey === menuItem.groupKey && !m.options?.inputType);
-          onMenuClick(script.uuid, sameGroup);
+          onMenuClick(script.uuid, sameGroup, undefined, serializeMenuEvent(e.nativeEvent));
         }}
       >
         {menuItem.name}
@@ -696,6 +774,8 @@ function getPageStatusMessage(pageStatus: TPopupPageStatus, t: TFunction): strin
       return t("popup:page_userscripts_unavailable");
     case "scripts-disabled":
       return t("popup:page_scripts_disabled");
+    case "site-access-denied":
+      return t("popup:page_site_access_denied");
     case "not-injected":
       return t("popup:page_not_injected");
     case "ok":
@@ -724,7 +804,7 @@ function InputMenuItem({
   menuItem: ScriptMenuItem;
   allMenus: ScriptMenuItem[];
   uuid: string;
-  onMenuClick: (uuid: string, menus: ScriptMenuItem[], inputValue?: any) => void;
+  onMenuClick: (uuid: string, menus: ScriptMenuItem[], inputValue?: any, event?: MenuClickEventInit) => void;
 }) {
   const opts = menuItem.options!;
   const [value, setValue] = useState<string | number | boolean>(opts.inputDefaultValue ?? "");

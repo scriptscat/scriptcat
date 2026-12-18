@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CronTime } from "cron";
+import { initTestLanguage } from "@Tests/initTestLanguage";
 
-import { createCronJob, getLocalUtcOffset, getLuxonDate, nextTimeInfo, toUtcOffsetZone } from "./cron";
+import { createCronJob, getLocalUtcOffset, getLuxonDate, nextRunText, nextTimeInfo, toUtcOffsetZone } from "./cron";
 
 /**
  * 这些测试刻意不依赖真实机器的时区。
@@ -430,6 +431,25 @@ describe("cron-utils", () => {
           utcOffset: 480,
         } as never)
       ).toThrow(/exclusive|timeZone|utcOffset/i);
+    });
+  });
+
+  describe("nextRunText", () => {
+    beforeAll(() => initTestLanguage("zh-CN"));
+
+    it("合法表达式返回 valid=true 与非空文案", () => {
+      const r = nextRunText("0 9 * * *");
+      expect(r.valid).toBe(true);
+      expect(r.text.length).toBeGreaterThan(0);
+      expect(r.at).not.toBeNull();
+    });
+
+    it("非法表达式返回 valid=false", () => {
+      expect(nextRunText("not a cron")).toEqual({ text: "", valid: false, at: null });
+    });
+
+    it("空表达式返回 valid=false", () => {
+      expect(nextRunText("   ")).toEqual({ text: "", valid: false, at: null });
     });
   });
 });

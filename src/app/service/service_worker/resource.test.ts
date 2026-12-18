@@ -344,6 +344,21 @@ describe("ResourceService - getResource", () => {
     expect(updateResource).toHaveBeenCalledWith("new-script", expect.objectContaining({ url }), "require", oldResource);
     expect(res).toBe(updatedResource);
   });
+
+  it("forceUpdate 拉取失败且无有效旧资源时应返回 undefined 而非空占位", async () => {
+    const url = "file:///tmp/missing-force.js";
+    const emptyResource: Resource = {
+      ...resourceModel(url, ""),
+      contentType: "",
+      base64: "",
+    };
+    vi.spyOn(service, "getResourceModel").mockResolvedValue(undefined);
+    vi.spyOn(service, "updateResource").mockResolvedValue(emptyResource);
+
+    const res = await service.getResource("new-script", url, "require", true);
+
+    expect(res).toBeUndefined();
+  });
 });
 
 describe("ResourceService - getResourceByTypes", () => {
@@ -409,6 +424,49 @@ describe("ResourceService - getResourceByTypes", () => {
     expect(resourceByType.require[sharedKey]).toBe(requireResource);
     expect(resourceByType["require-css"][sharedKey]).toBe(cssResource);
     expect(resourceByType.resource[sharedKey]).toBe(namedResource);
+  });
+
+  it("file:/// 资源拉取失败时不返回空占位记录，但仍在 DAO 中记录占位 (#1902)", async () => {
+    const url = "file:///D:/dev/m3u8_detector.user.js";
+    vi.spyOn(service, "createResourceByUrlFetch").mockRejectedValue(
+      new Error("resource fetch failed: Failed to fetch")
+    );
+    const loggerError = vi.spyOn(service.logger, "error").mockImplementation(() => {});
+
+    try {
+      const script = normalScript("script-file-fail", { require: [url] });
+      // 首次拉取失败（无旧缓存）
+      const [first] = await service.getResourceByTypes(script, ["require"]);
+      expect(first).toEqual({});
+      const stored = await service.resourceDAO.get(url);
+      expect(stored?.contentType).toBe("");
+
+      // 再次拉取失败（DAO 已有空占位缓存，file:/// 仍会重试）
+      const [second] = await service.getResourceByTypes(script, ["require"]);
+      expect(second).toEqual({});
+    } finally {
+      loggerError.mockRestore();
+    }
+  });
+
+  it("首次未缓存的远程资源拉取失败时也不应返回空占位记录", async () => {
+    const url = "https://example.com/unreachable-first-try.js";
+    vi.spyOn(service, "createResourceByUrlFetch").mockRejectedValue(
+      new Error("resource fetch failed: Failed to fetch")
+    );
+    const loggerError = vi.spyOn(service.logger, "error").mockImplementation(() => {});
+
+    try {
+      const [res] = await service.getResourceByTypes(normalScript("script-remote-fail", { require: [url] }), [
+        "require",
+      ]);
+
+      expect(res).toEqual({});
+      const stored = await service.resourceDAO.get(url);
+      expect(stored?.contentType).toBe("");
+    } finally {
+      loggerError.mockRestore();
+    }
   });
 });
 
@@ -634,5 +692,56 @@ describe("ResourceService - importResource", () => {
     );
     const saved = await service.resourceDAO.get("https://x/a.js");
     expect(saved!.content).toBe("console.log(1)");
+  });
+
+  it("导入时用备份内容替换下载失败留下的空记录，并保留已有的脚本关联 (#1150)", async () => {
+    const url = "https://x/failed.js";
+    // 下载失败占位记录：contentType 为空
+    await service.resourceDAO.save({
+      url,
+      content: "",
+      contentType: "",
+      hash: { md5: "", sha1: "", sha256: "", sha384: "", sha512: "" },
+      base64: "",
+      link: { other: true },
+      type: "require",
+      createtime: 1,
+      updatetime: 1,
+    });
+    await service.importResource(
+      "u3",
+      {
+        meta: { name: "failed.js", url, ts: 0, mimetype: "application/javascript" },
+        source: "console.log(3)",
+        base64: "data:application/javascript;base64,Y29uc29sZS5sb2coMyk=",
+      },
+      "require"
+    );
+    const saved = await service.resourceDAO.get(url);
+    expect(saved!.contentType).toBe("application/javascript");
+    expect(saved!.content).toBe("console.log(3)");
+    expect(saved!.link).toEqual({ other: true, u3: true });
+  });
+
+  it("导入不覆盖已成功下载的资源内容", async () => {
+    const url = "https://x/ok.js";
+    await service.resourceDAO.save({
+      ...resourceModel(url, "console.log('cached')"),
+      link: {},
+      type: "require",
+      createtime: 1,
+    });
+    await service.importResource(
+      "u4",
+      {
+        meta: { name: "ok.js", url, ts: 0, mimetype: "application/javascript" },
+        source: "console.log('backup')",
+        base64: "",
+      },
+      "require"
+    );
+    const saved = await service.resourceDAO.get(url);
+    expect(saved!.content).toBe("console.log('cached')");
+    expect(saved!.link.u4).toBe(true);
   });
 });

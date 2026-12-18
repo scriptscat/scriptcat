@@ -154,7 +154,7 @@ export class ToolRegistry implements ToolExecutorLike {
     this.tools.set(definition.name, { definition, executor, source });
   }
 
-  // 注册内置工具（兼容旧 API，等价于 register("builtin", ...)）
+  // 注册内置工具（等价于 register("builtin", ...)）
   registerBuiltin(definition: ToolDefinition, executor: ToolExecutor): void {
     this.register("builtin", definition, executor);
   }
@@ -164,54 +164,9 @@ export class ToolRegistry implements ToolExecutorLike {
     return this.tools.delete(name);
   }
 
-  // 注销内置工具（兼容旧 API，等价于 unregister(name)）
+  // 注销内置工具（等价于 unregister(name)）
   unregisterBuiltin(name: string): boolean {
     return this.unregister(name);
-  }
-
-  // 批量注销某个来源的所有工具（用于 MCP server 断开时清理）
-  unregisterBySource(source: ToolSource): string[] {
-    const removed: string[] = [];
-    for (const [name, entry] of this.tools.entries()) {
-      if (entry.source === source) {
-        this.tools.delete(name);
-        removed.push(name);
-      }
-    }
-    return removed;
-  }
-
-  // 获取某个工具的来源信息（调试用）
-  getSource(name: string): ToolSource | undefined {
-    return this.tools.get(name)?.source;
-  }
-
-  // 列出某来源的所有工具名
-  listBySource(source: ToolSource): string[] {
-    const names: string[] = [];
-    for (const [name, entry] of this.tools.entries()) {
-      if (entry.source === source) names.push(name);
-    }
-    return names;
-  }
-
-  // 在临时 scoped 工具范围内执行 fn，保证 finally 清理（即使 fn 抛出）
-  // 注意：仍是共享 Map，并发调用同名工具时会互相覆盖；真正的会话隔离需重构为每会话独立实例
-  async withScopedTools<T>(
-    source: ToolSource,
-    scopedTools: Array<{ definition: ToolDefinition; executor: ToolExecutor }>,
-    fn: () => Promise<T>
-  ): Promise<T> {
-    for (const t of scopedTools) {
-      this.register(source, t.definition, t.executor);
-    }
-    try {
-      return await fn();
-    } finally {
-      for (const t of scopedTools) {
-        this.unregister(t.definition.name);
-      }
-    }
   }
 
   // 获取所有工具定义（内置 + 额外的脚本工具），发送给 LLM

@@ -27,7 +27,7 @@ const askDef: ToolDefinition = {
 };
 
 describe("SessionToolRegistry", () => {
-  describe("register / listSessionTools / unregister", () => {
+  describe("register / unregister", () => {
     it("注册的工具只存在于 session，不污染 parent", () => {
       const parent = new ToolRegistry();
       parent.registerBuiltin(
@@ -42,7 +42,7 @@ describe("SessionToolRegistry", () => {
         createExecutor(async () => "session_ok")
       );
 
-      expect(session.listSessionTools()).toEqual(["create_task"]);
+      expect(session.getDefinitions().map((d) => d.name)).toEqual(["create_task", "web_fetch"]);
       // parent 不受影响
       expect(parent.getDefinitions().map((d) => d.name)).toEqual(["web_fetch"]);
     });

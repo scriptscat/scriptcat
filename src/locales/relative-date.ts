@@ -13,6 +13,8 @@ const localeMap: Record<string, string> = {
   de: "de",
   ru: "ru",
   tr: "tr",
+  it: "it",
+  ar: "ar",
 };
 
 let currentLocale = DEFAULT_LOCALE;

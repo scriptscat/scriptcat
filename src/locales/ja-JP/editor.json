@@ -131,6 +131,8 @@
   "mouse_wheel_scroll_sensitivity_description": "マウスホイールのスクロール量に適用する倍率です。",
   "smooth_scrolling": "スムーズスクロール",
   "smooth_scrolling_description": "エディターのスクロールをアニメーション表示します。",
+  "word_wrap": "右端で折り返す",
+  "word_wrap_description": "エディターの幅を超える長い行を、横スクロールせずに折り返して表示します。",
   "editor_config_description": "compilerOptions を参考に設定できます。ドキュメント：",
   "editor_type_definition_description": "独自の型定義をカスタマイズでき、スクリプトエディタがこれらの型定義を自動的に読み込みます",
   "eslint_rules_reset": "ESLintルールがリセットされました",

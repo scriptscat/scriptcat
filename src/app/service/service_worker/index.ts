@@ -11,6 +11,7 @@ import { SystemConfig } from "@App/pkg/config/config";
 import { SynchronizeService } from "./synchronize";
 import { SubscribeService } from "./subscribe";
 import { LogService } from "./log";
+import { InstallCompleteService } from "./install_complete";
 import { ScriptDAO } from "@App/app/repo/scripts";
 import { SystemService } from "./system";
 import { type Logger, LoggerDAO } from "@App/app/repo/logger";
@@ -172,6 +173,8 @@ export default class ServiceWorkerManager {
     subscribe.init();
     const log = new LogService(this.api.group("log"), systemConfig);
     log.init();
+    const installComplete = new InstallCompleteService(this.api.group("installComplete"), systemConfig, scriptDAO);
+    installComplete.init();
     const system = new SystemService(
       systemConfig,
       this.api.group("system"),

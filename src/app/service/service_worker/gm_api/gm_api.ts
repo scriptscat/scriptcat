@@ -55,7 +55,7 @@ import {
   scXhrRequests,
   SWRequestResultParams,
 } from "./gm_xhr";
-import { headerModifierMap, headersReceivedMap } from "./gm_xhr";
+import { dnrHeaderModifierGate, headerModifierMap, headersReceivedMap } from "./gm_xhr";
 import { BgGMXhr } from "@App/pkg/utils/xhr/bg_gm_xhr";
 import { mightPrepareSetClipboard, setClipboard } from "../clipboard";
 import { nativePageWindowOpen } from "../../offscreen/gm_api";
@@ -77,7 +77,12 @@ void GMAgentOPFSApi;
 import { nextSessionRuleId, removeSessionRuleIdEntry } from "./dnr_id_controller";
 import type { DownloadCallback } from "../download";
 import { detachDownloadCallback, startDownload } from "../download";
-import { isRequestInitiatorOriginMatched, gmXhrRequestLinker, type IWebRequestDetails } from "./mv3_utils";
+import {
+  exactUrlFilter,
+  isRequestInitiatorOriginMatched,
+  gmXhrRequestLinker,
+  type IWebRequestDetails,
+} from "./mv3_utils";
 import { INTERNAL_DNR_PRIORITY } from "../dnr_rule_ids";
 
 let generatedUniqueMarkerIDs = "";
@@ -103,29 +108,21 @@ type OnBeforeSendHeadersOptions = `${chrome.webRequest.OnBeforeSendHeadersOption
 type ReceiveHeaderOptions = `${chrome.webRequest.OnHeadersReceivedOptions}` &
   `${chrome.webRequest.OnResponseStartedOptions}`;
 
-// 删除关联与DNR: 不再处理 headerModifier 时清空 Map 关联 及 浏览器 Session Rule
+// 删除关联与DNR: 不再处理 headerModifier 时清空 Map 关联 及 浏览器 Session Rule，之后才放行同 URL 的后续请求
 const headersSettled = (markerID: string) => {
-  const dnrRule = headerModifierMap.get(markerID);
-  const ruleID = dnrRule?.rule.id;
-  if (markerID) {
-    headerModifierMap.delete(markerID);
-  }
-  if (ruleID) {
-    chrome.declarativeNetRequest.updateSessionRules(
-      {
-        removeRuleIds: [ruleID],
-      },
-      () => {
-        const lastError = chrome.runtime.lastError;
-        if (lastError) {
-          // removeRuleIds 失败: 浏览器里仍保留该规则，本地不释放 ruleID 避免复用
-          console.error("chrome.declarativeNetRequest.updateSessionRules:", lastError);
-          return;
-        }
-        removeSessionRuleIdEntry(ruleID);
-      }
-    );
-  }
+  const modifier = headerModifierMap.get(markerID);
+  if (!modifier) return;
+  headerModifierMap.delete(markerID);
+  const ruleID = modifier.rule.id;
+  modifier.ruleUpdate
+    .then(() => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleID] }))
+    .then(
+      () => removeSessionRuleIdEntry(ruleID),
+      // removeRuleIds 失败: 浏览器里仍保留该规则，本地不释放 ruleID 避免复用。
+      // 仍然放行后续请求：一直占着会让同 URL 的请求永久挂起，代价是它们可能命中这条残留规则
+      (e) => console.error("chrome.declarativeNetRequest.updateSessionRules:", e)
+    )
+    .finally(modifier.release);
 };
 
 const cleanupOnAPIError = (requestId: string) => {
@@ -561,6 +558,7 @@ export default class GMApi {
             path: detail.path,
             httpOnly: detail.httpOnly,
             secure: detail.secure,
+            sameSite: detail.sameSite,
             storeId: storeId,
             partitionKey: stripUndefined(detail.partitionKey),
           })
@@ -816,32 +814,34 @@ export default class GMApi {
       }
       const redirectNotManual = params.redirect !== "manual";
 
-      const ruleId = await nextSessionRuleId();
-      const rule = {
-        id: ruleId,
-        action: {
-          type: "modifyHeaders",
-          requestHeaders: modifyReqHeaders,
-        },
-        priority: INTERNAL_DNR_PRIORITY,
-        condition: {
-          resourceTypes: ["xmlhttprequest"],
-          urlFilter: params.url,
-          requestMethods: [requestMethod],
-          // excludedTabIds: excludedTabIds,
-          tabIds: [chrome.tabs.TAB_ID_NONE], // 只限于后台 service_worker / offscreen
-        },
-      } as chrome.declarativeNetRequest.Rule;
-      headerModifierMap.set(markerID, { rule, redirectNotManual });
+      const urlFilter = exactUrlFilter(params.url);
+      const release = await dnrHeaderModifierGate.acquire(`${requestMethod} ${urlFilter}`, modifyReqHeaders);
+      let ruleId: number | undefined;
       try {
+        ruleId = await nextSessionRuleId();
+        const rule = {
+          id: ruleId,
+          action: {
+            type: "modifyHeaders",
+            requestHeaders: modifyReqHeaders,
+          },
+          priority: INTERNAL_DNR_PRIORITY,
+          condition: {
+            resourceTypes: ["xmlhttprequest"],
+            urlFilter,
+            requestMethods: [requestMethod],
+            tabIds: [chrome.tabs.TAB_ID_NONE], // 只限于后台 service_worker / offscreen
+          },
+        } as chrome.declarativeNetRequest.Rule;
         await chrome.declarativeNetRequest.updateSessionRules({
           removeRuleIds: [ruleId],
           addRules: [rule],
         });
+        headerModifierMap.set(markerID, { rule, redirectNotManual, release, ruleUpdate: Promise.resolve() });
       } catch (e) {
-        // addRules 失败: 回滚本地 headerModifierMap 关联并释放 ruleId，避免永久占位导致限额锁死
-        headerModifierMap.delete(markerID);
-        removeSessionRuleIdEntry(ruleId);
+        // addRules 失败: 释放 ruleId 与占位，避免永久占位导致限额锁死、同 URL 请求挂起
+        if (ruleId !== undefined) removeSessionRuleIdEntry(ruleId);
+        release();
         throw e;
       }
     }
@@ -1040,7 +1040,6 @@ export default class GMApi {
 
       // 添加请求header, 处理unsafe hearder
       await this.buildDNRRule(markerID, details, sender);
-      // let finalUrl = "";
       // 等待response
 
       let useFetch;
@@ -1104,10 +1103,14 @@ export default class GMApi {
             msgConn.sendMessage(msg);
           }
         });
-        // 关闭连接
-        msgConn.onDisconnect(offscreenCon.disconnect.bind(offscreenCon));
+        // 关闭连接。断开后 offscreen 的 onloadend 不会再传回来，在这里收尾，否则同 URL 的后续请求会一直等它的 gate 占位
+        msgConn.onDisconnect(() => {
+          offscreenCon.disconnect();
+          loadendCleanUp();
+        });
       }
     } catch (e: any) {
+      headersSettled(markerID);
       const errorMsg = `GM_xmlhttpRequest ERROR: ${e?.message || e || "Unknown Error"}`;
       if (!isConnDisconnected) {
         msgConn.sendMessage({
@@ -1676,47 +1679,6 @@ export default class GMApi {
       }
     );
 
-    /*
-
-
-
-          // 1) Network-level errors (DNS/TLS/connection/aborts)
-      chrome.webRequest.onErrorOccurred.addListener((details) => {
-        // Examples: net::ERR_NAME_NOT_RESOLVED, net::ERR_CONNECTION_REFUSED, net::ERR_ABORTED
-        console.warn("[NET ERROR]", {
-          url: details.url,
-          error: details.error,
-          type: details.type,           // main_frame, xmlhttprequest, fetch, etc.
-          ip: details.ip,
-          fromCache: details.fromCache,
-          initiator: details.initiator, // who started it (tab/page/extension)
-          tabId: details.tabId
-        });
-      }, { urls: ["<all_urls>"] });
-
-      // 2) Inspect responses to spot CORS issues
-      chrome.webRequest.onHeadersReceived.addListener((details) => {
-        const headers = Object.fromEntries(
-          (details.responseHeaders || []).map(h => [h.name.toLowerCase(), h.value || ""])
-        );
-
-        // If this was a cross-origin XHR/fetch, check for ACAO/ACAC headers.
-        // (You can refine with details.initiator, tabId, and compare URL origins.)
-        const hasACAO = "access-control-allow-origin" in headers;
-        const hasACAC = "access-control-allow-credentials" in headers;
-
-        if (!hasACAO) {
-          console.info("[POSSIBLE CORS BLOCK]", {
-            url: details.url,
-            statusCode: details.statusCode,
-            missing: "Access-Control-Allow-Origin",
-            initiator: details.initiator,
-            tabId: details.tabId
-          });
-        }
-      }, { urls: ["<all_urls>"] }, ["responseHeaders"]);
-
-    */
     chrome.webRequest.onBeforeSendHeaders.addListener(
       (details) => {
         const lastError = chrome.runtime.lastError;
@@ -1752,6 +1714,40 @@ export default class GMApi {
       reqOpt
     );
 
+    // 请求头发出后规则就不再需要：移除规则并放行同 URL 的后续请求，只在请求头发出的瞬间串行。
+    // 跟随重定向时保留 ruleId 与规则内容（不调用 headersSettled），收到重定向时在 onHeadersReceived 中为目标 URL 重新加回
+    chrome.webRequest.onSendHeaders.addListener(
+      (details) => {
+        const lastError = chrome.runtime.lastError;
+        if (lastError) {
+          console.error("chrome.runtime.lastError in chrome.webRequest.onSendHeaders:", lastError);
+          // webRequest API 出错不进行后续处理
+          cleanupOnAPIError(details?.requestId);
+          return undefined;
+        }
+        if (isInitiatedBySC(details)) {
+          const markerID = scXhrRequests.get(details.requestId);
+          const modifier = markerID ? headerModifierMap.get(markerID) : undefined;
+          if (!markerID || !modifier) return undefined;
+          if (!modifier.redirectNotManual) {
+            headersSettled(markerID);
+            return undefined;
+          }
+          const ruleID = modifier.rule.id;
+          modifier.ruleUpdate = modifier.ruleUpdate
+            .then(() => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleID] }))
+            .catch((e) => console.error("chrome.declarativeNetRequest.updateSessionRules:", e));
+          void modifier.ruleUpdate.then(modifier.release);
+        }
+        return undefined;
+      },
+      {
+        urls: ["<all_urls>"],
+        types: ["xmlhttprequest"],
+        tabId: chrome.tabs.TAB_ID_NONE, // 只限于后台 service_worker / offscreen
+      }
+    );
+
     chrome.webRequest.onHeadersReceived.addListener(
       (details) => {
         const lastError = chrome.runtime.lastError;
@@ -1772,9 +1768,9 @@ export default class GMApi {
           });
 
           // 判断请求是否与gmXhrRequest关联
-          const dnrRule = headerModifierMap.get(markerID);
-          if (dnrRule) {
-            const { rule, redirectNotManual } = dnrRule;
+          const modifier = headerModifierMap.get(markerID);
+          if (modifier) {
+            const { rule, redirectNotManual } = modifier;
             // 判断是否重定向
             let location = "";
             details.responseHeaders?.forEach((header) => {
@@ -1801,8 +1797,9 @@ export default class GMApi {
                 ...rule,
                 condition: {
                   ...rule.condition,
-                  // 修改匹配链接
-                  urlFilter: location,
+                  // 修改匹配链接。重定向目标的规则不经 gate 排队：
+                  // 同时直接请求该目标 URL 且请求头不同的请求仍可能命中它（不含 cookie），与 #1870 之前相同
+                  urlFilter: exactUrlFilter(location),
                 },
                 action: {
                   ...rule.action,
@@ -1812,19 +1809,15 @@ export default class GMApi {
                   ),
                 },
               };
-              headerModifierMap.set(markerID, { rule: newRule, redirectNotManual });
-              chrome.declarativeNetRequest.updateSessionRules(
-                {
-                  removeRuleIds: [rule.id],
-                  addRules: [newRule],
-                },
-                () => {
-                  const lastError = chrome.runtime.lastError;
-                  if (lastError) {
-                    console.error("chrome.declarativeNetRequest.updateSessionRules:", lastError);
-                  }
-                }
-              );
+              modifier.rule = newRule;
+              modifier.ruleUpdate = modifier.ruleUpdate
+                .then(() =>
+                  chrome.declarativeNetRequest.updateSessionRules({
+                    removeRuleIds: [rule.id],
+                    addRules: [newRule],
+                  })
+                )
+                .catch((e) => console.error("chrome.declarativeNetRequest.updateSessionRules:", e));
               return;
             }
           }

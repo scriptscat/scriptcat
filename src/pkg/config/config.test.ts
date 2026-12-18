@@ -229,9 +229,16 @@ describe("SystemConfig 双 storage 与懒迁移", () => {
         fontSize: 14,
         mouseWheelScrollSensitivity: 1,
         smoothScrolling: true,
+        wordWrap: false,
       });
 
-      const value = { version: 1 as const, fontSize: 16, mouseWheelScrollSensitivity: 1.5, smoothScrolling: false };
+      const value = {
+        version: 1 as const,
+        fontSize: 16,
+        mouseWheelScrollSensitivity: 1.5,
+        smoothScrolling: false,
+        wordWrap: true,
+      };
       config.setEditorPreferences(value);
 
       await expect(config.getEditorPreferences()).resolves.toEqual(value);
@@ -243,12 +250,41 @@ describe("SystemConfig 双 storage 与懒迁移", () => {
     });
 
     it("编辑器偏好重置后应回到当前默认值", async () => {
-      config.setEditorPreferences({ version: 1, fontSize: 18, mouseWheelScrollSensitivity: 2, smoothScrolling: false });
+      config.setEditorPreferences({
+        version: 1,
+        fontSize: 18,
+        mouseWheelScrollSensitivity: 2,
+        smoothScrolling: false,
+        wordWrap: true,
+      });
       config.setEditorPreferences(undefined);
 
       await expect(config.getEditorPreferences()).resolves.toEqual(config.defaultEditorPreferences());
       const syncData = await chrome.storage.sync.get("system_editor_preferences");
       expect(syncData["system_editor_preferences"]).toBeUndefined();
+    });
+
+    it("旧版本存储缺少 wordWrap 字段时应在 getEditorPreferences 中补齐默认值", async () => {
+      await chrome.storage.sync.set({
+        system_editor_preferences: {
+          version: 1,
+          fontSize: 16,
+          mouseWheelScrollSensitivity: 1.5,
+          smoothScrolling: false,
+        },
+      });
+
+      const expected = {
+        version: 1,
+        fontSize: 16,
+        mouseWheelScrollSensitivity: 1.5,
+        smoothScrolling: false,
+        wordWrap: false,
+      };
+      await expect(config.getEditorPreferences()).resolves.toEqual(expected);
+
+      // 走缓存路径也应保持归一化结果
+      await expect(config.getEditorPreferences()).resolves.toEqual(expected);
     });
   });
 

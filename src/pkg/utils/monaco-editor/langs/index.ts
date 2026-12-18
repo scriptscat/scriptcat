@@ -8,6 +8,8 @@ import ruRU from "./ru-RU";
 import trTR from "./tr-TR";
 import ptBR from "./pt-BR";
 import koKR from "./ko-KR";
+import itIT from "./it-IT";
+import arSA from "./ar-SA";
 
 export const editorLangs = {
   "zh-CN": zhCN,
@@ -20,6 +22,8 @@ export const editorLangs = {
   "tr-TR": trTR,
   "pt-BR": ptBR,
   "ko-KR": koKR,
+  "it-IT": itIT,
+  "ar-SA": arSA,
 } as const;
 
 export type EditorLangCode = keyof typeof editorLangs;

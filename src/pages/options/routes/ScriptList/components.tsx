@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import type { SCRIPT_STATUS, SCMetadata } from "@App/app/repo/scripts";
 import {
   SCRIPT_STATUS_ENABLE,
@@ -7,10 +7,10 @@ import {
   SCRIPT_TYPE_NORMAL,
   SCRIPT_TYPE_CRONTAB,
 } from "@App/app/repo/scripts";
-import { scriptClient, synchronizeClient, type ScriptLoading } from "@App/pages/store/features/script";
+import { synchronizeClient, type ScriptLoading } from "@App/pages/store/features/script";
 import { notify } from "@App/pages/components/ui/toast";
 import { Switch } from "@App/pages/components/ui/switch";
-import { Badge } from "@App/pages/components/ui/badge";
+import { Badge, badgeVariants } from "@App/pages/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@App/pages/components/ui/tooltip";
 import { Button } from "@App/pages/components/ui/button";
 import { EmptyState } from "@App/pages/components/ui/empty-state";
@@ -20,6 +20,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { cn } from "@App/pkg/utils/cn";
 import { getNameAvatarTone, NameAvatar } from "@App/pages/components/NameAvatar";
+import { describeFailure, useCheckUpdate, useCheckUpdateEntry } from "./checkUpdate";
 import {
   Bug,
   Globe,
@@ -27,9 +28,11 @@ import {
   Play,
   Square,
   CircleArrowUp,
+  CircleAlert,
   Check,
   Clock,
   Ellipsis,
+  ExternalLink,
   House,
   Settings2,
   UploadCloud,
@@ -58,6 +61,7 @@ import {
   AlertDialogTitle,
 } from "@App/pages/components/ui/alert-dialog";
 import { preloadUserConfig } from "./preload";
+import { toScriptSourcePage } from "@App/pkg/utils/url-utils";
 import { nextTimeDisplay } from "@App/pkg/utils/cron";
 import { useSystemConfig } from "@App/pages/options/hooks/useSystemConfig";
 
@@ -277,82 +281,105 @@ export function RunStatusBadge({ runStatus }: { runStatus?: string }) {
 }
 
 // ========== UpdateTimeCell ==========
-// 检查更新就近放在「最后更新」列：默认常驻可见的刷新图标（不再 opacity-0 隐藏），
-// 点击后依次进入 检查中 → 已是最新（2s 后恢复）/ 存在新版本 状态。
-type CheckUpdateState = "idle" | "checking" | "latest" | "has-update";
-
+// 检查更新就近放在「最后更新」列：默认常驻可见的刷新图标（不再 opacity-0 隐藏）。
+// 状态来自本页的检查更新仓库，单个检查与批量检查都会反映到这里：
+// 检查中 → 已是最新（短暂提示后恢复）/ 存在新版本 / 检查失败（点击查看详情，旁边的刷新图标重试）。
 export const UpdateTimeCell = React.memo(({ script, emphasized }: { script: ScriptLoading; emphasized?: boolean }) => {
   const { t } = useTranslation();
-  const [state, setState] = useState<CheckUpdateState>("idle");
+  const { checkOne, openDetails } = useCheckUpdate();
+  const entry = useCheckUpdateEntry(script.uuid);
+  const phase = entry?.phase;
 
   const handleCheck = useCallback(() => {
-    if (state === "checking" || !script.checkUpdateUrl) return;
-    setState("checking");
-    scriptClient
-      .requestCheckUpdate(script.uuid)
-      // res 为 true 时已自动打开更新页，并就近提示「存在新版本」；为 false 表示已是最新版本
-      .then((res) => setState(res ? "has-update" : "latest"))
-      .catch(() => setState("idle"));
-  }, [state, script.uuid, script.checkUpdateUrl]);
-
-  // 「已是最新」短暂提示后恢复默认
-  useEffect(() => {
-    if (state !== "latest") return;
-    const id = setTimeout(() => setState("idle"), 2000);
-    return () => clearTimeout(id);
-  }, [state]);
+    if (script.checkUpdateUrl) checkOne(script.uuid);
+  }, [checkOne, script.uuid, script.checkUpdateUrl]);
 
   const time = script.updatetime ? semTime(new Date(script.updatetime)) : "-";
-  const checkType = state === "has-update" ? 1 : script.checkUpdateUrl && state !== "latest" ? 2 : 0;
+  const refreshButton = (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={t("check_update")}
+          onClick={handleCheck}
+          className="text-muted-foreground opacity-60 transition-opacity hover:text-foreground hover:opacity-100"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent>{t("check_update")}</TooltipContent>
+    </Tooltip>
+  );
+
+  let main: React.ReactNode;
+  let showRefresh = false;
+  if (phase === "checking") {
+    main = (
+      <span role="status" className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-muted-foreground">
+        <RefreshCw className="w-3 h-3 animate-spin" />
+        {t("script:update_check.checking")}
+      </span>
+    );
+  } else if (phase === "latest") {
+    main = (
+      <span className="inline-flex items-center gap-1 text-xs text-success">
+        <Check className="w-3 h-3" />
+        {t("script:latest_version")}
+      </span>
+    );
+  } else if (phase === "found") {
+    /* 检查到新版本：直接取代时间展示「存在新版本」入口，点击可再次触发更新 */
+    main = (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label={t("check_update")}
+            onClick={handleCheck}
+            className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-primary hover:underline"
+          >
+            <CircleArrowUp className="w-3 h-3" />
+            {t("script:new_version_available")}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>{t("check_update")}</TooltipContent>
+      </Tooltip>
+    );
+  } else if (entry?.phase === "failed") {
+    main = (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            onClick={() => openDetails({ focusUuid: script.uuid })}
+            className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-destructive hover:underline"
+          >
+            <CircleAlert className="w-3 h-3" />
+            {t("script:update_check.failed")}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>
+          {t("script:update_check.failed_tooltip", { reason: describeFailure(entry.reason, t).title })}
+        </TooltipContent>
+      </Tooltip>
+    );
+    showRefresh = true;
+  } else {
+    // 强调用前景色加粗而非主色：主色在本列表示可点击（旁边的「存在新版本」入口就是主色）
+    main = (
+      <span className={cn("text-xs", emphasized ? "font-medium text-foreground" : "text-muted-foreground")}>
+        {time}
+      </span>
+    );
+    showRefresh = !!script.checkUpdateUrl;
+  }
 
   return (
     <div className="flex items-center gap-1.5">
       <span className="inline-flex w-4">{/*fixed-width*/}</span>
-      {state === "latest" ? (
-        <span className="inline-flex items-center gap-1 text-xs text-success">
-          <Check className="w-3 h-3" />
-          {t("script:latest_version")}
-        </span>
-      ) : checkType === 1 ? (
-        /* 检查到新版本：直接取代时间展示「存在新版本」入口，点击可再次触发更新 */
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={t("check_update")}
-              onClick={handleCheck}
-              className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-primary hover:underline"
-            >
-              <CircleArrowUp className="w-3 h-3" />
-              {t("script:new_version_available")}
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>{t("check_update")}</TooltipContent>
-        </Tooltip>
-      ) : (
-        // 强调用前景色加粗而非主色：主色在本列表示可点击（旁边的「存在新版本」入口就是主色）
-        <span className={cn("text-xs", emphasized ? "font-medium text-foreground" : "text-muted-foreground")}>
-          {time}
-        </span>
-      )}
-      {/* 固定宽度槽位：仅放无更新时的小刷新图标，其余状态留空占位以保持列对齐 */}
-      <span className="inline-flex w-4">
-        {checkType === 2 && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={t("check_update")}
-                onClick={handleCheck}
-                className="text-muted-foreground opacity-60 transition-opacity hover:text-foreground hover:opacity-100"
-              >
-                <RefreshCw className={cn("w-3.5 h-3.5", state === "checking" && "animate-spin")} />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>{t("check_update")}</TooltipContent>
-          </Tooltip>
-        )}
-      </span>
+      {main}
+      {/* 固定宽度槽位：放空闲与失败时的小刷新图标，其余状态留空占位以保持列对齐 */}
+      <span className="inline-flex w-4">{showRefresh && refreshButton}</span>
     </div>
   );
 });
@@ -423,6 +450,7 @@ export function ScriptRowActionSlots({
   const requestDelete = () => (trashEnabled === true ? onDelete(script) : setConfirmDelete(true));
   const home = getScriptHomePage(script.metadata);
   const support = getScriptSupportUrl(script.metadata);
+  const sourcePage = toScriptSourcePage(script.origin);
   const isBackground = script.type !== SCRIPT_TYPE_NORMAL;
   const isRunning = script.runStatus === SCRIPT_RUN_STATUS_RUNNING;
   const preloadUserConfigValues = () => void preloadUserConfig(script).catch(() => undefined);
@@ -506,11 +534,17 @@ export function ScriptRowActionSlots({
               <Ellipsis className="w-3.5 h-3.5" />
             </ActionButton>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-44">
+          <DropdownMenuContent align="end" className="min-w-44">
             <DropdownMenuItem onClick={openEditor}>
               <Pencil />
               {t("edit")}
             </DropdownMenuItem>
+            {sourcePage && (
+              <DropdownMenuItem onClick={() => openExternalUrl(sourcePage.url)}>
+                <SourceSiteIcon site={sourcePage.site} className="size-4" fallback={<ExternalLink />} />
+                {t("script:view_on_site", { site: sourcePage.site })}
+              </DropdownMenuItem>
+            )}
             {home && (
               <DropdownMenuItem onClick={() => openExternalUrl(home)}>
                 <House />
@@ -583,6 +617,36 @@ export const getScriptHomePage = (metadata?: SCMetadata) =>
 // supportURL 约定指向问题反馈页，与主页分开展示；@support 是它的同义写法
 export const getScriptSupportUrl = (metadata?: SCMetadata) => firstSafeUrl(metadata, ["supporturl", "support"]);
 
+// 只用随扩展打包的 logo，不远程拉站点图标；gf / github 是黑色单色图，暗色主题下反色，否则看不见。
+// ScriptCat 不用 assets/logo.png：开发版和 beta 构建里那张会被替换成 beta 标识。
+const SOURCE_SITE_LOGOS: Record<string, { path: string; mono: boolean }> = {
+  "Greasy Fork": { path: "assets/logo/gf.png", mono: true },
+  ScriptCat: { path: "assets/logo/scriptcat.png", mono: false },
+  GitHub: { path: "assets/logo/github.png", mono: true },
+  Gist: { path: "assets/logo/github.png", mono: true },
+};
+
+export function SourceSiteIcon({
+  site,
+  className,
+  fallback = null,
+}: {
+  site: string;
+  className?: string;
+  fallback?: React.ReactNode;
+}) {
+  const logo = SOURCE_SITE_LOGOS[site];
+  if (!logo) return fallback;
+  return (
+    <img
+      src={chrome.runtime.getURL(logo.path)}
+      alt=""
+      aria-hidden
+      className={cn("shrink-0", logo.mono && "dark:invert", className)}
+    />
+  );
+}
+
 // ========== SourceTag ==========
 export const SourceTag = React.memo(
   ({ script }: { script: ScriptLoading }) => {
@@ -604,6 +668,29 @@ export const SourceTag = React.memo(
         <Badge variant="secondary" className="shrink-0 text-[10px] px-1.5 py-0 cursor-default">
           {t("script:source_local_script")}
         </Badge>
+      );
+    }
+    const sourcePage = toScriptSourcePage(script.origin);
+    if (sourcePage) {
+      return (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label={t("script:view_on_site", { site: sourcePage.site })}
+              onClick={() => openExternalUrl(sourcePage.url)}
+              className={cn(
+                badgeVariants({ variant: "success" }),
+                "shrink-0 cursor-pointer gap-1 px-1.5 py-0 text-[10px] hover:underline"
+              )}
+            >
+              <SourceSiteIcon site={sourcePage.site} className="size-3" />
+              {sourcePage.site}
+              <ExternalLink aria-hidden className="size-2.5" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>{decodeURIComponent(script.origin)}</TooltipContent>
+        </Tooltip>
       );
     }
     return (

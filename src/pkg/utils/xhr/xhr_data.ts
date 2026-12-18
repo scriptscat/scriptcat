@@ -16,10 +16,8 @@ export const typedArrayTypes = [
 
 export const typedArrayTypesText = typedArrayTypes.map((e) => e.name);
 
-// 由于Decode端总是service_worker/offscreen
-// 假如当前Encode端环境没有 URL.createObjectURL, 必定是 service_worker (page/content/offscreen 都有 URL.createObjectURL)
-// Encode端环境没有 URL.createObjectURL -> OPFS -> service_worker/offscreen 读取 OPFS
-// Encode端环境有 URL.createObjectURL -> URL.createObjectURL -> service_worker/offscreen 读取 BlobURL
+// 由于 Decode 端总是 service_worker/offscreen，当前 Encode 端（page/content/offscreen）均有 URL.createObjectURL；
+// service_worker 没有 URL.createObjectURL（背景脚本已在 offscreen 执行），直接抛错拒绝非法调用。
 const innerToBlobUrl =
   typeof URL.createObjectURL === "function"
     ? (blob: Blob): string => {
@@ -29,18 +27,11 @@ const innerToBlobUrl =
     : async (_blob: Blob): Promise<string> => {
         // 执行端：service_worker
         throw "Invalid Call of innerToBlobUrl"; // 背景腳本在 offscreen 執行
-        // const filename = await setOPFSTemp(blob); // SW重启会清掉
-        // return filename; // OPFS. 只传回36字元的uuid
       };
 const innerFromBlobUrl = async (f: string): Promise<Blob> => {
   // 执行端：service_worker/offscreen
   if (f.length === 36) {
     throw "Invalid Call of innerFromBlobUrl"; // 背景腳本在 offscreen 執行
-    // OPFS
-    // const file = await getOPFSTemp(f);
-    // if (!file) throw new Error("OPFS Temp File is missing");
-    // const blob = new Blob([file], { type: file.type }); // pure blob, zero-copy
-    // return blob;
   } else {
     const res = await fetch(f);
     const blob = await res.blob();
@@ -146,8 +137,6 @@ export const dataEncode = async (kData: any) => {
       m: `${kData}`, // application/x-www-form-urlencoded percent-encoded
     };
   } else if (kData instanceof FormData) {
-    // 处理FormData
-    // param.dataType = "FormData";
     // 处理FormData中的数据
     const data = (await Promise.all(
       [...kData.entries()].map(([key, val]) =>
@@ -170,7 +159,6 @@ export const dataEncode = async (kData: any) => {
             } as GMSend.XHRFormDataText)
       )
     )) as GMSend.XHRFormData[];
-    // param.data = data;
     extData = {
       type: "FormData",
       m: data,

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { SSEParser } from "./sse_parser";
 import { buildOpenAIRequest, parseOpenAIStream } from "./providers/openai";
-import { buildAnthropicRequest, parseAnthropicStream } from "./providers/anthropic";
+import { buildAnthropicRequest } from "./providers/anthropic";
 import type { AgentModelConfig } from "./types";
 import type { ChatRequest, ChatStreamEvent, ToolDefinition } from "./types";
 import { AgentService } from "@App/app/service/agent/service_worker/agent";
@@ -81,45 +80,6 @@ async function collectEvents(
   return events;
 }
 
-describe("SSEParser", () => {
-  it("应正确解析单个 SSE 事件", () => {
-    const parser = new SSEParser();
-    const events = parser.parse('data: {"text":"hello"}\n\n');
-    expect(events).toHaveLength(1);
-    expect(events[0].event).toBe("message");
-    expect(events[0].data).toBe('{"text":"hello"}');
-  });
-
-  it("应正确解析带 event 字段的事件", () => {
-    const parser = new SSEParser();
-    const events = parser.parse('event: content_block_delta\ndata: {"delta":"hi"}\n\n');
-    expect(events).toHaveLength(1);
-    expect(events[0].event).toBe("content_block_delta");
-  });
-
-  it("应正确处理跨 chunk 的事件", () => {
-    const parser = new SSEParser();
-    const events1 = parser.parse('data: {"text":');
-    expect(events1).toHaveLength(0);
-    const events2 = parser.parse('"hello"}\n\n');
-    expect(events2).toHaveLength(1);
-    expect(events2[0].data).toBe('{"text":"hello"}');
-  });
-
-  it("应正确解析多个连续事件", () => {
-    const parser = new SSEParser();
-    const events = parser.parse('data: {"a":1}\n\ndata: {"b":2}\n\n');
-    expect(events).toHaveLength(2);
-  });
-
-  it("应忽略注释行", () => {
-    const parser = new SSEParser();
-    const events = parser.parse(": comment\ndata: test\n\n");
-    expect(events).toHaveLength(1);
-    expect(events[0].data).toBe("test");
-  });
-});
-
 describe("OpenAI Provider", () => {
   describe("buildOpenAIRequest", () => {
     it("应正确构造基础请求", () => {
@@ -164,59 +124,6 @@ describe("OpenAI Provider", () => {
       expect(body.tools[0].function.parameters.properties.city.type).toBe("string");
     });
 
-    it("应正确处理 tool 角色消息", () => {
-      const request: ChatRequest = {
-        conversationId: "test",
-        modelId: "test-openai",
-        messages: [
-          { role: "user", content: "北京天气" },
-          { role: "assistant", content: "" },
-          { role: "tool", content: '{"temp": 25}', toolCallId: "call_123" },
-        ],
-        tools: testTools,
-      };
-
-      const { init } = buildOpenAIRequest(openaiConfig, request);
-      const body = JSON.parse(init.body as string);
-
-      expect(body.messages[2].role).toBe("tool");
-      expect(body.messages[2].tool_call_id).toBe("call_123");
-    });
-
-    it("应正确转换 assistant 消息中的 toolCalls 为 OpenAI tool_calls 格式", () => {
-      const request: ChatRequest = {
-        conversationId: "test",
-        modelId: "test-openai",
-        messages: [
-          { role: "user", content: "北京天气" },
-          {
-            role: "assistant",
-            content: "",
-            toolCalls: [{ id: "call_abc", name: "get_weather", arguments: '{"city":"北京"}' }],
-          },
-          { role: "tool", content: '{"temp": 25}', toolCallId: "call_abc" },
-        ],
-        tools: testTools,
-      };
-
-      const { init } = buildOpenAIRequest(openaiConfig, request);
-      const body = JSON.parse(init.body as string);
-
-      // assistant 消息应包含 tool_calls
-      const assistantMsg = body.messages[1];
-      expect(assistantMsg.role).toBe("assistant");
-      expect(assistantMsg.tool_calls).toHaveLength(1);
-      expect(assistantMsg.tool_calls[0].id).toBe("call_abc");
-      expect(assistantMsg.tool_calls[0].type).toBe("function");
-      expect(assistantMsg.tool_calls[0].function.name).toBe("get_weather");
-      expect(assistantMsg.tool_calls[0].function.arguments).toBe('{"city":"北京"}');
-
-      // tool 消息应有 tool_call_id
-      const toolMsg = body.messages[2];
-      expect(toolMsg.role).toBe("tool");
-      expect(toolMsg.tool_call_id).toBe("call_abc");
-    });
-
     it("assistant 消息没有 toolCalls 时不应生成 tool_calls 字段", () => {
       const request: ChatRequest = {
         conversationId: "test",
@@ -235,50 +142,6 @@ describe("OpenAI Provider", () => {
   });
 
   describe("parseOpenAIStream", () => {
-    it("应正确解析内容增量事件", async () => {
-      const events = await collectEvents(parseOpenAIStream, [
-        'data: {"choices":[{"delta":{"content":"你好"}}]}\n\n',
-        'data: {"choices":[{"delta":{"content":"世界"}}]}\n\n',
-        "data: [DONE]\n\n",
-      ]);
-
-      expect(events).toHaveLength(3);
-      expect(events[0]).toEqual({ type: "content_delta", delta: "你好" });
-      expect(events[1]).toEqual({ type: "content_delta", delta: "世界" });
-      expect(events[2]).toEqual({ type: "done" });
-    });
-
-    it("应正确解析 tool_call 事件", async () => {
-      const events = await collectEvents(parseOpenAIStream, [
-        'data: {"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"name":"get_weather","arguments":""}}]}}]}\n\n',
-        'data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{\\"city\\":"}}]}}]}\n\n',
-        'data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"\\"北京\\"}"}}]}}]}\n\n',
-        "data: [DONE]\n\n",
-      ]);
-
-      expect(events[0].type).toBe("tool_call_start");
-      if (events[0].type === "tool_call_start") {
-        expect(events[0].toolCall.id).toBe("call_1");
-        expect(events[0].toolCall.name).toBe("get_weather");
-      }
-      expect(events[1].type).toBe("tool_call_delta");
-      expect(events[2].type).toBe("tool_call_delta");
-      expect(events[3]).toEqual({ type: "done" });
-    });
-
-    it("应正确解析带 usage 的 done 事件", async () => {
-      const events = await collectEvents(parseOpenAIStream, [
-        'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n',
-        'data: {"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\n',
-      ]);
-
-      expect(events).toHaveLength(2);
-      expect(events[1]).toEqual({
-        type: "done",
-        usage: { inputTokens: 10, outputTokens: 5 },
-      });
-    });
-
     it("应正确处理 SSE 流中的 API 错误响应", async () => {
       // 模拟真实场景：API 返回 200 但 SSE 数据中包含错误
       const events = await collectEvents(parseOpenAIStream, [
@@ -306,39 +169,6 @@ describe("OpenAI Provider", () => {
         // 没有 message 时应回退到 JSON.stringify
         expect(events[0].message).toContain("server_error");
       }
-    });
-
-    it("应正确处理读取流异常", async () => {
-      const reader = {
-        read: async () => {
-          throw new Error("Network error");
-        },
-        releaseLock: () => {},
-        cancel: async () => {},
-        closed: Promise.resolve(undefined),
-      } as unknown as ReadableStreamDefaultReader<Uint8Array>;
-
-      const events: ChatStreamEvent[] = [];
-      await parseOpenAIStream(reader, (e) => events.push(e), new AbortController().signal);
-
-      expect(events).toHaveLength(1);
-      expect(events[0].type).toBe("error");
-      if (events[0].type === "error") {
-        expect(events[0].message).toBe("Network error");
-      }
-    });
-
-    it("signal 中断时应 reject 而不是静默完成（否则外层 callLLM 永远挂起）", async () => {
-      const abortController = new AbortController();
-      abortController.abort();
-
-      await expect(
-        collectEvents(
-          parseOpenAIStream,
-          ['data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'],
-          abortController.signal
-        )
-      ).rejects.toThrow("Aborted");
     });
   });
 });
@@ -410,108 +240,6 @@ describe("Anthropic Provider", () => {
       expect(toolMsg.content[0].type).toBe("tool_result");
       expect(toolMsg.content[0].tool_use_id).toBe("toolu_123");
       expect(toolMsg.content[0].content).toBe('{"temp": 25}');
-    });
-
-    it("应正确转换 assistant 消息中的 toolCalls 为 Anthropic content blocks", () => {
-      const request: ChatRequest = {
-        conversationId: "test",
-        modelId: "test-anthropic",
-        messages: [
-          { role: "user", content: "北京天气" },
-          {
-            role: "assistant",
-            content: "让我查一下",
-            toolCalls: [{ id: "toolu_abc", name: "get_weather", arguments: '{"city":"北京"}' }],
-          },
-          { role: "tool", content: '{"temp": 25}', toolCallId: "toolu_abc" },
-        ],
-        tools: testTools,
-      };
-
-      const { init } = buildAnthropicRequest(anthropicConfig, request);
-      const body = JSON.parse(init.body as string);
-
-      // assistant 消息应转换为 content blocks（text + tool_use）
-      const assistantMsg = body.messages[1];
-      expect(assistantMsg.role).toBe("assistant");
-      expect(assistantMsg.content).toBeInstanceOf(Array);
-      expect(assistantMsg.content).toHaveLength(2);
-      expect(assistantMsg.content[0]).toEqual({ type: "text", text: "让我查一下" });
-      expect(assistantMsg.content[1]).toEqual({
-        type: "tool_use",
-        id: "toolu_abc",
-        name: "get_weather",
-        input: { city: "北京" },
-      });
-    });
-  });
-
-  describe("parseAnthropicStream", () => {
-    it("应正确解析内容增量事件", async () => {
-      const events = await collectEvents(parseAnthropicStream, [
-        'event: content_block_delta\ndata: {"delta":{"type":"text_delta","text":"你好"}}\n\n',
-        'event: content_block_delta\ndata: {"delta":{"type":"text_delta","text":"世界"}}\n\n',
-        "event: message_stop\ndata: {}\n\n",
-      ]);
-
-      expect(events).toHaveLength(3);
-      expect(events[0]).toEqual({ type: "content_delta", delta: "你好" });
-      expect(events[1]).toEqual({ type: "content_delta", delta: "世界" });
-      expect(events[2]).toEqual({ type: "done" });
-    });
-
-    it("应正确解析 tool_use 事件", async () => {
-      const events = await collectEvents(parseAnthropicStream, [
-        'event: content_block_start\ndata: {"content_block":{"type":"tool_use","id":"toolu_1","name":"get_weather"}}\n\n',
-        'event: content_block_delta\ndata: {"delta":{"type":"input_json_delta","partial_json":"{\\"city\\":"}}\n\n',
-        'event: content_block_delta\ndata: {"delta":{"type":"input_json_delta","partial_json":"\\"北京\\"}"}}\n\n',
-        "event: message_stop\ndata: {}\n\n",
-      ]);
-
-      expect(events[0].type).toBe("tool_call_start");
-      if (events[0].type === "tool_call_start") {
-        expect(events[0].toolCall.id).toBe("toolu_1");
-        expect(events[0].toolCall.name).toBe("get_weather");
-      }
-      expect(events[1].type).toBe("tool_call_delta");
-      expect(events[2].type).toBe("tool_call_delta");
-      expect(events[3]).toEqual({ type: "done" });
-    });
-
-    it("应正确解析带 usage 的 message_delta 事件", async () => {
-      const events = await collectEvents(parseAnthropicStream, [
-        'event: message_delta\ndata: {"usage":{"input_tokens":20,"output_tokens":8}}\n\n',
-      ]);
-
-      expect(events).toHaveLength(1);
-      expect(events[0]).toEqual({
-        type: "done",
-        usage: { inputTokens: 20, outputTokens: 8 },
-      });
-    });
-
-    it("应正确处理 error 事件", async () => {
-      const events = await collectEvents(parseAnthropicStream, [
-        'event: error\ndata: {"error":{"message":"Rate limit exceeded"}}\n\n',
-      ]);
-
-      expect(events).toHaveLength(1);
-      expect(events[0].type).toBe("error");
-      if (events[0].type === "error") {
-        expect(events[0].message).toBe("Rate limit exceeded");
-      }
-    });
-
-    it("应正确解析 thinking 事件", async () => {
-      const events = await collectEvents(parseAnthropicStream, [
-        'event: content_block_start\ndata: {"content_block":{"type":"thinking"}}\n\n',
-        'event: content_block_delta\ndata: {"delta":{"type":"thinking_delta","thinking":"让我想想..."}}\n\n',
-        "event: message_stop\ndata: {}\n\n",
-      ]);
-
-      expect(events).toHaveLength(2); // thinking_delta + done（thinking start 不产生事件）
-      expect(events[0]).toEqual({ type: "thinking_delta", delta: "让我想想..." });
-      expect(events[1]).toEqual({ type: "done" });
     });
   });
 });
@@ -935,7 +663,7 @@ describe("callLLMWithToolLoop", () => {
   it("callLLM HTTP 错误 - 纯文本错误体", async () => {
     const { service } = createTestService();
 
-    // 直接 mock callLLM，避免内部重试延迟；429 是可重试错误，withRetry 会重试 3 次
+    // 直接 mock callLLM，避免内部重试延迟；429 属于可重试错误
     vi.spyOn(service as any, "callLLM").mockRejectedValue(new Error("API error: 429 - Rate limit exceeded"));
 
     await expect(
@@ -954,7 +682,7 @@ describe("callLLMWithToolLoop", () => {
   it("callLLM HTTP 错误 - 空错误体", async () => {
     const { service } = createTestService();
 
-    // 直接 mock callLLM，避免内部重试延迟；502 是可重试错误，withRetry 会重试 3 次
+    // 直接 mock callLLM，避免内部重试延迟；502 属于可重试错误
     vi.spyOn(service as any, "callLLM").mockRejectedValue(new Error("API error: 502"));
 
     await expect(

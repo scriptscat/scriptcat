@@ -395,6 +395,3 @@ export function buildSubAgentSystemPrompt(typeConfig: SubAgentTypeConfig, availa
 
   return sections.filter(Boolean).join("\n\n");
 }
-
-// 导出原始 prompt 供测试断言
-export { BUILTIN_SYSTEM_PROMPT as _BUILTIN_SYSTEM_PROMPT_FOR_TEST };

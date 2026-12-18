@@ -1,8 +1,8 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { toast as sonnerToast } from "sonner";
 
 export type NotifyOpts = {
-  description?: string;
+  description?: ReactNode;
   duration?: number;
   id?: string | number;
   action?: { label: string; onClick: () => void };

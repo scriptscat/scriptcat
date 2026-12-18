@@ -15,14 +15,13 @@
 ## 术语与本地化修改规则
 
 ```md
-凡是新增或修改某个语言地区（locale）的内容，必须先检查是否存在对应的术语规范文件 `docs/references/terminology-<locale>.md`；如果存在，必须读取并遵循该文件。例如，修改 Traditional Chinese / 繁体中文（zh-TW）时，必须遵循 `docs/references/terminology-zh-TW.md`。
+凡是新增或修改某个语言地区（locale）的内容，必须先读取并遵循对应的术语规范文件 `docs/references/terminology-<locale>.md`（每个 locale 必需，由 `pnpm run check:i18n` 强制校验）。例如，修改 Traditional Chinese / 繁体中文（zh-TW）时，必须遵循 `docs/references/terminology-zh-TW.md`。
 
 - 遵循目标语言地区的自然表达和产品界面惯用语，不可仅做文字或字形的机械转换。
 - 对应术语规范文件中标注为固定保留的术语，或明确限定在当前同类 UI 场景中的修正规则，必须遵循。
 - 不要把某个界面文案的修正扩大成该词在所有上下文中的禁用规则；对于需要结合语境判断的项目，不得机械式全局替换，应根据功能语境与原文含义选择用词。
-- 如果目标 locale 尚无术语规范文件，应保持现有翻译风格，并避免擅自引入新的术语标准。
 - 保留 i18next placeholder、程序标识符、HTML/React 标记和既有功能行为。
-- 完成后检查本次修改的本地化内容，确认符合对应的术语规范文件（如存在）。
+- 完成后检查本次修改的本地化内容，确认符合对应的术语规范文件。
 ```
 
 ## 各语言术语规范 / Per-locale terminology
@@ -39,6 +38,8 @@
 | `tr-TR` | Türkçe | [terminology-tr-TR.md](./references/terminology-tr-TR.md) |
 | `pt-BR` | Português (Brasil) | [terminology-pt-BR.md](./references/terminology-pt-BR.md) |
 | `ko-KR` | 한국어 | [terminology-ko-KR.md](./references/terminology-ko-KR.md) |
+| `it-IT` | Italiano | [terminology-it-IT.md](./references/terminology-it-IT.md) |
+| `ar-SA` | العربية | [terminology-ar-SA.md](./references/terminology-ar-SA.md) |
 
 > `en-US` 是运行时的回退语言（fallback），也是新翻译的模板。其措辞应被刻意校准而非将含糊或不通顺的英文直接传播到其他 locale。
 
@@ -48,7 +49,7 @@
 
 - 翻译文件位于 `src/locales/<locale>/`，按命名空间（页面）拆分为多个 `*.json` 文件（如 `common.json`、`popup.json`、`script.json`），最终由 `src/locales/locales.ts` 合并导出。
 - **改进已有翻译**：直接编辑对应语言目录下相应命名空间的 `*.json` 文件。`defaultNS` 为 `common`，其它命名空间的 key 在代码中需带 `ns:` 前缀（如 `t("script:tags")`）。
-- **新增语言**：在 `src/locales/` 下新建语言代码目录（如 `fr-FR`），复制 `en-US/` 下的各命名空间 `*.json` 与 `index.ts` 作为模板翻译，并在 `src/locales/locales.ts` 中注册；如需术语规范，在本目录新增 `terminology-fr-FR.md`。
+- **新增语言**：在 `src/locales/` 下新建语言代码目录（如 `fr-FR`），复制 `en-US/` 下的各命名空间 `*.json` 与 `index.ts` 作为模板翻译，并在 `src/locales/locales.ts` 中注册；同时补齐 `src/assets/_locales/<chrome-locale>/messages.json`、`docs/references/terminology-<locale>.md`（并在上表登记）以及 `src/pkg/utils/monaco-editor/langs/<locale>.ts`（在 `editorLangs` 注册），最后运行 `pnpm run check:i18n` 校验。
 - **关键字冲突**：同一页面中关键字相同但翻译不同时，使用 `page.key` 的方式区分。
 - 为满足部分扩展市场要求，`chrome.i18n` 语言文件位于 `src/assets/_locales`。
 - i18n 方案的实现细节见 [`src/locales/README.md`](../src/locales/README.md)。

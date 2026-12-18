@@ -71,6 +71,10 @@ export default class BackupExport {
     fileOpts: FileCreateOptions
   ): Promise<void>[] {
     return resources.flatMap((item) => {
+      // 与导入端 importResource 对称：无内容条目直接跳过，避免对空串调用 base64ToBlob(#1902)
+      if (!item.source && !item.base64) {
+        return [];
+      }
       // md5是tm的导出规则
       const md5 = md5OfText(`${type}{val.meta.url}`);
       const writeSource = item.source || base64ToBlob(item.base64);

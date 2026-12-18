@@ -8,6 +8,7 @@
   "page_in_blacklist": "当前页面在黑名单中，无法使用脚本",
   "page_restricted": "浏览器不允许扩展在此页面运行脚本",
   "page_file_access_denied": "要在本地文件上运行脚本，请在扩展详情页开启「允许访问文件网址」",
+  "page_site_access_denied": "浏览器未允许脚本猫访问本站，请在浏览器的扩展菜单中允许其在此站点运行",
   "page_not_injected": "脚本尚未在此页面运行，刷新页面后生效",
   "page_userscripts_unavailable": "浏览器的用户脚本功能未启用，脚本无法在此页面运行",
   "page_scripts_disabled": "脚本已全局关闭，开启上方开关并刷新页面后生效",

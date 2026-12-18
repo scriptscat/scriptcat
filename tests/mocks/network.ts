@@ -18,8 +18,6 @@ export const setNetworkRequestCounter = (url: string) => {
   }
 };
 
-// const realFetch = fetch;
-
 export const mockNetwork = ({ onSend }: { onSend: (request: MockXhrRequest, ...args: any[]) => any }) => {
   const mockXhr = newMockXhr();
   const originalOnSend = onSend || mockXhr.onSend;

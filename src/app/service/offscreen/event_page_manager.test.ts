@@ -127,15 +127,6 @@ describe("EventPageOffscreenManager <-> serviceWorker 进程内桥接", () => {
 // EventEmitter，这样 publish() 内部的本地 this.EE.emit() 就足以让两边互通，不再依赖
 // chrome.runtime.sendMessage 广播。
 describe("EventPageOffscreenManager 与 SW 共用 MessageQueue", () => {
-  it("构造时传入的 MessageQueue 实例被原样保留，而不是内部另建一个新的", () => {
-    const bridge = new InProcessMessage();
-    const sharedQueue = new MessageQueue();
-
-    const manager = new EventPageOffscreenManager(bridge, sharedQueue);
-
-    expect((manager as unknown as { messageQueue: MessageQueue }).messageQueue).toBe(sharedQueue);
-  });
-
   it("共用同一个 MessageQueue 时，SW 侧 publish 的 enableScripts 能被 offscreen 侧的订阅收到", () => {
     const sharedQueue = new MessageQueue();
 

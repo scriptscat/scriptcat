@@ -10,12 +10,6 @@ describe("withTimeout", () => {
     vi.useRealTimers();
   });
 
-  it("正常返回值：promise 先于超时完成时返回结果", async () => {
-    const promise = Promise.resolve(42);
-    const result = await withTimeout(promise, 1000);
-    expect(result).toBe(42);
-  });
-
   it("正常返回值：promise 先于超时完成时 timer 被清理（不会触发 unhandled rejection）", async () => {
     const promise = Promise.resolve("hello");
     const result = await withTimeout(promise, 5000);

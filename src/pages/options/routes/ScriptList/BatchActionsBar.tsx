@@ -1,7 +1,9 @@
 import { useTranslation } from "react-i18next";
+import { RefreshCw } from "lucide-react";
 import { Popconfirm } from "@App/pages/components/ui/popconfirm";
 import { useSystemConfig } from "@App/pages/options/hooks/useSystemConfig";
 import SelectionBar, { SelectionBarButton } from "./SelectionBar";
+import { useBatchCheckProgress } from "./checkUpdate";
 
 export interface BatchActionsBarProps {
   selectedCount: number;
@@ -66,9 +68,25 @@ export default function BatchActionsBar({
       <SelectionBarButton color="muted" onClick={onBatchPinTop}>
         {t("pin_to_top")}
       </SelectionBarButton>
-      <SelectionBarButton color="muted" onClick={onBatchCheckUpdate}>
-        {t("check_update")}
-      </SelectionBarButton>
+      <BatchCheckUpdateButton onClick={onBatchCheckUpdate} />
     </SelectionBar>
+  );
+}
+
+// 单独订阅批量检查进度：进度每变一次只重绘这个按钮。检查期间禁用，防止重复发起
+function BatchCheckUpdateButton({ onClick }: { onClick: () => void }) {
+  const { t } = useTranslation();
+  const progress = useBatchCheckProgress();
+  return (
+    <SelectionBarButton color="muted" className="disabled:pointer-events-none" disabled={!!progress} onClick={onClick}>
+      {progress ? (
+        <span className="inline-flex items-center gap-1.5">
+          <RefreshCw className="size-3.5 animate-spin" />
+          {t("script:update_check.batch_button", progress)}
+        </span>
+      ) : (
+        t("check_update")
+      )}
+    </SelectionBarButton>
   );
 }
