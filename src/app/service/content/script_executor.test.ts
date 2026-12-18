@@ -139,7 +139,7 @@ describe("ScriptExecutor", () => {
     const script = makeScript({ uuid: "pending", flag, value: { k: "old", keep: 1 } });
     executor.startScripts([script], initEnvInfo);
 
-    executor.valueSync({ storageName: "pending", values: { pending: { k: "snapshot", keep: 1 } } });
+    executor.valueSync({ storageName: "pending", revision: 5, values: { pending: { k: "snapshot", keep: 1 } } });
     executor.valueUpdate({
       uuid: "pending",
       storageName: "pending",
@@ -163,9 +163,9 @@ describe("ScriptExecutor", () => {
     executor.execScriptMap.set("a", target as unknown as ExecScript);
     executor.execScriptMap.set("b", other as unknown as ExecScript);
 
-    executor.valueSync({ storageName: "s", values: { a: { k: 1 } } });
+    executor.valueSync({ storageName: "s", revision: 3, values: { a: { k: 1 } } });
 
-    expect(target.valueSync).toHaveBeenCalledExactlyOnceWith({ k: 1 });
+    expect(target.valueSync).toHaveBeenCalledExactlyOnceWith({ k: 1 }, 3);
     expect(other.valueSync).not.toHaveBeenCalled();
   });
 });

@@ -78,8 +78,8 @@ export default class ExecScript {
     this.sandboxContext?.valueUpdate(data);
   }
 
-  valueSync(values: Record<string, unknown>) {
-    this.sandboxContext?.valueSync(values);
+  valueSync(values: Record<string, unknown>, revision: number) {
+    this.sandboxContext?.valueSync(values, revision);
   }
 
   execContext: any;

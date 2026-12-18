@@ -45,7 +45,7 @@ export interface IGM_Base {
   sendMessage(api: string, params: any[]): Promise<any>;
   connect(api: string, params: any[]): Promise<any>;
   valueUpdate(data: ValueUpdateDataEncoded): void;
-  valueSync(values: Record<string, unknown>): void;
+  valueSync(values: Record<string, unknown>, revision: number): void;
   emitEvent(event: string, eventId: string, data: any): void;
 }
 
@@ -119,6 +119,21 @@ class GM_Base implements IGM_Base {
   @GMContext.protected()
   protected loadScriptPromise: Promise<void> | undefined;
 
+  // 本脚本已发出、还没收到回执的写入：id → 涉及的键，以及每个键的在途次数
+  @GMContext.protected()
+  protected ownWritesInFlight = new Map<string, string[]>();
+
+  @GMContext.protected()
+  protected keyWritesInFlight = new Map<string, number>();
+
+  // 快照到达时仍有在途写入的键，先不覆盖本地值；该键的写入全部回执后，若都不比快照新，再改用快照值
+  @GMContext.protected()
+  protected deferredSync = new Map<string, { value: unknown; revision: number; superseded: boolean }>();
+
+  // 每个键最后一次应用的更新版本：RPC 回执与 Port 推送、快照走不同通道，到达顺序不保证与版本一致
+  @GMContext.protected()
+  protected keyRevisions = new Map<string, number>();
+
   constructor(options: any = null, obj: any = null) {
     if (obj !== integrity) throw new TypeError("Illegal invocation");
     Object.assign(this, options);
@@ -177,7 +192,7 @@ class GM_Base implements IGM_Base {
   public valueUpdate(data: ValueUpdateDataEncoded) {
     if (!this.scriptRes || !this.valueChangeListener) return;
     const scriptRes = this.scriptRes;
-    const { id, uuid, entries, storageName, sender, valueUpdated } = data;
+    const { id, uuid, entries, storageName, sender, valueUpdated, revision } = data;
     if (uuid === scriptRes.uuid || storageName === getStorageName(scriptRes)) {
       const valueStore = scriptRes.value;
       const remote = sender.runFlag !== this.runFlag;
@@ -196,6 +211,11 @@ class GM_Base implements IGM_Base {
       if (valueUpdated) {
         const valueChanges = entries;
         for (const [key, rTyped1, rTyped2] of valueChanges) {
+          if (revision !== undefined) {
+            // 已应用过更新的版本（如经快照补齐），这条迟到的更新不能再覆盖
+            if ((this.keyRevisions.get(key) ?? -1) > revision) continue;
+            this.keyRevisions.set(key, revision);
+          }
           const value = decodeRValue(rTyped1);
           const oldValue = decodeRValue(rTyped2);
           // 触发,并更新值
@@ -209,23 +229,63 @@ class GM_Base implements IGM_Base {
           this.valueChangeListener.execute(key, oldValue, value, remote, sender.tabId);
         }
       }
+      if (!remote && id) this.settleOwnWrite(id, revision);
+    }
+  }
+
+  // 在 GM_setValue / GM_setValues 发出请求时登记，回执（或请求结束）时调用 settleOwnWrite
+  @GMContext.protected()
+  public trackOwnWrite(id: string, keys: string[]) {
+    this.ownWritesInFlight.set(id, keys);
+    for (const key of keys) this.keyWritesInFlight.set(key, (this.keyWritesInFlight.get(key) ?? 0) + 1);
+  }
+
+  // revision 为该次写入后的存储版本；请求失败或扩展上下文失效时没有版本
+  @GMContext.protected()
+  public settleOwnWrite(id: string, revision?: number) {
+    const keys = this.ownWritesInFlight.get(id);
+    if (!keys) return;
+    this.ownWritesInFlight.delete(id);
+    for (const key of keys) {
+      const deferred = this.deferredSync.get(key);
+      if (deferred && revision !== undefined && revision > deferred.revision) deferred.superseded = true;
+      const left = (this.keyWritesInFlight.get(key) ?? 1) - 1;
+      if (left > 0) {
+        this.keyWritesInFlight.set(key, left);
+        continue;
+      }
+      this.keyWritesInFlight.delete(key);
+      if (!deferred) continue;
+      this.deferredSync.delete(key);
+      if (!deferred.superseded) this.applySyncedValue(key, deferred.value, deferred.revision);
     }
   }
 
   // 重订阅补齐：快照只有最终值，逐键对比本地缓存，对变化的键更新并以 remote=true 触发监听
   @GMContext.protected()
-  public valueSync(values: Record<string, unknown>) {
-    if (!this.scriptRes || !this.valueChangeListener) return;
-    const valueStore = this.scriptRes.value;
-    const encode = (value: unknown) => JSON.stringify(encodeRValue(value));
-    for (const key of new Set([...Object.keys(valueStore), ...Object.keys(values)])) {
-      const oldValue = valueStore[key];
-      const value = values[key];
-      if (encode(oldValue) === encode(value)) continue;
-      if (value === undefined) delete valueStore[key];
-      else valueStore[key] = value;
-      this.valueChangeListener.execute(key, oldValue, value, true, undefined);
+  public valueSync(values: Record<string, unknown>, revision: number) {
+    if (!this.scriptRes) return;
+    for (const key of new Set([...Object.keys(this.scriptRes.value), ...Object.keys(values)])) {
+      if (this.keyWritesInFlight.has(key)) {
+        this.deferredSync.set(key, { value: values[key], revision, superseded: false });
+        continue;
+      }
+      this.applySyncedValue(key, values[key], revision);
     }
+  }
+
+  @GMContext.protected()
+  public applySyncedValue(key: string, value: unknown, revision: number) {
+    if (!this.scriptRes || !this.valueChangeListener) return;
+    if ((this.keyRevisions.get(key) ?? -1) > revision) return;
+    this.keyRevisions.set(key, revision);
+    const valueStore = this.scriptRes.value;
+    const oldValue = valueStore[key];
+    const encode = (v: unknown) => JSON.stringify(encodeRValue(v));
+    if (encode(oldValue) === encode(value)) return;
+    if (value === undefined) delete valueStore[key];
+    else valueStore[key] = value;
+    this.valueChangeListener.execute(key, oldValue, value, true, undefined);
   }
 
   @GMContext.protected()
@@ -332,7 +392,10 @@ export default class GMApi extends GM_Base {
       a.scriptRes.value[key] = value;
       params = value === undefined ? [id, key] : [id, key, value];
     }
-    a.sendMessage("GM_setValue", params).then((ret) => ret && a.valueUpdate(ret));
+    a.trackOwnWrite(id, [key]);
+    a.sendMessage("GM_setValue", params)
+      .then((ret) => ret && a.valueUpdate(ret))
+      .finally(() => a.settleOwnWrite(id));
     return id;
   }
 
@@ -364,7 +427,13 @@ export default class GMApi extends GM_Base {
       // 避免undefined 等空值流失，先进行映射处理
       keyValuePairs.push([key, encodeRValue(value_)]);
     }
-    a.sendMessage("GM_setValues", [id, keyValuePairs]).then((ret) => ret && a.valueUpdate(ret));
+    a.trackOwnWrite(
+      id,
+      keyValuePairs.map(([key]) => key)
+    );
+    a.sendMessage("GM_setValues", [id, keyValuePairs])
+      .then((ret) => ret && a.valueUpdate(ret))
+      .finally(() => a.settleOwnWrite(id));
     return id;
   }
 

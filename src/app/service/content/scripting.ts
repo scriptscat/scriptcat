@@ -61,7 +61,7 @@ export default class ScriptingRuntime {
       if (!activeOn) continue;
       this.knownRevisions.set(storageName, revision);
       if (values) {
-        this.sendToPage("runtime/valueSync", { storageName, values } satisfies ValueSyncData, activeOn);
+        this.sendToPage("runtime/valueSync", { storageName, revision, values } satisfies ValueSyncData, activeOn);
       }
     }
   }

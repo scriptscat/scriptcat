@@ -43,6 +43,7 @@ export type ValueSubscription = {
 // 重订阅补齐时下发给脚本世界：uuid → 该脚本当前的全部值
 export type ValueSyncData = {
   storageName: string;
+  revision: number; // 快照对应的版本
   values: Record<string, Record<string, unknown>>;
 };
 

@@ -235,7 +235,7 @@ describe("ScriptingRuntime 值更新投递", () => {
       await Promise.resolve();
 
       expect(ctx.toInject.sendMessage.mock.calls.map(([msg]) => [msg.action, msg.data])).toEqual([
-        ["inject/runtime/valueSync", { storageName: "s", values }],
+        ["inject/runtime/valueSync", { storageName: "s", revision: 2, values }],
         ["inject/runtime/valueUpdate", pushed("s", 3, "late", "pushed")],
       ]);
     });
@@ -272,7 +272,7 @@ describe("ScriptingRuntime 值更新投递", () => {
       });
       await Promise.resolve();
       expect(ctx.toInject.sendMessage.mock.calls.map(([msg]) => [msg.action, msg.data])).toEqual([
-        ["inject/runtime/valueSync", { storageName: "s", values }],
+        ["inject/runtime/valueSync", { storageName: "s", revision: 4, values }],
       ]);
     });
 
@@ -299,7 +299,7 @@ describe("ScriptingRuntime 值更新投递", () => {
       ctx.receive({ action: "runtime/valueSubscriptionsReady", data: [{ storageName: "s", revision: 9, values }] });
       await Promise.resolve();
       expect(ctx.toInject.sendMessage).toHaveBeenCalledWith(
-        expect.objectContaining({ action: "inject/runtime/valueSync", data: { storageName: "s", values } })
+        expect.objectContaining({ action: "inject/runtime/valueSync", data: { storageName: "s", revision: 9, values } })
       );
       ctx.toInject.sendMessage.mockClear();
       ctx.receive({ action: "runtime/valueUpdate", data: pushed("s", 9) });

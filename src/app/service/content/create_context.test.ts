@@ -427,7 +427,7 @@ describe("createContext: capability and lifecycle contract", () => {
     const listener = vi.fn();
     for (const key of ["same", "changed", "removed", "added"]) context.GM_addValueChangeListener(key, listener);
 
-    context.valueSync({ same: 1, changed: "new", added: [1] });
+    context.valueSync({ same: 1, changed: "new", added: [1] }, 7);
 
     expect(listener.mock.calls).toEqual([
       ["changed", "old", "new", true, undefined],
@@ -436,6 +436,103 @@ describe("createContext: capability and lifecycle contract", () => {
     ]);
     expect(context.GM_getValue("changed")).toBe("new");
     expect(context.GM_getValue("removed")).toBeUndefined();
+  });
+
+  // 重订阅的快照在 SW 写锁里读取，可能早于也可能晚于本页一次仍在途的写入
+  describe("valueSync 与本脚本在途写入的先后", () => {
+    const createWritingContext = () => {
+      const script = createScriptInfo();
+      script.value = { k: "base" };
+      const writes: Array<{ params: any[]; runFlag: string; respond: (data: unknown) => void }> = [];
+      const message = {
+        sendMessage: vi.fn(
+          ({ data }: { data: { params: any[]; runFlag: string } }) =>
+            new Promise((resolve) =>
+              writes.push({ ...data, respond: (payload) => resolve({ code: 0, data: payload }) })
+            )
+        ),
+      };
+      const context = createContext(
+        script,
+        {},
+        "vitest",
+        message as any,
+        undefined as any,
+        new Set(["GM_addValueChangeListener", "GM_getValue", "GM_setValue"])
+      );
+      const listener = vi.fn();
+      context.GM_addValueChangeListener("k", listener);
+      // 模拟 SW 处理完第 index 次写入后的回执
+      const respond = async (index: number, revision: number) => {
+        const { params, runFlag, respond } = writes[index];
+        const [id, key, value] = params;
+        respond({
+          id,
+          uuid: script.uuid,
+          storageName: script.uuid,
+          sender: { runFlag, tabId: 1 },
+          valueUpdated: true,
+          entries: [[key, encodeRValue(value), encodeRValue("base")]],
+          revision,
+        });
+        await vi.waitFor(() => expect(listener).toHaveBeenCalled());
+      };
+      return { context, listener, writes, respond };
+    };
+
+    it("快照到达时该键仍有在途写入，先保留本地写入；回执版本比快照新时保持写入值", async () => {
+      const { context, listener, writes, respond } = createWritingContext();
+      context.GM_setValue("k", "mine");
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+
+      context.valueSync({ k: "remote" }, 10);
+      expect(context.GM_getValue("k")).toBe("mine");
+      expect(listener).not.toHaveBeenCalled();
+
+      await respond(0, 11);
+      expect(context.GM_getValue("k")).toBe("mine");
+      expect(listener.mock.calls).toEqual([["k", "base", "mine", false, 1]]);
+    });
+
+    it("回执版本不比快照新时，这次写入已包含在快照里，回执后改用快照值", async () => {
+      const { context, listener, writes, respond } = createWritingContext();
+      context.GM_setValue("k", "mine");
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+
+      context.valueSync({ k: "remote" }, 10);
+      await respond(0, 9);
+      expect(context.GM_getValue("k")).toBe("remote");
+      expect(listener.mock.calls).toEqual([
+        ["k", "base", "mine", false, 1],
+        ["k", "mine", "remote", true, undefined],
+      ]);
+    });
+
+    it("同一键有多次在途写入时，等全部回执到齐再按最新版本决定", async () => {
+      const { context, listener, writes, respond } = createWritingContext();
+      context.GM_setValue("k", "first");
+      context.GM_setValue("k", "second");
+      await vi.waitFor(() => expect(writes).toHaveLength(2));
+
+      context.valueSync({ k: "remote" }, 10);
+      await respond(0, 9);
+      listener.mockClear();
+      await respond(1, 11);
+      expect(context.GM_getValue("k")).toBe("second");
+      expect(listener.mock.calls).toEqual([["k", "base", "second", false, 1]]);
+    });
+
+    it("回执早于快照到达且版本更新时，快照不覆盖该键", async () => {
+      const { context, listener, writes, respond } = createWritingContext();
+      context.GM_setValue("k", "mine");
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+      await respond(0, 11);
+      listener.mockClear();
+
+      context.valueSync({ k: "stale" }, 10);
+      expect(context.GM_getValue("k")).toBe("mine");
+      expect(listener).not.toHaveBeenCalled();
+    });
   });
 
   it("失效清理是 idempotent，且舊 value listener 不再收到更新", () => {

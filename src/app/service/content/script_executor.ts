@@ -75,7 +75,7 @@ export class ScriptExecutor {
     // runtime/valueSync
     for (const val of this.execScriptMap.values()) {
       const values = data.values[val.scriptRes.uuid];
-      if (values) val.valueSync(values);
+      if (values) val.valueSync(values, data.revision);
     }
     for (const script of this.pendingScripts.values()) {
       const values = data.values[script.uuid];
