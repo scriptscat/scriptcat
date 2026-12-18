@@ -122,7 +122,9 @@ export class ValueUpdateDelivery {
     const frames = this.tabs.get(tabId) ?? new Map<number, FrameRecord>();
     // 按 document 区分路由：同一 frameId 下，尚未被新页面 pageLoad 替换的旧 document 与发起写入的新 document 要分开投递
     const routes = new Map<string, Route>();
+    const routed = new Set<ValueUpdateDataEncoded>();
     const addRoute = (frameId: number, documentId: string | undefined, item: ValueUpdateDataEncoded) => {
+      routed.add(item);
       const key = documentId ?? `frame:${frameId}`;
       let route = routes.get(key);
       if (!route) {
@@ -146,7 +148,7 @@ export class ValueUpdateDelivery {
     // 要投递的 frame 超过约三分之一时，整个标签页发一次（各 frame 的 scripting 再按 storageName 过滤）更便宜
     const frameCount = Math.max(frames.size, routes.size);
     if (routes.size * 3 > frameCount + 2) {
-      const items = batch.filter((item) => [...routes.values()].some((route) => route.items.includes(item)));
+      const items = batch.filter((item) => routed.has(item));
       return this.deliver(tabId, items).then((reached) => {
         // 整页都收不到：标签页里已没有存活的 scripting（如被丢弃），等它重新载入时再登记
         if (!reached) this.dropFrames(tabId, frames);
