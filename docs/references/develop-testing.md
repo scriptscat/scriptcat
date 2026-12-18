@@ -99,8 +99,23 @@ Start from behavior, not from the current implementation. Before writing asserti
 4. **Regression** — a plausible wrong implementation that this test would reject.
 
 If the regression cannot be named, the proposed test is probably asserting an implementation detail or a
-tautology. For a reported bug, first reproduce and capture the failure as required by
-[verification.md](../verification.md); then make the smallest test that fails for that confirmed cause.
+tautology.
+
+### Establishing the cause of a reported bug
+
+Before changing the implementation, capture a reproduction or establish equivalent causal proof under
+the [engineering principles](../../AGENTS.md#engineering-principles). For a causal proof, show the full path.
+Identify a reachable input or event order, trace it through the current code to the observable failure,
+and cite the contract it violates. Check guards and recovery paths that could prevent that outcome.
+If a necessary premise is still conjecture, report what remains unknown and investigate before fixing.
+
+For example, suppose selecting A then B sometimes leaves A's details on screen. Check that the requests
+can overlap and that A's handler can still write after B completes. In the test, resolve B first, then A,
+and assert that B's details remain visible. A fixed delay cannot establish that order.
+
+Write the smallest failing test for the confirmed cause unless a [TDD exception](#when-tdd-doesnt-apply)
+applies. Recheck the same trigger after the fix. Where the contract depends on the browser or another
+process, follow [verification.md](../verification.md) and report any unobserved boundary explicitly.
 
 ### Choosing a test boundary
 

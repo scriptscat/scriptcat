@@ -161,8 +161,9 @@ Services never see this difference: they receive an `IOffscreenSend` and call `.
 
 ## Message Passing
 
-Everything cross-context flows through [`packages/message`](../packages/message). It provides **two
-communication styles** over **several transports**.
+Choose the interaction first using the [message package guide](../packages/message/README.md).
+Use RPC for a single answer, a connection for a stream or repeated exchange, and a broadcast to
+announce a state change.
 
 ### Transports
 
@@ -175,8 +176,8 @@ communication styles** over **several transports**.
 | `MessageQueue` | [`message_queue.ts`](../packages/message/message_queue.ts) | Broadcast among the contexts that instantiate it — SW, Offscreen, UI pages | `chrome.runtime.sendMessage` + local `EventEmitter3` |
 | `MockMessage` | [`mock_message.ts`](../packages/message/mock_message.ts) | Tests | in-memory `EventEmitter3` |
 
-All transports implement the small `Message` / `MessageSend` / `MessageConnect` interfaces in
-[`types.ts`](../packages/message/types.ts), so higher layers don't care which one they got.
+The point-to-point interfaces live in [`types.ts`](../packages/message/types.ts).
+The broadcast bus has its own [`IMessageQueue`](../packages/message/message_queue.ts) interface.
 
 ### Style 1 — Request/Reply RPC (`Server` / `Group` / `Client`)
 
@@ -208,9 +209,14 @@ const value = await client.do("value/getScriptValue", { uuid });
 ### Style 2 — Pub/Sub broadcast (`MessageQueue`)
 
 [`MessageQueue`](../packages/message/message_queue.ts) is a fire-and-forget bus for **state changes** that any
-context may care about. `publish(topic, data)` both `chrome.runtime.sendMessage`s the payload to every context
-*and* emits locally; `subscribe(topic, fn)` registers a listener and returns an unsubscribe function; `emit` is
-local-only (no broadcast). `group(name)` namespaces topics and supports middleware.
+context may care about. `publish(topic, data)` sends via `chrome.runtime.sendMessage` and emits locally.
+It can run with [no remote listener](../packages/message/message_queue.test.ts). Its return tells the
+publisher nothing about whether another context observed or applied the change. A view opened later
+should read current state from the owner. If a notification arrives during that read, prevent an older
+snapshot from overwriting the newer state.
+
+`subscribe(topic, fn)` registers a listener and returns an unsubscribe function. `emit` is local to the
+queue instance. `group(name)` namespaces topics and supports middleware.
 
 This is how data stays consistent without shared memory. For example, when a script is deleted the SW
 `publish`es `deleteScripts`, and `ValueService` reacts by garbage-collecting orphaned values:
@@ -224,8 +230,13 @@ this.mq.subscribe<TDeleteScript[]>("deleteScripts", async (data) => {
 });
 ```
 
-**Rule of thumb:** use **RPC** when you need an answer; use **MessageQueue** to announce that something
-changed.
+### Streaming and disconnects
+
+For a [`MessageConnect`](../packages/message/types.ts) exchange, decide which side closes the connection
+and how each side handles cancellation, disconnect and late messages. If work must survive a Service
+Worker restart, recover its state from the owner before retrying a mutation. Losing the reply leaves the
+outcome unknown. For example, if a save disconnects after dispatch, check whether it committed before
+resending it. Discard late progress from a previous attempt when a replacement takes over.
 
 ### Testing the bus
 

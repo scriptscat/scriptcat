@@ -81,6 +81,17 @@ The snippet is trimmed: real constructors also `new` things internally and do se
 - [`SubscribeService`](../../src/app/service/service_worker/subscribe.ts) — self-constructs `SubscribeDAO`
   *and* `ScriptDAO`, alongside injected `Group`, `mq`, and `ScriptService`.
 
+**Choose dependencies by what the consumer does.** Before adding a constructor parameter, identify the
+operations the service needs and who owns the collaborator's lifetime. Reuse an existing interface such as
+`IMessageQueue` when it fits. When a service needs only a few operations from a much larger dependency,
+describe those operations at the consumer boundary and pass the existing instance directly. For example,
+[`ExternalAccessScriptMutator`](../../src/app/service/service_worker/external_access/approval.ts) exposes
+the script mutations needed by the approval service. The approval check still belongs to the caller of
+those operations. A smaller type alone cannot enforce when they run.
+
+Keep shared caches and connections with their owner. A consumer that subscribes to a shared service should
+release its own subscriptions when it stops, leaving the service available to other consumers.
+
 **Same DAO type does not imply the same instance.** `ScriptService` and `SubscribeService` each build their own
 `SubscribeDAO`, and `SubscribeService` builds its own `ScriptDAO` instead of reusing the one the manager passes
 to `ScriptService`/`RuntimeService`/`PopupService`. Deciding for a new service, weigh cache ownership (does
