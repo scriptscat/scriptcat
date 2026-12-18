@@ -60,10 +60,17 @@ work.
 `GM_setValue` / `GM_setValues` are saved by `ValueService.setValues`
 ([`service_worker/value.ts`](../../src/app/service/service_worker/value.ts)) under a per-storage-name lock. Each
 save gets a new, increasing `revision`, stored on the `Value` record and sent with the update. Updates reach
-other frames over one value Port per content-script frame
+other frames over one value Port per frame that runs scripts
 ([`content/value_port.ts`](../../src/app/service/content/value_port.ts) ↔
-[`service_worker/value_port.ts`](../../src/app/service/service_worker/value_port.ts)); the SW keeps the
-storage-name → Port index in memory only.
+[`service_worker/value_port.ts`](../../src/app/service/service_worker/value_port.ts)); frames whose `pageLoad`
+returns no scripts never open one. The SW keeps the storage-name → Port index in memory only.
+
+- **Startup.** `scripting` hands scripts to content/inject as soon as `pageLoad` returns and subscribes
+  afterwards; script start never waits for the SW. Updates missed between the `pageLoad` read and the
+  subscription arrive as the snapshot described below. `ScriptExecutor` applies snapshots and updates to scripts
+  whose code has not been injected yet (`run-at` document-end/idle) straight into their initial values. An
+  `@early-start` script runs before `pageLoad` with values baked into its registered code at an unknown
+  revision, so its storage subscribes with revision `-1`, which always yields a snapshot.
 
 - **Writer receipt.** The writer's own update comes back in the `GM_setValue` RPC response, not only through
   the Port. The Port push for the same update id is then ignored, so the writer neither waits on a lost push
@@ -74,10 +81,15 @@ storage-name → Port index in memory only.
   write lock, so a concurrent save is either included in the reply or pushed to the newly registered Port.
   If the revisions differ, the reply carries a snapshot of each script's values. The frame buffers pushes
   until that reply arrives and drops any push whose revision is not newer than what it already has.
-- **Listener semantics after a gap.** If the scripts are still loading, the snapshot replaces the values they
-  will start with. Once they are running, `runtime/valueSync` compares the snapshot with the cached values key
-  by key and fires `GM_addValueChangeListener` once per changed key with `remote = true`. Intermediate values
-  missed during the gap are not replayed.
+- **Listener semantics after a gap.** For running scripts, `runtime/valueSync` compares the snapshot with the
+  cached values key by key and fires `GM_addValueChangeListener` once per changed key with `remote = true` and
+  no `tabId`, since the snapshot does not record who wrote. Intermediate values missed during the gap are not
+  replayed: value change listeners are eventually consistent, not a log of every write.
+- **Own writes in flight.** The content `GMApi` records each key it has written but not yet had acknowledged.
+  A snapshot does not overwrite such a key; once every write to it is acknowledged, the snapshot value is used
+  only if none of those writes has a newer revision than the snapshot. Each key also remembers the revision of
+  the last update applied to it, so a snapshot or update with an older revision, arriving late on another
+  channel, cannot roll it back.
 - **Reconnect policy.** A Port that was acknowledged and stayed up for at least a second reconnects
   immediately when it drops. Otherwise the frame retries with backoff, so a SW that keeps failing cannot cause
   a tight reconnect loop. Once the extension context is invalidated (reload, update, uninstall), the frame
