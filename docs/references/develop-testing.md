@@ -222,7 +222,7 @@ When a case doesn't obviously fall on one side, use these:
 
 ### Scope & cleanup boundary
 
-`AGENTS.md`'s scope-discipline principle ("bug fix ≠ cleanup PR; touch only the files the task requires") governs
+`AGENTS.md`'s scope-discipline principle ("Do not broaden the task" — no opportunistic cleanup) governs
 test cleanup exactly as it governs production code. This section operationalizes it for tests — it does not carve
 out an exception.
 

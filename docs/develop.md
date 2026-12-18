@@ -1,8 +1,8 @@
 # ScriptCat Development Guide (开发规范)
 
-> **Read this before writing code.** [`AGENTS.md`](../AGENTS.md) holds the non-negotiable engineering
-> principles (SOLID / high cohesion & low coupling, TDD/BDD-first, root-cause fixes, scope discipline) and the
-> architecture quick-map — those are **not** repeated here. This file is the concrete development spec: the
+> **Read this before writing code.** [`AGENTS.md`](../AGENTS.md) holds the repo-wide negative contract — the
+> failure modes to avoid (root-cause fixes, TDD/BDD-first, scope discipline, evidence and authorization
+> boundaries) and the cross-context architecture boundary warnings — those are **not** repeated here. This file is the concrete development spec: the
 > commands, structure, coding style, UI/theme rules, testing mechanics, i18n, and commit/PR workflow you follow
 > while implementing. For deep internals see [`docs/architecture.md`](./architecture.md).
 
