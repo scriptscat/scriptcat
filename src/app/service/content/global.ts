@@ -4,6 +4,12 @@ const unsupportedAPI = () => {
 };
 
 export const Native = {
+  /**
+   * run-at 调度依赖这两个 API 等 DOM 就绪 / 让出宏任务，页面替换掉就能操纵脚本的执行时机；
+   * 本模块随 content.js/inject.js 在 document_start 求值，早于任何页面代码，此刻捕获到的是干净的原生实现
+   */
+  addEventListener: EventTarget.prototype.addEventListener,
+  setTimeout: globalThis.setTimeout,
   structuredClone: typeof structuredClone === "function" ? structuredClone : unsupportedAPI,
   jsonStringify: JSON.stringify.bind(JSON),
   jsonParse: JSON.parse.bind(JSON),
