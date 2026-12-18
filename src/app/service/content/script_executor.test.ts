@@ -4,6 +4,7 @@ import type { ScriptLoadInfo } from "../service_worker/types";
 import type { TScriptInfo } from "@App/app/repo/scripts";
 import { initEnvInfo, ScriptExecutor } from "./script_executor";
 import type ExecScript from "./exec_script";
+import { encodeRValue } from "@App/pkg/utils/message_value";
 
 const styleUrl = "https://example.com/style.css";
 const secondStyleUrl = "https://example.com/second-style.css";
@@ -129,6 +130,30 @@ describe("ScriptExecutor", () => {
 
       expect((adoptedSheets[0] as CSSStyleSheet & { cssText: string }).cssText).toBe("body { color: green; }");
     });
+  });
+
+  // run-at document-end/idle 的脚本代码到对应时机才注入，startScripts 之后要等一段时间才真正执行
+  it("脚本代码到达前收到的快照和值更新会写进它的初始值", () => {
+    const flag = "executor-pending-flag";
+    const executor = new ScriptExecutor({} as Message, {} as Message);
+    const script = makeScript({ uuid: "pending", flag, value: { k: "old", keep: 1 } });
+    executor.startScripts([script], initEnvInfo);
+
+    executor.valueSync({ storageName: "pending", values: { pending: { k: "snapshot", keep: 1 } } });
+    executor.valueUpdate({
+      uuid: "pending",
+      storageName: "pending",
+      sender: { runFlag: "other", tabId: 2 },
+      valueUpdated: true,
+      entries: [
+        ["late", encodeRValue("pushed"), encodeRValue(undefined)],
+        ["keep", encodeRValue(undefined), encodeRValue(1)],
+      ],
+      revision: 6,
+    });
+    (window as unknown as Record<string, unknown>)[flag] = () => undefined;
+
+    expect(executor.execScriptMap.get("pending")!.scriptRes.value).toEqual({ k: "snapshot", late: "pushed" });
   });
 
   it("valueSync 只把快照交给 uuid 对应的脚本", () => {

@@ -17,10 +17,12 @@ describe("scripting ↔ serviceWorker Port 通道", () => {
     });
     server.group("runtime").on("valueUpdates", (_, sender) => ports.connect(sender));
     const received = vi.fn();
-    const channel = new ScriptingValuePort(transport, received, vi.fn());
+    const subscribed = vi.fn();
+    const channel = new ScriptingValuePort(transport, received, subscribed);
     channel.start();
 
-    await channel.subscribe(() => [{ storageName: "script-a", revision: 0, uuids: ["uuid-a"] }]);
+    channel.subscribe(() => [{ storageName: "script-a", revision: 0, uuids: ["uuid-a"] }]);
+    await vi.waitFor(() => expect(subscribed).toHaveBeenCalledOnce());
     const update: ValueUpdateDataEncoded = {
       uuid: "uuid-a",
       storageName: "script-a",

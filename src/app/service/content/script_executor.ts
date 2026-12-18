@@ -10,6 +10,7 @@ import { pageAddEventListener, pageDispatchEvent } from "@Packages/message/commo
 import { isUrlExcluded } from "@App/pkg/utils/match";
 import type { ScriptEnvTag } from "@Packages/message/consts";
 import { localizeObject } from "./global";
+import { decodeRValue } from "@App/pkg/utils/message_value";
 
 export type ExecScriptEntry = {
   scriptLoadInfo: TScriptInfo;
@@ -34,6 +35,9 @@ export const initEnvInfo: GMInfoEnv = {
 export class ScriptExecutor {
   earlyScriptFlag: Set<string> = new Set();
   execScriptMap: Map<string, ExecScript> = new Map();
+  // 已收到 pageLoad、代码还没注入的脚本（run-at document-end/idle 要等到对应时机）：
+  // 这期间的值更新和快照直接写进它们的初始值，否则脚本启动时读到的是 pageLoad 时的旧值
+  private readonly pendingScripts = new Map<string, TScriptInfo>();
 
   constructor(
     private msg: Message,
@@ -56,6 +60,15 @@ export class ScriptExecutor {
         val.valueUpdate(data);
       }
     }
+    if (!data.valueUpdated) return;
+    for (const script of this.pendingScripts.values()) {
+      if (script.uuid !== uuid && getStorageName(script) !== storageName) continue;
+      for (const [key, encoded] of data.entries) {
+        const value = decodeRValue(encoded);
+        if (value === undefined) delete script.value[key];
+        else script.value[key] = value;
+      }
+    }
   }
 
   valueSync(data: ValueSyncData) {
@@ -63,6 +76,10 @@ export class ScriptExecutor {
     for (const val of this.execScriptMap.values()) {
       const values = data.values[val.scriptRes.uuid];
       if (values) val.valueSync(values);
+    }
+    for (const script of this.pendingScripts.values()) {
+      const values = data.values[script.uuid];
+      if (values) script.value = values;
     }
   }
 
@@ -88,7 +105,9 @@ export class ScriptExecutor {
           }
         }
       }
+      this.pendingScripts.set(script.uuid, script);
       definePropertyListener(window, flag, (val: ScriptFunc) => {
+        this.pendingScripts.delete(script.uuid);
         loadExec(script, val);
       });
     });

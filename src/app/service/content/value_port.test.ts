@@ -41,25 +41,23 @@ describe("ScriptingValuePort 生命周期", () => {
     vi.useRealTimers();
   });
 
-  it("启动即连接，待 SW 确认订阅后才放行页面脚本，按 Port 接收值更新", async () => {
+  it("建立连接后发出订阅，SW 确认后交出订阅结果，之后按 Port 接收值更新", async () => {
     const port = new TestPort();
     const { sender, connect } = createSender(port);
     const delivered = vi.fn();
-    const channel = new ScriptingValuePort(sender, delivered, vi.fn());
+    const subscribed = vi.fn();
+    const channel = new ScriptingValuePort(sender, delivered, subscribed);
     channel.start();
-    const ready = channel.subscribe(() => subs("shared", "content"));
+    channel.subscribe(() => subs("shared", "content"));
     await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
     expect(connect).toHaveBeenCalledWith({ action: "serviceWorker/runtime/valueUpdates" });
     port.receive({ code: 0, data: { ready: true } });
     expect(port.sent).toEqual([{ action: "runtime/subscribeValueUpdates", data: subs("shared", "content") }]);
+    expect(subscribed).not.toHaveBeenCalled();
 
-    let subscribed = false;
-    void ready.then(() => (subscribed = true));
-    await Promise.resolve();
-    expect(subscribed).toBe(false);
-    port.receive({ action: "runtime/valueSubscriptionsReady" });
-    await ready;
-    expect(subscribed).toBe(true);
+    const acks = [{ storageName: "shared", revision: 0 }];
+    port.receive({ action: "runtime/valueSubscriptionsReady", data: acks });
+    expect(subscribed).toHaveBeenCalledExactlyOnceWith(acks);
 
     const update = { storageName: "shared", entries: [] };
     port.receive({ action: "runtime/valueUpdate", data: update });
@@ -77,7 +75,7 @@ describe("ScriptingValuePort 生命周期", () => {
       (acks) => events.push(["ack", acks])
     );
     channel.start();
-    const ready = channel.subscribe(() => subs("a"));
+    channel.subscribe(() => subs("a"));
     await Promise.resolve();
     port.receive({ code: 0, data: { ready: true } });
     port.receive({ action: "runtime/valueUpdate", data: { storageName: "a", revision: 1 } });
@@ -86,7 +84,6 @@ describe("ScriptingValuePort 生命周期", () => {
 
     const acks = [{ storageName: "a", revision: 1, values: { u: { k: 1 } } }];
     port.receive({ action: "runtime/valueSubscriptionsReady", data: acks });
-    await ready;
     expect(events).toEqual([
       ["ack", acks],
       ["update", { storageName: "a", revision: 1 }],
@@ -105,11 +102,10 @@ describe("ScriptingValuePort 生命周期", () => {
     const channel = new ScriptingValuePort(sender, vi.fn(), vi.fn());
     let revision = 3;
     channel.start();
-    const ready = channel.subscribe(() => [{ storageName: "a", revision, uuids: ["u"] }]);
+    channel.subscribe(() => [{ storageName: "a", revision, uuids: ["u"] }]);
     await Promise.resolve();
     oldPort.receive({ code: 0, data: { ready: true } });
     oldPort.receive({ action: "runtime/valueSubscriptionsReady", data: [] });
-    await ready;
     await vi.advanceTimersByTimeAsync(30_000);
 
     revision = 8;
@@ -129,11 +125,10 @@ describe("ScriptingValuePort 生命周期", () => {
     const { sender, connect } = createSender(oldPort, newPort);
     const channel = new ScriptingValuePort(sender, vi.fn(), vi.fn());
     channel.start();
-    const ready = channel.subscribe(() => subs("a"));
+    channel.subscribe(() => subs("a"));
     await Promise.resolve();
     oldPort.receive({ code: 0, data: { ready: true } });
     oldPort.receive({ action: "runtime/valueSubscriptionsReady" });
-    await ready;
 
     oldPort.disconnect();
     await vi.advanceTimersByTimeAsync(1000);
@@ -145,11 +140,10 @@ describe("ScriptingValuePort 生命周期", () => {
   });
 
   const subscribeAndAck = async (channel: ScriptingValuePort, port: TestPort) => {
-    const ready = channel.subscribe(() => subs("a"));
+    channel.subscribe(() => subs("a"));
     await Promise.resolve();
     port.receive({ code: 0, data: { ready: true } });
     port.receive({ action: "runtime/valueSubscriptionsReady" });
-    await ready;
   };
 
   it("已确认订阅的 Port 被动断开（SW 休眠或重启）后立即重连，不等待退避", async () => {
@@ -226,31 +220,17 @@ describe("ScriptingValuePort 生命周期", () => {
     });
   });
 
-  it("没有脚本的 frame 释放 Port，不再尝试重连", async () => {
-    vi.useFakeTimers();
-    const port = new TestPort();
-    const { sender, connect } = createSender(port);
-    const channel = new ScriptingValuePort(sender, vi.fn(), vi.fn());
-    channel.start();
-    await Promise.resolve();
-    await channel.subscribe(() => []);
-    port.disconnect();
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(connect).toHaveBeenCalledOnce();
-  });
-
   it("bfcache 恢复时主动重建 Port，确保新 SW 知道订阅", async () => {
     const oldPort = new TestPort();
     const newPort = new TestPort();
     const { sender, connect } = createSender(oldPort, newPort);
     const channel = new ScriptingValuePort(sender, vi.fn(), vi.fn());
     channel.start();
-    const ready = channel.subscribe(() => subs("a"));
+    channel.subscribe(() => subs("a"));
     await Promise.resolve();
     expect(connect).toHaveBeenCalledOnce();
     oldPort.receive({ code: 0, data: { ready: true } });
     oldPort.receive({ action: "runtime/valueSubscriptionsReady" });
-    await ready;
 
     const pageshow = new PageTransitionEvent("pageshow");
     // happy-dom 未实现 PageTransitionEvent.persisted，补上浏览器会提供的字段。
@@ -273,7 +253,7 @@ describe("ScriptingValuePort 生命周期", () => {
     const connect = vi.fn().mockReturnValueOnce(oldPortPromise).mockResolvedValueOnce(newPort);
     const channel = new ScriptingValuePort({ connect } as unknown as MessageSend, vi.fn(), vi.fn());
     channel.start();
-    const ready = channel.subscribe(() => subs("a"));
+    channel.subscribe(() => subs("a"));
 
     const pageshow = new PageTransitionEvent("pageshow");
     Object.defineProperty(pageshow, "persisted", { value: true });
@@ -287,20 +267,20 @@ describe("ScriptingValuePort 生命周期", () => {
     expect(oldPort.sent).toEqual([]);
     expect(oldDisconnect).toHaveBeenCalledOnce();
     newPort.receive({ action: "runtime/valueSubscriptionsReady" });
-    await ready;
     channel.stop();
   });
 
-  it("订阅发送时 Port 已经断开则重试，而非永久卡住 pageLoad", async () => {
+  it("订阅发送时 Port 已经断开则重连并重新订阅", async () => {
     vi.useFakeTimers();
     const oldPort = new TestPort();
     const newPort = new TestPort();
     const { sender, connect } = createSender(oldPort, newPort);
-    const channel = new ScriptingValuePort(sender, vi.fn(), vi.fn());
+    const subscribed = vi.fn();
+    const channel = new ScriptingValuePort(sender, vi.fn(), subscribed);
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
       channel.start();
-      const ready = channel.subscribe(() => subs("a"));
+      channel.subscribe(() => subs("a"));
       await Promise.resolve();
       oldPort.sendMessage = () => {
         throw new Error("closed");
@@ -310,7 +290,7 @@ describe("ScriptingValuePort 生命周期", () => {
       expect(connect).toHaveBeenCalledTimes(2);
       newPort.receive({ code: 0, data: { ready: true } });
       newPort.receive({ action: "runtime/valueSubscriptionsReady" });
-      await ready;
+      expect(subscribed).toHaveBeenCalledOnce();
       expect(errorSpy).toHaveBeenCalledOnce();
       channel.stop();
     } finally {

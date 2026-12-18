@@ -92,6 +92,8 @@ describe("ScriptingRuntime 值更新投递", () => {
       toInject,
       portSend,
       onPortMessage,
+      connect: vi.mocked(senderToExt.connect),
+      sendToExt: vi.mocked(senderToExt.sendMessage),
       receive: (message: TMessage) => portMessage(message),
     };
   };
@@ -114,8 +116,8 @@ describe("ScriptingRuntime 值更新投递", () => {
     expect(toInject.sendMessage).not.toHaveBeenCalled();
   });
 
-  it("Port 只转发给当前 frame 运行的脚本世界，且先订阅再启动脚本", async () => {
-    const { runtime, toContent, toInject, portSend, onPortMessage, receive } = setup({
+  it("pageLoad 返回后立即启动脚本，再建立订阅；Port 只转发给当前 frame 运行的脚本世界", async () => {
+    const { runtime, toContent, toInject, portSend, onPortMessage, connect, receive } = setup({
       ok: true,
       injectScriptList: [
         { uuid: "a", metadata: { storagename: ["page-store"] } },
@@ -129,24 +131,22 @@ describe("ScriptingRuntime 值更新投递", () => {
       envInfo: {},
     });
     runtime.pageLoad();
+    await vi.waitFor(() => expect(actionsOf(toInject.sendMessage)).toEqual(["inject/pageLoad"]));
+    expect(actionsOf(toContent.sendMessage)).toEqual(["content/pageLoad"]);
     await vi.waitFor(() => expect(onPortMessage).toHaveBeenCalledOnce());
+    expect(connect).toHaveBeenCalledOnce();
     receive({ code: 0, data: { ready: true } });
-    await vi.waitFor(() =>
-      expect(portSend).toHaveBeenCalledWith({
-        action: "runtime/subscribeValueUpdates",
-        data: [
-          { storageName: "page-store", revision: 0, uuids: ["a"] },
-          { storageName: "shared", revision: 0, uuids: ["c", "d"] },
-          { storageName: "content-store", revision: 0, uuids: ["b"] },
-          { storageName: "__proto__", revision: 0, uuids: ["e"] },
-        ],
-      })
-    );
-    expect(toContent.sendMessage).not.toHaveBeenCalled();
-    expect(toInject.sendMessage).not.toHaveBeenCalled();
+    expect(portSend).toHaveBeenCalledWith({
+      action: "runtime/subscribeValueUpdates",
+      data: [
+        { storageName: "page-store", revision: 0, uuids: ["a"] },
+        { storageName: "shared", revision: 0, uuids: ["c", "d"] },
+        { storageName: "content-store", revision: 0, uuids: ["b"] },
+        { storageName: "__proto__", revision: 0, uuids: ["e"] },
+      ],
+    });
 
     receive({ action: "runtime/valueSubscriptionsReady" });
-    await vi.waitFor(() => expect(actionsOf(toInject.sendMessage)).toContain("inject/pageLoad"));
     toContent.sendMessage.mockClear();
     toInject.sendMessage.mockClear();
 
@@ -194,8 +194,6 @@ describe("ScriptingRuntime 值更新投递", () => {
         entries: [[key, encodeRValue(value), encodeRValue(undefined)]],
         revision,
       }) as ValueUpdateDataEncoded;
-    const pageLoadScripts = (send: ReturnType<typeof vi.fn>) =>
-      send.mock.calls.find(([msg]) => msg.action === "inject/pageLoad")![0].data.scripts;
 
     const loadAndSubscribe = async (setupResult: ReturnType<typeof setup>) => {
       setupResult.runtime.pageLoad();
@@ -218,7 +216,7 @@ describe("ScriptingRuntime 值更新投递", () => {
       });
     });
 
-    it("首次订阅确认里的快照和确认前到达的推送，都在脚本启动前合并进 pageLoad 数据", async () => {
+    it("订阅确认里的快照以 runtime/valueSync 发给页面，确认前缓存的推送按快照版本过滤后再转发", async () => {
       const ctx = setup({
         ok: true,
         injectScriptList: [script("a", "s", 1, { k: "old", other: 1 })],
@@ -226,15 +224,56 @@ describe("ScriptingRuntime 值更新投递", () => {
         envInfo: {},
       });
       await loadAndSubscribe(ctx);
+      expect(actionsOf(ctx.toInject.sendMessage)).toEqual(["inject/pageLoad"]);
+      ctx.toInject.sendMessage.mockClear();
+
+      ctx.receive({ action: "runtime/valueUpdate", data: pushed("s", 2, "included", "x") });
       ctx.receive({ action: "runtime/valueUpdate", data: pushed("s", 3, "late", "pushed") });
+      expect(ctx.toInject.sendMessage).not.toHaveBeenCalled();
+      const values = { a: { k: "snapshot", included: "x" } };
+      ctx.receive({ action: "runtime/valueSubscriptionsReady", data: [{ storageName: "s", revision: 2, values }] });
+      await Promise.resolve();
+
+      expect(ctx.toInject.sendMessage.mock.calls.map(([msg]) => [msg.action, msg.data])).toEqual([
+        ["inject/runtime/valueSync", { storageName: "s", values }],
+        ["inject/runtime/valueUpdate", pushed("s", 3, "late", "pushed")],
+      ]);
+    });
+
+    // early-start 脚本在 pageLoad 之前就已运行，它的值是注册代码时写进去的，读取时的版本无从得知
+    it("含 early-start 脚本的存储以未知版本订阅，确认里的快照发给已在运行的 early-start 脚本", async () => {
+      const early = {
+        ...script("e", "s", 4, { k: "registered" }),
+        metadata: { storagename: ["s"], "early-start": [""], "run-at": ["document-start"] },
+      };
+      const ctx = setup({
+        ok: true,
+        injectScriptList: [early, script("n", "t", 4)],
+        contentScriptList: [],
+        envInfo: {},
+      });
+      await loadAndSubscribe(ctx);
+      expect(ctx.portSend).toHaveBeenCalledWith({
+        action: "runtime/subscribeValueUpdates",
+        data: [
+          { storageName: "s", revision: -1, uuids: ["e"] },
+          { storageName: "t", revision: 4, uuids: ["n"] },
+        ],
+      });
+      ctx.toInject.sendMessage.mockClear();
+
+      const values = { e: { k: "current" } };
       ctx.receive({
         action: "runtime/valueSubscriptionsReady",
-        data: [{ storageName: "s", revision: 2, values: { a: { k: "snapshot" } } }],
+        data: [
+          { storageName: "s", revision: 4, values },
+          { storageName: "t", revision: 4 },
+        ],
       });
-      await vi.waitFor(() => expect(actionsOf(ctx.toInject.sendMessage)).toContain("inject/pageLoad"));
-
-      expect(pageLoadScripts(ctx.toInject.sendMessage)[0].value).toEqual({ k: "snapshot", late: "pushed" });
-      expect(actionsOf(ctx.toInject.sendMessage)).toEqual(["inject/pageLoad"]);
+      await Promise.resolve();
+      expect(ctx.toInject.sendMessage.mock.calls.map(([msg]) => [msg.action, msg.data])).toEqual([
+        ["inject/runtime/valueSync", { storageName: "s", values }],
+      ]);
     });
 
     it("脚本启动后：版本不比已知版本新的推送丢弃，重连确认里的快照以 runtime/valueSync 发给对应世界", async () => {
@@ -269,12 +308,19 @@ describe("ScriptingRuntime 值更新投递", () => {
     });
   });
 
-  it("pageLoad 没有运行脚本的 frame 不会订阅，释放 Port", async () => {
-    const { runtime, toContent, toInject, portSend } = setup();
+  // 绝大多数 frame（广告等跨站 iframe）不运行脚本，不应为它们建立 Port、唤醒 SW
+  it("没有运行脚本的 frame 不建立 Port", async () => {
+    const { runtime, toContent, toInject, connect, sendToExt } = setup({
+      ok: true,
+      injectScriptList: [],
+      contentScriptList: [],
+      envInfo: {},
+    });
     runtime.pageLoad();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(portSend).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(sendToExt).toHaveBeenCalled());
+    // 让出一次宏任务：pageLoad 响应后的微任务链全部跑完，作为否定断言的封闭窗口
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(connect).not.toHaveBeenCalled();
     expect(toContent.sendMessage).not.toHaveBeenCalled();
     expect(toInject.sendMessage).not.toHaveBeenCalled();
   });

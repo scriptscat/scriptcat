@@ -17,7 +17,6 @@ export default class ScriptingValuePort {
   private getSubscriptions: (() => ValueSubscription[]) | undefined;
   // 订阅确认之前收到的推送；确认里的快照要先应用，之后才能按版本判断这些推送是否已包含在快照里
   private buffered: ValueUpdateDataEncoded[] | undefined;
-  private subscribeDone: (() => void) | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private retryDelay = 250;
   private ackedAt: number | undefined;
@@ -48,16 +47,9 @@ export default class ScriptingValuePort {
   }
 
   // 每次（重新）订阅时现取：重连后要带上最新的已知版本
-  subscribe(getSubscriptions: () => ValueSubscription[]): Promise<void> {
-    if (getSubscriptions().length === 0) {
-      this.stop();
-      return Promise.resolve();
-    }
+  subscribe(getSubscriptions: () => ValueSubscription[]) {
     this.getSubscriptions = getSubscriptions;
-    return new Promise((resolve) => {
-      this.subscribeDone = resolve;
-      this.sendSubscriptions();
-    });
+    this.sendSubscriptions();
   }
 
   stop() {
@@ -99,8 +91,6 @@ export default class ScriptingValuePort {
             const buffered = this.buffered ?? [];
             this.buffered = undefined;
             for (const data of buffered) this.onValueUpdate(data);
-            this.subscribeDone?.();
-            this.subscribeDone = undefined;
           } else if (message.code === -1) {
             this.failPort(port, message.message);
           } else if (message.action === "runtime/valueUpdate") {
