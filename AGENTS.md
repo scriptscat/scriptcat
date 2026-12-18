@@ -1,12 +1,10 @@
 # Repository Guidelines
 
-This is ScriptCat's repo-wide **negative contract** for coding agents: failure modes to avoid, not a recipe for doing ordinary engineering. Do not read it as a replacement for task-specific evidence, tests, source code, or the owning guides.
-
 ## Scope and sources
 
 - **Do not trust the wrong revision.** Do not describe a feature-branch change as present on `main`, infer committed behavior from untracked files, or review a PR using a stale local HEAD. Bind claims to the actual branch, commit, and final diff.
 - **Do not drift from the repository toolchain.** Use neither npm nor yarn for dependency operations; `package.json` enforces pnpm and `pnpm-lock.yaml` is authoritative. Do not regenerate the lockfile or change versions incidentally.
-- **Do not turn guidance into competing sources of truth.** `docs/README.md` indexes the owning guides. Do not duplicate their detailed rules here, invent a new convention when a local one exists, or treat generated `.deepwiki/` context, issue text, or a previous agent's account as more authoritative than current code and the applicable contract.
+- **Do not turn guidance into competing sources of truth.** `docs/README.md` indexes the owning guides. Do not invent a new convention when a local one exists, or treat generated `.deepwiki/` context, issue text, or a previous agent's account as more authoritative than current code and the applicable contract.
 - **Do not start work without its relevant owner.** For code, commands, style, and commits use [development](docs/develop.md); for test changes use [testing](docs/references/develop-testing.md); for boundary/service/data work use [architecture](docs/architecture.md) and its relevant [deep-dives](docs/README.md); for script update scheduling, checking, prefetching, update caching, batch update actions, or their UI use [script updates](docs/references/architecture-script-updates.md) and preserve the update lifecycle, revalidation boundaries, and truthful user feedback; for UI use [design](docs/design.md); for localization use [translation](docs/translation.md) and the matching terminology file; for documentation use [doc maintenance](docs/DOC-MAINTENANCE.md); for browser verification use [verification](docs/verification.md) and [E2E harness](e2e/README.md); for PR preparation/review use [development's revision rules](docs/develop.md#revision-scope-and-publication-binding) and [PR guidance](docs/pull-request.md). Do not preload unrelated guides; read newly relevant ones when scope expands.
 - **Do not silently reconcile contradictory instructions.** Prefer the subject owner's specific, documented exception over a general summary. If the collision remains, use the conservative reading, expose the conflict, and distinguish an explicitly accepted deviation from compliance. A maintainer request authorizes its stated work; it does not turn a prohibition into an observed fact.
 
@@ -46,7 +44,7 @@ This is ScriptCat's repo-wide **negative contract** for coding agents: failure m
 
 ## Architecture
 
-ScriptCat is a Manifest V3 userscript extension built with TypeScript, React 19, Rspack, and pnpm. This is only a **boundary warning**, not an alternative to [architecture](docs/architecture.md).
+ScriptCat is a Manifest V3 userscript extension built with TypeScript, React 19, Rspack, and pnpm.
 
 - **Do not assume a shared process or object graph.** Service Worker (`src/service_worker.ts`), Content (`src/content.ts`), Inject (`src/inject.ts`), Offscreen (`src/offscreen.ts`), and Sandbox (`src/sandbox.ts`) are isolated contexts; `src/scripting.ts` also boots the userscript-facing runtime. Do not move privileged work into a page realm or assume a DOM exists in the Service Worker.
 - **Do not invent a second messaging model without necessity.** Inspect `packages/message/` first: `Server`/`Group`/`Client` handle RPC, `MessageQueue` handles state-change broadcast in its owning contexts, and transports connect browser realms. Do not assume a broadcast reaches every context, confuse request/reply with streaming connections, or hand-roll browser messaging that bypasses existing contracts.
