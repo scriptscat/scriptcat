@@ -302,7 +302,7 @@ export default class GMApi extends GM_Base {
       // customClone 可能返回 undefined
       a.scriptRes.value[key] = value;
     }
-    // 不属于任何标签页的 frame（如扩展页面里内嵌的网页）收不到 tabs.sendMessage 投递，SW 会把本次更新随应答带回；
+    // 不属于任何标签页的 frame（如扩展页面里内嵌的网页）SW 无法连过去投递，SW 会把本次更新随应答带回；
     // 其他 frame 的应答为空，回执由投递的值更新完成
     a.sendMessage("GM_setValue", value === undefined ? [id, key] : [id, key, value]).then(
       (update) => update && a.valueUpdate(update)

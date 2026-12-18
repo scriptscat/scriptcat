@@ -59,19 +59,26 @@ work.
 
 `ValueService.setValues` ([`service_worker/value.ts`](../../src/app/service/service_worker/value.ts)) hands each
 saved update to `ValueUpdateDelivery`
-([`service_worker/value_delivery.ts`](../../src/app/service/service_worker/value_delivery.ts)), which sends it with
-`tabs.sendMessage` only to the frames registered as running that storage name. Frames register on `pageLoad` and,
-after a bfcache restore, on `pageShow`; the registry lives in `chrome.storage.session` so it survives the SW being
-stopped. `scripting` forwards each delivered batch to the content/inject world, and `ScriptExecutor` writes updates
-for scripts whose code has not been injected yet (`run-at` document-end/idle) into their initial values.
+([`service_worker/value_delivery.ts`](../../src/app/service/service_worker/value_delivery.ts)), which sends it only
+to the documents registered as running that storage name, plus the document that made the write. Frames register on
+`pageLoad` and, after a bfcache restore, on `pageShow`; the registry lives in `chrome.storage.session` so it survives
+the SW being stopped.
+
+The channel is a Port the SW opens to a document (`tabs.connect` with its `frameId`/`documentId`) the first time it has
+an update for it, then reuses. The page never connects or reconnects: when the SW stops, its Ports close with it, and
+since every value write goes through the SW, nothing is missed while it is stopped; the next update reopens the Port.
+`tabs.sendMessage` is not used because each call sets up and tears down a channel, which costs more than the old
+storage broadcast once a script runs in every tab. A closed Port also tells the SW the document is gone, and its
+registration is dropped. `scripting` forwards each update to the content/inject world, and `ScriptExecutor` writes
+updates for scripts whose code has not been injected yet (`run-at` document-end/idle) into their initial values.
 
 Delivery is best effort: an update that cannot reach a frame is dropped, not replayed later. Known gaps:
 
-- **bfcache.** While a page sits in the back/forward cache it is not registered, so writes made meanwhile never
-  reach it; after the restore it keeps its old cached values until the key is written again.
-- **Frames outside any tab** (a website embedded in another extension's popup or side panel) cannot be targeted by
-  `tabs.sendMessage`. Their own `GM_setValue` still completes, because the SW returns the update in the response,
-  but writes from other pages do not reach them.
+- **bfcache.** Entering the back/forward cache closes the page's Port and drops its registration, so writes made
+  meanwhile never reach it; after the restore it keeps its old cached values until the key is written again.
+- **Frames outside any tab** (a website embedded in another extension's popup or side panel) cannot be reached with
+  `tabs.connect`. Their own `GM_setValue` still completes, because the SW returns the update in the response, but
+  writes from other pages do not reach them.
 - **Oversized updates.** A single update larger than the extension message limit (64 MiB) is logged and skipped.
 
 ### Adding a GM API (sketch)

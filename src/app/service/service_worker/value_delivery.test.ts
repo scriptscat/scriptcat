@@ -3,8 +3,6 @@ import { cacheInstance } from "@App/app/cache";
 import type { ValueUpdateDataEncoded, ValueUpdateSender } from "../content/types";
 import { ValueUpdateDelivery } from "./value_delivery";
 
-type SendCall = { tabId: number; options?: chrome.tabs.MessageSendOptions; storageNames: string[] };
-
 const update = (storageName: string, sender: ValueUpdateSender = { runFlag: "", tabId: -1 }, id = storageName) =>
   ({
     id,
@@ -18,49 +16,94 @@ const update = (storageName: string, sender: ValueUpdateSender = { runFlag: "", 
 const doc = (frameId: number) => `doc-${frameId}`;
 const target = (tabId: number, frameId: number) => ({ tabId, frameId, documentId: doc(frameId) });
 
-let calls: SendCall[];
-let deliver: (tabId: number, options?: chrome.tabs.MessageSendOptions) => Promise<unknown>;
+// 浏览器一侧的 Port：记录 SW 发出的消息，并能模拟页面一侧断开（document 销毁、进入 bfcache）
+type FakePort = {
+  tabId: number;
+  options: chrome.tabs.ConnectInfo | undefined;
+  sent: { action?: string; data?: ValueUpdateDataEncoded }[];
+  rejectPost?: Error;
+  closeFromPage: () => void;
+};
+
+let ports: FakePort[];
+let originalConnect: typeof chrome.tabs.connect;
+
+const makePort = (tabId: number, options?: chrome.tabs.ConnectInfo) => {
+  const disconnectListeners = new Set<(port: chrome.runtime.Port) => void>();
+  const fake: FakePort = {
+    tabId,
+    options,
+    sent: [],
+    closeFromPage: () => {
+      for (const fn of [...disconnectListeners]) fn(port);
+    },
+  };
+  const port = {
+    name: options?.name ?? "",
+    postMessage: (msg: FakePort["sent"][number]) => {
+      if (fake.rejectPost) {
+        const error = fake.rejectPost;
+        fake.rejectPost = undefined;
+        throw error;
+      }
+      fake.sent.push(msg);
+    },
+    onMessage: { addListener: () => {}, removeListener: () => {} },
+    onDisconnect: {
+      addListener: (fn: (port: chrome.runtime.Port) => void) => disconnectListeners.add(fn),
+      removeListener: (fn: (port: chrome.runtime.Port) => void) => disconnectListeners.delete(fn),
+    },
+    disconnect: () => {},
+  } as unknown as chrome.runtime.Port;
+  ports.push(fake);
+  return port;
+};
+
+// 按 Port 分组列出收到的值更新：[tabId, 打开 Port 时指定的 document（缺失时为 frame:<frameId>）, 更新 id]
+const delivered = () =>
+  ports.flatMap((p) =>
+    p.sent
+      .filter((msg) => msg.data)
+      .map((msg) => [p.tabId, p.options?.documentId ?? `frame:${p.options?.frameId}`, msg.data!.id])
+  );
+const opened = () => ports.map((p) => [p.tabId, p.options?.documentId ?? `frame:${p.options?.frameId}`]);
+const portOf = (documentId: string) => ports.find((p) => p.options?.documentId === documentId)!;
 
 beforeEach(async () => {
   await cacheInstance.clear();
-  calls = [];
-  deliver = () => Promise.resolve(undefined);
-  vi.spyOn(chrome.tabs, "sendMessage").mockImplementation(((
-    tabId: number,
-    msg: { action: string; data: ValueUpdateDataEncoded[] },
-    options?: chrome.tabs.MessageSendOptions
-  ) => {
-    expect(msg.action).toBe("scripting/runtime/valueUpdates");
-    calls.push({ tabId, options, storageNames: msg.data.map((d) => d.storageName) });
-    return deliver(tabId, options);
-  }) as never);
+  ports = [];
+  originalConnect = chrome.tabs.connect;
+  chrome.tabs.connect = vi.fn(makePort) as typeof chrome.tabs.connect;
 });
 
 afterEach(() => {
+  chrome.tabs.connect = originalConnect;
   vi.restoreAllMocks();
 });
 
-const deferred = () => {
-  let resolve!: () => void;
-  let reject!: (e: Error) => void;
-  const promise = new Promise<void>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-};
-
 describe("ValueUpdateDelivery 投递目标", () => {
-  it("只定向投递给运行了该 storageName 的 document", async () => {
+  it("只给运行了该 storageName 的 document 打开 Port 并投递", async () => {
     const delivery = new ValueUpdateDelivery();
     delivery.register(target(1, 0), ["s1"]);
     delivery.register(target(1, 5), []);
-    delivery.register(target(1, 6), []);
     delivery.register(target(2, 0), ["s2"]);
 
     await delivery.push(update("s1"));
 
-    expect(calls).toEqual([{ tabId: 1, options: { frameId: 0, documentId: "doc-0" }, storageNames: ["s1"] }]);
+    expect(ports.map((p) => [p.tabId, p.options])).toEqual([[1, { frameId: 0, documentId: "doc-0" }]]);
+    expect(delivered()).toEqual([[1, "doc-0", "s1"]]);
+  });
+
+  it("同一 document 的后续更新复用同一个 Port，按写入顺序送达", async () => {
+    const delivery = new ValueUpdateDelivery();
+    delivery.register(target(1, 0), ["s1"]);
+
+    await delivery.push(update("s1", undefined, "a"));
+    await delivery.push(update("s1", undefined, "b"));
+    await delivery.push(update("s1", undefined, "c"));
+
+    expect(opened()).toEqual([[1, "doc-0"]]);
+    expect(delivered().map(([, , id]) => id)).toEqual(["a", "b", "c"]);
   });
 
   it("发起写入的 document 尚未登记时也会收到，保证 GM.setValue 的回执", async () => {
@@ -68,200 +111,133 @@ describe("ValueUpdateDelivery 投递目标", () => {
 
     await delivery.push(update("s1", { runFlag: "f", tabId: 3, frameId: 2, documentId: "early-doc" }));
 
-    expect(calls).toEqual([{ tabId: 3, options: { frameId: 2, documentId: "early-doc" }, storageNames: ["s1"] }]);
+    expect(delivered()).toEqual([[3, "early-doc", "s1"]]);
+  });
+
+  it("发起写入的 document 已登记时只收到一次", async () => {
+    const delivery = new ValueUpdateDelivery();
+    delivery.register(target(1, 0), ["s1"]);
+
+    await delivery.push(update("s1", { runFlag: "f", tabId: 1, frameId: 0, documentId: doc(0) }));
+
+    expect(delivered()).toEqual([[1, "doc-0", "s1"]]);
   });
 
   // 子 frame 跳到新页面后、新页面 pageLoad 登记完成前，旧页面的登记还在；
   // early-start 脚本此时写值，回执必须发给新页面的 document，而不是被并进同一 frameId 的旧 document
-  it("发起方与同一 frame 里尚未清掉的旧 document 不同时，回执发给发起方的 document", async () => {
+  it("发起方与同一 frame 里尚未清掉的旧 document 不同时，两个 document 各自收到", async () => {
     const delivery = new ValueUpdateDelivery();
-    for (let frameId = 0; frameId < 8; frameId++) delivery.register(target(1, frameId), []);
     delivery.register({ tabId: 1, frameId: 5, documentId: "old-doc" }, ["s1"]);
-    deliver = (_, options) =>
-      options?.documentId === "old-doc" ? Promise.reject(new Error("No document")) : Promise.resolve(undefined);
 
     await delivery.push(update("s1", { runFlag: "f", tabId: 1, frameId: 5, documentId: "new-doc" }));
 
-    await vi.waitFor(() => expect(calls.map((c) => c.options?.documentId).sort()).toEqual(["new-doc", "old-doc"]));
+    expect(delivered()).toEqual([
+      [1, "old-doc", "s1"],
+      [1, "new-doc", "s1"],
+    ]);
   });
 
-  it("发起方 document 投递失败时，不移除同一 frameId 下已登记的其他 document", async () => {
-    const delivery = new ValueUpdateDelivery();
-    for (let frameId = 0; frameId < 8; frameId++) delivery.register(target(1, frameId), []);
-    delivery.register({ tabId: 1, frameId: 5, documentId: "registered" }, ["s1"]);
-    deliver = (_, options) =>
-      options?.documentId === "gone" ? Promise.reject(new Error("No document")) : Promise.resolve(undefined);
-
-    await delivery.push(update("s1", { runFlag: "f", tabId: 1, frameId: 5, documentId: "gone" }, "a"));
-    await vi.waitFor(() => expect(calls).toHaveLength(2));
-    await delivery.push(update("s1", undefined, "b"));
-
-    await vi.waitFor(() => expect(calls).toHaveLength(3));
-    expect(calls[2].options).toEqual({ frameId: 5, documentId: "registered" });
-  });
-
-  it("没有任何目标、发起方也不是标签页时不发送", async () => {
+  it("没有任何目标、发起方也不是标签页时不打开 Port", async () => {
     const delivery = new ValueUpdateDelivery();
     delivery.register(target(1, 0), ["other"]);
 
     await delivery.push(update("s1", { runFlag: "user", tabId: -2 }));
 
-    expect(calls).toEqual([]);
+    expect(ports).toEqual([]);
   });
 
-  it("缺少 documentId 时退回按 frameId 定向", async () => {
+  it("缺少 documentId 时按 frameId 打开 Port", async () => {
     const delivery = new ValueUpdateDelivery();
     delivery.register({ tabId: 1, frameId: 4 }, ["s1"]);
 
     await delivery.push(update("s1"));
 
-    expect(calls).toEqual([{ tabId: 1, options: { frameId: 4 }, storageNames: ["s1"] }]);
+    expect(ports.map((p) => p.options)).toEqual([{ frameId: 4 }]);
+    expect(delivered()).toEqual([[1, "frame:4", "s1"]]);
+  });
+
+  // pageLoad 已到达、还没查出运行哪些脚本时 early-start 脚本已在运行，这段时间的更新都要送到；
+  // 查完发现没有脚本，就不再投递
+  it("pageLoad 查询脚本期间的 frame 收到所有更新，查完没有脚本后不再收到", async () => {
+    const delivery = new ValueUpdateDelivery();
+    delivery.register(target(1, 0), null);
+    await delivery.push(update("any", undefined, "a"));
+
+    delivery.register(target(1, 0), []);
+    await delivery.push(update("any", undefined, "b"));
+
+    expect(delivered()).toEqual([[1, "doc-0", "a"]]);
   });
 });
 
-describe("ValueUpdateDelivery 整页与定向的选择", () => {
-  // 单次消息的固定成本约为每多一个 frame 的两倍（Chrome 156 实测），
-  // 运行该脚本的 frame 超过约三分之一时，整个标签页发一次比逐个定向便宜
-  const tabWith = (frameCount: number, runningCount: number) => {
+describe("ValueUpdateDelivery Port 断开", () => {
+  it("页面一侧断开（document 已销毁）后移出投递表，不再为它打开 Port", async () => {
     const delivery = new ValueUpdateDelivery();
-    for (let frameId = 0; frameId < frameCount; frameId++) {
-      delivery.register(target(1, frameId), frameId < runningCount ? ["s1"] : []);
-    }
-    return delivery;
-  };
+    delivery.register(target(1, 0), ["s1"]);
+    delivery.register(target(1, 1), ["s1"]);
+    await delivery.push(update("s1", undefined, "a"));
 
-  it("10 个 frame 中 4 个运行时逐个定向", async () => {
-    const delivery = tabWith(10, 4);
+    portOf("doc-1").closeFromPage();
+    await delivery.push(update("s1", undefined, "b"));
 
-    await delivery.push(update("s1"));
-
-    expect(calls.map((c) => c.options?.frameId)).toEqual([0, 1, 2, 3]);
-  });
-
-  it("10 个 frame 中 5 个运行时整个标签页发一次", async () => {
-    const delivery = tabWith(10, 5);
-
-    await delivery.push(update("s1"));
-
-    expect(calls).toEqual([{ tabId: 1, options: undefined, storageNames: ["s1"] }]);
-  });
-
-  it("定向时每个 document 只收到自己运行的 storageName", async () => {
-    const delivery = new ValueUpdateDelivery();
-    for (let frameId = 0; frameId < 8; frameId++) {
-      delivery.register(target(1, frameId), frameId === 0 ? ["s1"] : frameId === 1 ? ["s2"] : []);
-    }
-    const first = deferred();
-    deliver = () => first.promise;
-    await delivery.push(update("s0-tab-busy", { runFlag: "", tabId: 1, frameId: 7, documentId: doc(7) }));
-    deliver = () => Promise.resolve(undefined);
-    await delivery.push(update("s1"));
-    await delivery.push(update("s2"));
-    first.resolve();
-
-    await vi.waitFor(() => expect(calls).toHaveLength(3));
-    expect(calls.slice(1)).toEqual([
-      { tabId: 1, options: { frameId: 0, documentId: "doc-0" }, storageNames: ["s1"] },
-      { tabId: 1, options: { frameId: 1, documentId: "doc-1" }, storageNames: ["s2"] },
+    expect(opened()).toEqual([
+      [1, "doc-0"],
+      [1, "doc-1"],
+    ]);
+    expect(delivered()).toEqual([
+      [1, "doc-0", "a"],
+      [1, "doc-0", "b"],
+      [1, "doc-1", "a"],
     ]);
   });
-});
 
-describe("ValueUpdateDelivery 合并与并发", () => {
-  it("同一标签页有消息在途时，后续更新按顺序合并成一条", async () => {
+  it("旧 document 的 Port 断开不会移除同一 frameId 下新 document 的登记", async () => {
     const delivery = new ValueUpdateDelivery();
-    delivery.register(target(1, 0), ["s1"]);
-    const first = deferred();
-    deliver = () => first.promise;
-
+    delivery.register({ tabId: 1, frameId: 5, documentId: "old-doc" }, ["s1"]);
     await delivery.push(update("s1", undefined, "a"));
+    // 子 frame 跳转：新页面登记后，旧页面的 Port 才被浏览器断开
+    delivery.register({ tabId: 1, frameId: 5, documentId: "new-doc" }, ["s1"]);
+
+    portOf("old-doc").closeFromPage();
     await delivery.push(update("s1", undefined, "b"));
-    await delivery.push(update("s1", undefined, "c"));
-    expect(calls).toHaveLength(1);
 
-    deliver = () => Promise.resolve(undefined);
-    first.resolve();
-
-    await vi.waitFor(() => expect(calls).toHaveLength(2));
-    const sent = vi
-      .mocked(chrome.tabs.sendMessage)
-      .mock.calls.map(([, msg]) => (msg as { data: ValueUpdateDataEncoded[] }).data.map((d) => d.id));
-    expect(sent).toEqual([["a"], ["b", "c"]]);
+    expect(delivered()).toEqual([
+      [1, "old-doc", "a"],
+      [1, "new-doc", "b"],
+    ]);
   });
 
-  it("一个标签页在途不会阻塞其他标签页", async () => {
+  it("断开后重新登记的 document（bfcache 还原）会重新打开 Port", async () => {
     const delivery = new ValueUpdateDelivery();
     delivery.register(target(1, 0), ["s1"]);
-    delivery.register(target(2, 0), ["s1"]);
-    const tab1 = deferred();
-    deliver = (tabId) => (tabId === 1 ? tab1.promise : Promise.resolve(undefined));
-
     await delivery.push(update("s1", undefined, "a"));
-    await delivery.push(update("s1", undefined, "b"));
-
-    await vi.waitFor(() => expect(calls.map((c) => c.tabId)).toEqual([1, 2, 2]));
-  });
-
-  it("投递失败的 document 会被移出，不阻塞后续更新", async () => {
-    const delivery = new ValueUpdateDelivery();
+    // 进入 bfcache：浏览器断开 Port；还原时 pageShow 带上仍在运行的 storageName 重新登记
+    portOf("doc-0").closeFromPage();
     delivery.register(target(1, 0), ["s1"]);
-    delivery.register(target(1, 9), ["s1"]);
-    for (let frameId = 1; frameId < 8; frameId++) delivery.register(target(1, frameId), []);
-    deliver = (_, options) =>
-      options?.frameId === 9 ? Promise.reject(new Error("No frame with id 9")) : Promise.resolve(undefined);
 
-    await delivery.push(update("s1", undefined, "a"));
-    await vi.waitFor(() => expect(calls).toHaveLength(2));
     await delivery.push(update("s1", undefined, "b"));
 
-    await vi.waitFor(() => expect(calls).toHaveLength(3));
-    expect(calls[2].options).toEqual({ frameId: 0, documentId: "doc-0" });
+    expect(opened()).toEqual([
+      [1, "doc-0"],
+      [1, "doc-0"],
+    ]);
+    expect(delivered().map(([, , id]) => id)).toEqual(["a", "b"]);
   });
 });
 
-// 扩展消息上限 64 MiB；超限时 Chrome 的 tabs.sendMessage 同步抛出，而不是返回被拒绝的 Promise（Chrome 156 实测）。
-// 每条更新都带新旧值，合并后的批次可能超限，而其中每一条单独发送并不超限
-describe("ValueUpdateDelivery 消息超过上限", () => {
-  const oversize = () => {
-    throw new Error("Message exceeded maximum allowed size of 64MiB.");
-  };
-
-  it("合并后的批次超限时逐条重发，队列不会卡住，document 也不被移出", async () => {
+// 扩展消息上限 64 MiB：每条更新都带新旧值，单条也可能超限，此时 postMessage 同步抛出，Port 本身仍然可用
+describe("ValueUpdateDelivery 消息被拒", () => {
+  it("单条更新超过上限被拒时只跳过这一条，后续更新照常从同一个 Port 送达", async () => {
     const delivery = new ValueUpdateDelivery();
     delivery.register(target(1, 0), ["s1"]);
-    const first = deferred();
-    deliver = () => first.promise;
     await delivery.push(update("s1", undefined, "a"));
-    await delivery.push(update("s1", undefined, "b"));
-    await delivery.push(update("s1", undefined, "c"));
-    let batches = 0;
-    deliver = () => (++batches === 1 ? oversize() : Promise.resolve(undefined));
 
-    first.resolve();
-    await vi.waitFor(() => expect(calls).toHaveLength(4));
-    await delivery.push(update("s1", undefined, "d"));
-
-    await vi.waitFor(() => expect(calls).toHaveLength(5));
-    const sent = vi
-      .mocked(chrome.tabs.sendMessage)
-      .mock.calls.map(([, msg]) => (msg as { data: ValueUpdateDataEncoded[] }).data.map((d) => d.id));
-    expect(sent).toEqual([["a"], ["b", "c"], ["b"], ["c"], ["d"]]);
-  });
-
-  it("单条更新本身超限时跳过这一条，后续更新照常投递给同一个 document", async () => {
-    const delivery = new ValueUpdateDelivery();
-    delivery.register(target(1, 0), ["s1"]);
-    vi.mocked(chrome.tabs.sendMessage).mockImplementationOnce(((tabId: number, _msg: never, options: never) => {
-      calls.push({ tabId, options, storageNames: ["s1"] });
-      return oversize();
-    }) as never);
-
+    portOf("doc-0").rejectPost = new Error("Message exceeded maximum allowed size of 64MiB.");
     await delivery.push(update("s1", undefined, "huge"));
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
-    await delivery.push(update("s1", undefined, "small"));
+    await delivery.push(update("s1", undefined, "b"));
 
-    await vi.waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[1].options).toEqual({ frameId: 0, documentId: "doc-0" });
+    expect(opened()).toEqual([[1, "doc-0"]]);
+    expect(delivered().map(([, , id]) => id)).toEqual(["a", "b"]);
   });
 });
 
@@ -275,7 +251,7 @@ describe("ValueUpdateDelivery 页面生命周期", () => {
     delivery.register(target(1, 8), ["s1"]);
 
     await delivery.push(update("s1"));
-    expect(calls).toEqual([{ tabId: 1, options: { frameId: 8, documentId: "doc-8" }, storageNames: ["s1"] }]);
+    expect(delivered()).toEqual([[1, "doc-8", "s1"]]);
   });
 
   it("关闭标签页后不再投递", async () => {
@@ -285,7 +261,7 @@ describe("ValueUpdateDelivery 页面生命周期", () => {
     delivery.removeTab(1);
 
     await delivery.push(update("s1"));
-    expect(calls).toEqual([]);
+    expect(ports).toEqual([]);
   });
 
   it.each([
@@ -304,20 +280,7 @@ describe("ValueUpdateDelivery 页面生命周期", () => {
     trigger();
 
     await delivery.push(update("s1"));
-    expect(calls.map((c) => c.tabId)).toEqual([2]);
-  });
-
-  it("bfcache 还原时重新登记的 document 能收到更新", async () => {
-    const delivery = new ValueUpdateDelivery();
-    delivery.register(target(1, 0), ["s1"]);
-    // 跳到不运行脚本的页面
-    delivery.resetTab(1);
-    delivery.register({ tabId: 1, frameId: 0, documentId: "other-page" }, []);
-    // 后退：bfcache 还原原文档，pageShow 带上它仍在运行的 storageName
-    delivery.register(target(1, 0), ["s1"]);
-
-    await delivery.push(update("s1"));
-    expect(calls).toEqual([{ tabId: 1, options: { frameId: 0, documentId: "doc-0" }, storageNames: ["s1"] }]);
+    expect(opened().map(([tabId]) => tabId)).toEqual([2]);
   });
 });
 
@@ -331,7 +294,7 @@ describe("ValueUpdateDelivery Service Worker 重启", () => {
     const after = new ValueUpdateDelivery();
     await after.push(update("s1"));
 
-    expect(calls).toEqual([{ tabId: 1, options: { frameId: 0, documentId: "doc-0" }, storageNames: ["s1"] }]);
+    expect(delivered()).toEqual([[1, "doc-0", "s1"]]);
   });
 
   it("恢复前已重新载入的标签页不会混入旧页面的 document，其他 frame 的登记会合并", async () => {
@@ -343,17 +306,15 @@ describe("ValueUpdateDelivery Service Worker 重启", () => {
     const after = new ValueUpdateDelivery();
     after.resetTab(1);
     after.register(target(2, 7), ["s1"]);
-    // 标签页 2 的 frame 足够多，才能从定向投递里看出恢复出的 frame 0 与新登记的 frame 7 都在
-    for (let frameId = 1; frameId < 6; frameId++) after.register(target(2, frameId), []);
     await after.push(update("s1"));
 
-    expect(calls.map((c) => [c.tabId, c.options?.frameId])).toEqual([
-      [2, 7],
-      [2, 0],
+    expect(delivered()).toEqual([
+      [2, "doc-7", "s1"],
+      [2, "doc-0", "s1"],
     ]);
   });
 
-  // 广告等 iframe 反复载入时，没有脚本的 frame 只用于「整页还是定向」的计数，不值得每次都重写一遍持久化记录
+  // 广告等 iframe 反复载入时，没有脚本的 frame 不值得每次都重写一遍持久化记录
   it("只持久化运行脚本的 frame，没有脚本的 frame 登记不写 storage.session", async () => {
     const delivery = new ValueUpdateDelivery();
     delivery.register(target(1, 0), ["s1"]);
@@ -378,6 +339,6 @@ describe("ValueUpdateDelivery Service Worker 重启", () => {
     const after = new ValueUpdateDelivery();
     await after.push(update("s1"));
 
-    expect(calls).toEqual([]);
+    expect(ports).toEqual([]);
   });
 });

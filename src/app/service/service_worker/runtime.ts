@@ -477,7 +477,7 @@ export class RuntimeService {
       // 前台脚本：只投递给 pageLoad / pageShow 登记过运行该 storageName 的 document。
       // 不能借 chrome.storage.local 广播：每个 frame 都要为此监听 local.onChanged，
       // 任何一次 local 写入（包括整包的 value:*）的新旧值都会被投递并反序列化到所有 frame（#1834）。
-      // 只等待进入投递队列，不等待页面收到，避免阻塞下面的后台脚本投递
+      // 只等待消息发出，不等待页面收到，避免阻塞下面的后台脚本投递
       await this.valueDelivery.push(sendData);
 
       // 後台腳本
@@ -1266,7 +1266,7 @@ export class RuntimeService {
     const tabId = chromeSender.tab?.id;
     const frameId = chromeSender.frameId;
     const incognito = chromeSender.tab?.incognito ?? false;
-    // 不属于任何标签页的页面无法用 tabs.sendMessage 投递，不登记
+    // 不属于任何标签页的页面 SW 无法连过去投递，不登记
     const target =
       tabId !== undefined && tabId > 0 ? { tabId, frameId: frameId ?? 0, documentId: chromeSender.documentId } : null;
     // 必须在第一个 await 之前：新页面子 frame 的 pageLoad 可能先于顶层 frame 完成，
@@ -1275,7 +1275,7 @@ export class RuntimeService {
     if (target) this.valueDelivery.register(target, null);
     const res = await this.getScriptsForTab({ url, tabId, frameId, incognito });
     if (target) {
-      // 与 scripting 计算 activeStorageNames 的口径一致；没有脚本的 frame 也登记，用于「整页还是定向」的计数
+      // 与 scripting 计算 activeStorageNames 的口径一致；没有脚本的 frame 也要登记，结束上面「查询中、全部投递」的状态
       const storageNames = res ? [...res.injectScriptList, ...res.contentScriptList].map(getStorageName) : [];
       this.valueDelivery.register(target, storageNames);
     }

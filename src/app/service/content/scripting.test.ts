@@ -1,22 +1,36 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import type { Server } from "@Packages/message/server";
-import type { MessageSend } from "@Packages/message/types";
+import type { IGetSender, Server } from "@Packages/message/server";
+import type { MessageConnect, MessageSend, TMessage } from "@Packages/message/types";
 import type { CustomEventMessage } from "@Packages/message/custom_event_message";
 import ScriptingRuntime from "./scripting";
 import type { ValueUpdateDataEncoded } from "./types";
 
 type Handler = (data: any) => any;
 
+type ConnectHandler = (data: unknown, sender: IGetSender) => unknown;
+
 const createServer = () => {
-  const handlers = new Map<string, Handler>();
-  const notifies = new Map<string, Handler>();
+  const handlers = new Map<string, Handler & ConnectHandler>();
   return {
     server: {
-      on: (name: string, fn: Handler) => handlers.set(name, fn),
-      onNotify: (name: string, fn: Handler) => notifies.set(name, fn),
+      on: (name: string, fn: Handler & ConnectHandler) => handlers.set(name, fn),
     } as unknown as Server,
     handlers,
-    notifies,
+  };
+};
+
+// SW 向本 frame 打开的 Port：首条消息路由到 runtime/valueUpdates 处理器，之后每条消息带一个值更新
+const connectFromServiceWorker = (ext: ReturnType<typeof createServer>) => {
+  const listeners: Array<(msg: TMessage) => void> = [];
+  const con = {
+    onMessage: (fn: (msg: TMessage) => void) => listeners.push(fn),
+    sendMessage: vi.fn(),
+    disconnect: vi.fn(),
+    onDisconnect: vi.fn(),
+  } as MessageConnect;
+  ext.handlers.get("runtime/valueUpdates")!(undefined, { getConnect: () => con } as unknown as IGetSender);
+  return (data: ValueUpdateDataEncoded) => {
+    for (const fn of listeners) fn({ action: "runtime/valueUpdate", data });
   };
 };
 
@@ -45,8 +59,7 @@ const setup = (pageLoadData?: unknown) => {
   const senderToExt = { sendMessage: toExt } as unknown as MessageSend;
   const runtime = new ScriptingRuntime(ext.server, page.server, senderToExt, toContent.sender, toInject.sender);
   runtime.init();
-  const valueUpdates = (list: ValueUpdateDataEncoded[]) => ext.notifies.get("runtime/valueUpdates")!(list);
-  return { runtime, ext, toContent, toInject, toExt, valueUpdates };
+  return { runtime, ext, toContent, toInject, toExt };
 };
 
 const loadedPage = {
@@ -90,14 +103,17 @@ describe("ScriptingRuntime 值更新投递", () => {
     expect(toInject.sendMessage).not.toHaveBeenCalled();
   });
 
-  it("pageLoad 之后，批量更新逐条按 storageName 只转发给运行它的一侧", async () => {
-    const { runtime, toContent, toInject, valueUpdates } = setup(loadedPage);
+  it("pageLoad 之后，SW 经 Port 送来的更新按 storageName 只转发给运行它的一侧", async () => {
+    const { runtime, ext, toContent, toInject } = setup(loadedPage);
     runtime.pageLoad();
     await vi.waitFor(() => expect(actionsOf(toInject.sendMessage)).toContain("inject/pageLoad"));
     toContent.sendMessage.mockClear();
     toInject.sendMessage.mockClear();
 
-    valueUpdates([valueUpdate("page-store"), valueUpdate("other-store"), valueUpdate("content-store")]);
+    const send = connectFromServiceWorker(ext);
+    send(valueUpdate("page-store"));
+    send(valueUpdate("other-store"));
+    send(valueUpdate("content-store"));
 
     expect(toInject.sendMessage.mock.calls.map(([msg]) => [msg.action, msg.data.storageName])).toEqual([
       ["inject/runtime/valueUpdate", "page-store"],
@@ -108,9 +124,9 @@ describe("ScriptingRuntime 值更新投递", () => {
   });
 
   it("pageLoad 尚未返回时，更新同时转发给 page 与 content", () => {
-    const { toContent, toInject, valueUpdates } = setup();
+    const { ext, toContent, toInject } = setup();
 
-    valueUpdates([valueUpdate("any-store")]);
+    connectFromServiceWorker(ext)(valueUpdate("any-store"));
 
     expect(actionsOf(toContent.sendMessage)).toEqual(["content/runtime/valueUpdate"]);
     expect(actionsOf(toInject.sendMessage)).toEqual(["inject/runtime/valueUpdate"]);

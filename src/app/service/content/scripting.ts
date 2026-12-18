@@ -1,6 +1,6 @@
 import { Client, sendMessage } from "@Packages/message/client";
 import { type CustomEventMessage } from "@Packages/message/custom_event_message";
-import { forwardMessage, type Server } from "@Packages/message/server";
+import { forwardMessage, type IGetSender, type Server } from "@Packages/message/server";
 import type { MessageSend } from "@Packages/message/types";
 import { RuntimeClient } from "../service_worker/client";
 import { getStorageName, makeBlobURL } from "@App/pkg/utils/utils";
@@ -50,20 +50,10 @@ export default class ScriptingRuntime {
       // 转发给inject和content
       return this.broadcastToPage("runtime/emitEvent", data);
     });
-    // 单向通知：SW 不需要回执（GM.setValue 的回执靠更新里的 id），省掉每个 frame 的一次回包
-    this.extServer.onNotify("runtime/valueUpdates", (list: ValueUpdateDataEncoded[]) => {
-      for (const data of list) {
-        // SW 整页投递时，没有运行该脚本的 frame 也会收到，需按 storageName 过滤；
-        // pageLoad 返回前还不知道本 frame 运行哪些脚本，两侧都转发
-        const activeOn =
-          this.activeStorageNames === null
-            ? PageOrContent.PAGE_AND_CONTENT
-            : this.activeStorageNames.get(data.storageName);
-        if (!activeOn) continue;
-        this.broadcastToPage("runtime/valueUpdate", data, activeOn).catch((e) => {
-          LoggerCore.logger().error("forward value update failed", { storageName: data.storageName }, LoggerUtil.E(e));
-        });
-      }
+    // SW 有值更新要推时向本 document 打开的 Port，之后的每条消息带一个更新。
+    // 断开（SW 被回收）时什么都不用做：下一次有更新，SW 会重新连过来
+    this.extServer.on("runtime/valueUpdates", (_: undefined, sender: IGetSender) => {
+      sender.getConnect()!.onMessage((msg) => this.forwardValueUpdate(msg.data as ValueUpdateDataEncoded));
     });
     this.server.on("logger", (data: Logger) => {
       LoggerCore.logger().log(data.level, data.message, data.label);
@@ -128,6 +118,16 @@ export default class ScriptingRuntime {
         return false;
       }
     );
+  }
+
+  private forwardValueUpdate(data: ValueUpdateDataEncoded) {
+    // 按脚本运行在哪一侧转发；pageLoad 返回前还不知道，两侧都转发
+    const activeOn =
+      this.activeStorageNames === null ? PageOrContent.PAGE_AND_CONTENT : this.activeStorageNames.get(data.storageName);
+    if (!activeOn) return;
+    this.broadcastToPage("runtime/valueUpdate", data, activeOn).catch((e) => {
+      LoggerCore.logger().error("forward value update failed", { storageName: data.storageName }, LoggerUtil.E(e));
+    });
   }
 
   pageLoad() {

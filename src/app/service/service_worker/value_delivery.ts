@@ -3,6 +3,7 @@ import Logger from "@App/app/logger/logger";
 import { cacheInstance } from "@App/app/cache";
 import { CACHE_KEY_VALUE_UPDATE_TARGETS } from "@App/app/cache_key";
 import { ExtensionContentMessageSend } from "@Packages/message/extension_message";
+import type { MessageConnect } from "@Packages/message/types";
 import type { ValueUpdateDataEncoded } from "../content/types";
 
 export type ValueUpdateTarget = { tabId: number; frameId: number; documentId?: string };
@@ -15,16 +16,19 @@ const runs = (frame: FrameRecord, storageName: string) =>
 // 持久化形状：frameId → 该 frame 当前 document 运行的 storageName
 type PersistedTab = Record<string, FrameRecord>;
 
-type Route = { frameId: number; documentId?: string; items: ValueUpdateDataEncoded[] };
+// SW 打开 Port 时的首条消息，按 action 路由到 scripting 的处理器；之后每条消息带一个值更新
+const CONNECT_ACTION = "scripting/runtime/valueUpdates";
+const UPDATE_ACTION = "runtime/valueUpdate";
 
-const ACTION = "scripting/runtime/valueUpdates";
+const portKey = (target: ValueUpdateTarget) => `${target.tabId}:${target.documentId ?? `frame:${target.frameId}`}`;
 
 /**
- * 把值更新推送给页面里运行该 storageName 的 frame。
+ * 把值更新推送给页面里运行该 storageName 的 document。
  *
- * 投递表的真相在 storage.session，内存里只是副本：SW 被回收后首次使用时恢复，不依赖任何长连接。
- * 同一标签页同时只有一批消息在途，期间到来的更新攒成下一批，高频写入时消息数随标签页数而非写入次数增长；
- * 不同标签页之间互不等待。
+ * 投递表的真相在 storage.session，内存里只是副本：SW 被回收后首次使用时恢复。
+ * 通道是 SW 有更新要推时才向目标 document 打开的 Port，打开后复用：tabs.sendMessage 每条消息都要新建并拆掉一条通道，
+ * 脚本运行在所有标签页时比 storage 广播还贵。由 SW 发起连接，SW 被回收时 Port 随之关闭，页面不需要重连——
+ * 值的写入都经过 SW，SW 不在时没有更新可漏；同一 document 只有一个 Port，更新按写入顺序到达。
  */
 export class ValueUpdateDelivery {
   private readonly logger = LoggerCore.logger({ component: "valueUpdateDelivery" });
@@ -34,7 +38,7 @@ export class ValueUpdateDelivery {
   private readonly droppedBeforeRestore = new Set<number>();
   private restoring: Promise<void> | null = null;
   private restored = false;
-  private readonly queues = new Map<number, ValueUpdateDataEncoded[]>();
+  private readonly ports = new Map<string, Promise<MessageConnect>>();
 
   init() {
     chrome.tabs.onRemoved.addListener((tabId) => {
@@ -77,148 +81,84 @@ export class ValueUpdateDelivery {
 
   removeTab(tabId: number) {
     this.dropTab(tabId);
-    this.queues.delete(tabId);
   }
 
   async push(data: ValueUpdateDataEncoded) {
     await this.restore();
-    const tabIds = new Set<number>();
+    const targets = new Map<string, ValueUpdateTarget>();
     for (const [tabId, frames] of this.tabs) {
-      for (const frame of frames.values()) {
-        if (runs(frame, data.storageName)) {
-          tabIds.add(tabId);
-          break;
-        }
-      }
-    }
-    const senderTabId = data.sender.tabId;
-    if (senderTabId !== undefined && senderTabId > 0) tabIds.add(senderTabId);
-    for (const tabId of tabIds) {
-      const queue = this.queues.get(tabId);
-      if (queue) {
-        queue.push(data);
-      } else {
-        const created: ValueUpdateDataEncoded[] = [];
-        this.queues.set(tabId, created);
-        this.flush(tabId, created, [data]);
-      }
-    }
-  }
-
-  private async flush(tabId: number, queue: ValueUpdateDataEncoded[], batch: ValueUpdateDataEncoded[]) {
-    for (;;) {
-      await this.sendBatch(tabId, batch);
-      // 期间标签页已关闭
-      if (this.queues.get(tabId) !== queue) return;
-      if (!queue.length) {
-        this.queues.delete(tabId);
-        return;
-      }
-      batch = queue.splice(0);
-    }
-  }
-
-  private sendBatch(tabId: number, batch: ValueUpdateDataEncoded[]) {
-    const frames = this.tabs.get(tabId) ?? new Map<number, FrameRecord>();
-    // 按 document 区分路由：同一 frameId 下，尚未被新页面 pageLoad 替换的旧 document 与发起写入的新 document 要分开投递
-    const routes = new Map<string, Route>();
-    const routed = new Set<ValueUpdateDataEncoded>();
-    const addRoute = (frameId: number, documentId: string | undefined, item: ValueUpdateDataEncoded) => {
-      routed.add(item);
-      const key = documentId ?? `frame:${frameId}`;
-      let route = routes.get(key);
-      if (!route) {
-        route = { frameId, documentId, items: [] };
-        routes.set(key, route);
-      }
-      if (route.items[route.items.length - 1] !== item) route.items.push(item);
-    };
-    for (const item of batch) {
       for (const [frameId, frame] of frames) {
-        if (runs(frame, item.storageName)) addRoute(frameId, frame.documentId, item);
-      }
-      const { sender } = item;
-      if (sender.tabId === tabId && sender.frameId !== undefined) {
-        addRoute(sender.frameId, sender.documentId, item);
+        if (runs(frame, data.storageName)) {
+          const target = { tabId, frameId, documentId: frame.documentId };
+          targets.set(portKey(target), target);
+        }
       }
     }
-    if (routes.size === 0) return Promise.resolve();
-
-    // 单次消息的固定成本约是整页投递里每多一个 frame 的两倍（Chrome 156 实测）：
-    // 要投递的 frame 超过约三分之一时，整个标签页发一次（各 frame 的 scripting 再按 storageName 过滤）更便宜
-    const frameCount = Math.max(frames.size, routes.size);
-    if (routes.size * 3 > frameCount + 2) {
-      const items = batch.filter((item) => routed.has(item));
-      return this.deliver(tabId, items).then((reached) => {
-        // 整页都收不到：标签页里已没有存活的 scripting（如被丢弃），等它重新载入时再登记
-        if (!reached) this.dropFrames(tabId, frames);
-      });
+    // 发起写入的 document 可能还没登记（early-start 脚本在 pageLoad 之前就会写值），GM.setValue 的回执也要送到
+    const { sender } = data;
+    if (sender.tabId !== undefined && sender.tabId > 0 && sender.frameId !== undefined) {
+      const target = { tabId: sender.tabId, frameId: sender.frameId, documentId: sender.documentId };
+      const key = portKey(target);
+      if (!targets.has(key)) targets.set(key, target);
     }
-    return Promise.all(
-      [...routes.values()].map((route) =>
-        this.deliver(tabId, route.items, route).then((reached) => {
-          // document 已销毁（子 frame 被移除、页面已跳走）
-          if (!reached) this.dropFrames(tabId, frames, route);
-        })
-      )
-    ).then(() => undefined);
+    await Promise.all([...targets.values()].map((target) => this.send(target, data)));
   }
 
-  /**
-   * 返回目标是否还在。tabs.sendMessage 的两类失败要分开处理：
-   * 同步抛出是调用本身被拒（实测为消息超过 64 MiB 上限），目标仍在，不能移出；
-   * 返回的 Promise 被拒绝才是目标已不存在。
-   */
-  private async deliver(tabId: number, items: ValueUpdateDataEncoded[], route?: Route): Promise<boolean> {
-    let sent: Promise<void>;
-    try {
-      sent = this.send(tabId, items, route);
-    } catch (e) {
-      // 合并后的批次超限时逐条按顺序重发；单条本身就超限则只能放弃这一条
-      if (items.length > 1) {
-        for (const item of items) {
-          if (!(await this.deliver(tabId, [item], route))) return false;
+  private send(target: ValueUpdateTarget, data: ValueUpdateDataEncoded) {
+    const port = this.ports.get(portKey(target)) ?? this.open(target);
+    return port.then(
+      (con) => {
+        try {
+          con.sendMessage({ action: UPDATE_ACTION, data });
+        } catch (e) {
+          // 实测为消息超过 64 MiB 上限（每条更新都带新旧值）。Port 本身仍可用，只能放弃这一条
+          this.logger.error(
+            "value update rejected by port",
+            { tabId: target.tabId, frameId: target.frameId, storageName: data.storageName },
+            Logger.E(e)
+          );
         }
-        return true;
-      }
-      this.logger.error(
-        "value update rejected by tabs.sendMessage",
-        { tabId, frameId: route?.frameId, storageName: items[0].storageName },
-        Logger.E(e)
-      );
-      return true;
-    }
-    return sent.then(
-      () => true,
-      (e) => {
-        this.logger.debug("value update target unreachable", { tabId, frameId: route?.frameId }, Logger.E(e));
-        return false;
-      }
+      },
+      // 打开失败已在 open 里记录
+      () => undefined
     );
   }
 
-  private send(tabId: number, items: ValueUpdateDataEncoded[], route?: Route) {
-    const options = route
-      ? route.documentId === undefined
-        ? { frameId: route.frameId }
-        : { frameId: route.frameId, documentId: route.documentId }
-      : undefined;
-    return new ExtensionContentMessageSend(tabId, options).notify({ action: ACTION, data: items });
+  private open(target: ValueUpdateTarget) {
+    const key = portKey(target);
+    const options =
+      target.documentId === undefined
+        ? { frameId: target.frameId }
+        : { frameId: target.frameId, documentId: target.documentId };
+    const port = new ExtensionContentMessageSend(target.tabId, options).connect({ action: CONNECT_ACTION });
+    this.ports.set(key, port);
+    port.then(
+      (con) =>
+        con.onDisconnect(() => {
+          // document 已销毁或进入 bfcache；SW 被回收时连同这里的状态一起消失
+          if (this.ports.get(key) === port) this.ports.delete(key);
+          this.dropDocument(target);
+        }),
+      (e) => {
+        if (this.ports.get(key) === port) this.ports.delete(key);
+        this.logger.error(
+          "open value update port failed",
+          { tabId: target.tabId, frameId: target.frameId },
+          Logger.E(e)
+        );
+      }
+    );
+    return port;
   }
 
-  // 只移除发送时看到、且属于收不到的那个 document 的记录：期间若同一 frame 已重新登记，新记录保留；
-  // 发起方的 document 尚未登记时投递失败，也不能连带移除同一 frameId 下的其他 document。不传 route 表示整页都收不到
-  private dropFrames(tabId: number, snapshot: Map<number, FrameRecord>, route?: Route) {
-    const frames = this.tabs.get(tabId);
-    if (!frames) return;
-    for (const frameId of route ? [route.frameId] : [...snapshot.keys()]) {
-      const record = snapshot.get(frameId);
-      if (!record || frames.get(frameId) !== record) continue;
-      if (route && route.documentId !== undefined && record.documentId !== route.documentId) continue;
-      frames.delete(frameId);
-    }
-    if (frames.size === 0) this.tabs.delete(tabId);
-    this.persist(tabId);
+  // 只移除仍属于这个 document 的登记：同一 frame 已载入新页面并重新登记时，新记录保留
+  private dropDocument(target: ValueUpdateTarget) {
+    const frames = this.tabs.get(target.tabId);
+    const record = frames?.get(target.frameId);
+    if (!frames || !record || record.documentId !== target.documentId) return;
+    frames.delete(target.frameId);
+    if (frames.size === 0) this.tabs.delete(target.tabId);
+    this.persist(target.tabId);
   }
 
   private dropTab(tabId: number) {
@@ -255,8 +195,7 @@ export class ValueUpdateDelivery {
   }
 
   // 在恢复之后写入：恢复前写会用不完整的内存副本覆盖持久化记录。
-  // 只落盘运行脚本的 frame：没有脚本的 frame（如反复载入的广告 iframe）只参与「整页还是定向」的计数，
-  // SW 重启后少计它们只会让选择偏向整页投递，结果仍然正确
+  // 只落盘运行脚本的 frame：没有脚本的 frame（如反复载入的广告 iframe）不值得每次都重写一遍持久化记录
   private persist(tabId: number) {
     this.restore().then(() => {
       const running = [...(this.tabs.get(tabId) ?? [])].filter(([, frame]) => !!frame.storageNames?.length);

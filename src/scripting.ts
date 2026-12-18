@@ -28,9 +28,9 @@ negotiateEventFlag(messageFlag, extensionEnv, 2, (eventFlag) => {
 
   const server = new Server("scripting", [contentMsg, injectMsg]);
 
-  // Opera中没有chrome.runtime.onConnect，并且content也不需要chrome.runtime.onConnect
-  // 所以不需要处理连接，设置为false
-  const extServer = new Server("scripting", extMsgComm, false);
+  // 接收连接：SW 有值更新要推时会向本 document 打开 Port。
+  // #534 时 Opera 的 content script 没有 chrome.runtime.onConnect；Opera 142 实测已有，且能收到 tabs.connect
+  const extServer = new Server("scripting", extMsgComm);
   // scriptExecutor的消息接口
   // 初始化运行环境
   const runtime = new ScriptingRuntime(extServer, server, extMsgComm, contentMsg, injectMsg);

@@ -250,7 +250,7 @@ export enum SelfMatch {
   SUB = 2,
 }
 
-// 不属于任何标签页的网页 frame（如扩展页面里内嵌的网页）：tabs.sendMessage 投递不到，值更新只能随 GM_setValue 的应答带回。
+// 不属于任何标签页的网页 frame（如扩展页面里内嵌的网页）：SW 无法按 tabId 连过去投递，值更新只能随 GM_setValue 的应答带回。
 // 扩展自身的页面（offscreen 里的后台脚本）不算：它们由 offscreen 投递送达
 const isTablessPageFrame = (sender: chrome.runtime.MessageSender | undefined) =>
   !!sender?.url &&
