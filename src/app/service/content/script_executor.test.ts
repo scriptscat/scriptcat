@@ -1,8 +1,15 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
+import EventEmitter from "eventemitter3";
+import { Client } from "@Packages/message/client";
+import { ScriptEnvTag } from "@Packages/message/consts";
+import { MockMessage } from "@Packages/message/mock_message";
+import { Server } from "@Packages/message/server";
 import type { Message } from "@Packages/message/types";
 import type { ScriptLoadInfo } from "../service_worker/types";
 import type { TScriptInfo } from "@App/app/repo/scripts";
 import { initEnvInfo, ScriptExecutor } from "./script_executor";
+import { ScriptRuntime } from "./script_runtime";
+import type { ScriptFunc } from "./types";
 
 const styleUrl = "https://example.com/style.css";
 const secondStyleUrl = "https://example.com/second-style.css";
@@ -31,6 +38,45 @@ function makeScript(overrides: Partial<ScriptLoadInfo & Pick<TScriptInfo, "requi
 }
 
 describe("ScriptExecutor", () => {
+  it.each([
+    [ScriptEnvTag.content, "dom"],
+    [ScriptEnvTag.inject, "raw"],
+  ] as const)("在 %s 环境中，普通脚本和早期脚本都报告 sandboxMode 为 %s", async (tag, mode) => {
+    const msg = new MockMessage(new EventEmitter());
+    const executor = new ScriptExecutor(msg, msg);
+    const runtime = new ScriptRuntime(tag, new Server(tag, msg), msg, executor, undefined);
+    const script = makeScript({ metadata: { grant: ["none"] } });
+    const early = makeScript({
+      uuid: "early",
+      flag: "earlyFlag",
+      metadata: { grant: ["none"], "run-at": ["document-start"], "early-start": [""] },
+    });
+    const run = vi.fn<ScriptFunc>();
+    const runEarly = vi.fn<ScriptFunc>();
+    vi.stubGlobal(script.flag, run);
+    vi.stubGlobal(early.flag, runEarly);
+    try {
+      vi.spyOn(executor, "checkEarlyStartScript").mockImplementation((_, env) => {
+        executor.execEarlyScript(early.flag, early, env);
+      });
+      runtime.init();
+      const info = runEarly.mock.calls[0][0]?.GM.info;
+      const initialMode = info.sandboxMode;
+
+      await new Client(msg, tag).do("pageLoad", {
+        scripts: [early, script],
+        envInfo: { ...initEnvInfo, userLanguage: "ja-JP" },
+      });
+      expect.soft(initialMode).toBe(mode);
+      expect.soft(info).toMatchObject({ sandboxMode: mode, userLanguage: "ja-JP" });
+      const named = run.mock.calls[0][0];
+      expect.soft(named?.GM.info.sandboxMode).toBe(mode);
+      expect(named?.GM_info.sandboxMode).toBe(mode);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   describe("resource execution", () => {
     let adoptedSheets: CSSStyleSheet[];
 
@@ -86,7 +132,7 @@ describe("ScriptExecutor", () => {
       executor.execScriptEntry({
         scriptLoadInfo: script,
         scriptFlag: script.flag,
-        envInfo: initEnvInfo,
+        envInfo: { ...initEnvInfo, sandboxMode: "raw" },
         scriptFunc: () => undefined,
       });
 
@@ -122,7 +168,7 @@ describe("ScriptExecutor", () => {
       executor.execScriptEntry({
         scriptLoadInfo: script,
         scriptFlag: script.flag,
-        envInfo: initEnvInfo,
+        envInfo: { ...initEnvInfo, sandboxMode: "raw" },
         scriptFunc: () => undefined,
       });
 

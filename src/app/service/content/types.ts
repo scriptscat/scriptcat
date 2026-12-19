@@ -37,9 +37,12 @@ export interface ApiValue {
   param: ApiParam;
 }
 
-export interface GMInfoEnv {
+export interface PageEnvInfo {
   userAgentData: typeof GM_info.userAgentData;
-  sandboxMode: typeof GM_info.sandboxMode; // 目前固定为 "raw"，预留
   isIncognito: typeof GM_info.isIncognito;
   userLanguage: typeof GM_info.userLanguage;
+}
+
+export interface GMInfoEnv extends PageEnvInfo {
+  sandboxMode: typeof GM_info.sandboxMode;
 }

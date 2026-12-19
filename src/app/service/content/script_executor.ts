@@ -2,7 +2,7 @@ import type { Message } from "@Packages/message/types";
 import { getStorageName } from "@App/pkg/utils/utils";
 import type { EmitEventRequest } from "../service_worker/types";
 import ExecScript from "./exec_script";
-import type { GMInfoEnv, ScriptFunc, ValueUpdateDataEncoded } from "./types";
+import type { GMInfoEnv, PageEnvInfo, ScriptFunc, ValueUpdateDataEncoded } from "./types";
 import { addStyleSheet, definePropertyListener, waitBody } from "./utils";
 import type { ScriptLoadInfo, TScriptInfo } from "@App/app/repo/scripts";
 import { DefinedFlags } from "../service_worker/runtime.consts";
@@ -18,17 +18,15 @@ export type ExecScriptEntry = {
   scriptFunc: any;
 };
 
-export const initEnvInfo: GMInfoEnv = {
+export const initEnvInfo: PageEnvInfo = {
   /** userAgentData - 从全局变量获取 */
   userAgentData: typeof UserAgentData === "object" ? UserAgentData : {},
-  /** sandboxMode - 预留字段，当前固定为 raw */
-  sandboxMode: "raw",
   /** isIncognito - inject/content 环境下透過 scripting 环境判断 */
   /** 使用者可透过 「 await navigator.storage.persisted() 」来判断，但ScriptCat不会主动执行此代码来判断 */
   isIncognito: false,
   /** userLanguage - 页面环境未到达前未知，由 updateEarlyScriptGMInfo 补上 */
   userLanguage: "",
-} satisfies GMInfoEnv;
+};
 
 // 脚本执行器
 export class ScriptExecutor {
