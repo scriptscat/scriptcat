@@ -1,7 +1,7 @@
 import { Repo } from "./repo";
 import type { Resource, ResourceType } from "./resource";
 import type { SCMetadata } from "./metadata";
-import type { GMInfoEnv } from "../service/content/types";
+import type { PageEnvInfo } from "../service/content/types";
 import type { URLRuleEntry } from "@App/pkg/utils/url_matcher";
 
 // 脚本模型
@@ -147,7 +147,7 @@ export type TClientPageLoadInfo =
       ok: true;
       injectScriptList: TScriptInfo[];
       contentScriptList: TScriptInfo[];
-      envInfo: GMInfoEnv;
+      envInfo: PageEnvInfo;
     }
   | { ok: false };
 
