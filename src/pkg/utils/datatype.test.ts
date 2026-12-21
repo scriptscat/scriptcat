@@ -7,7 +7,7 @@ describe.sequential("uint8ToBase64 browser fallback", () => {
     vi.unstubAllGlobals();
   });
 
-  it.each([0, 8191, 8192, 8193, 65535, 131072])("preserves all %i bytes on a limited worker stack", (length) => {
+  it.each([0, 1, 2, 3, 8191, 8192, 8193, 24575, 24576, 24577, 49151, 49152, 49153, 65535, 131072])("preserves all %i bytes on a limited worker stack", (length) => {
     const bytes = Uint8Array.from({ length: length + 2 }, (_, i) => i + (i >> 8)).subarray(1, length + 1);
     const expected = Buffer.from(bytes).toString("base64");
     Object.defineProperty(bytes, "toBase64", { value: undefined });
