@@ -41,6 +41,8 @@ export function uint8ToBase64(uint8arr: Uint8Array<ArrayBufferLike>): string {
   } else {
     // 旧版 Chromium 的扩展 Service Worker 栈较小，限制每次展开的参数个数。
     const chunkSize = 24576;
+    if (uint8arr.length <= chunkSize) return btoa(String.fromCharCode(...uint8arr));
+    uint8arr = new Uint8Array(uint8arr.buffer, uint8arr.byteOffset, uint8arr.byteLength);
     let binary = "";
     for (let i = 0; i < uint8arr.length; i += chunkSize) {
       binary += String.fromCharCode(...uint8arr.subarray(i, i + chunkSize));
