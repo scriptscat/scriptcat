@@ -22,4 +22,32 @@ describe.sequential("uint8ToBase64 browser fallback", () => {
 
     expect(uint8ToBase64(bytes)).toBe(expected);
   });
+  // Fails without the first line
+  it("rejects out-of-bounds views", () => {
+    const buffer = new ArrayBuffer(1, { maxByteLength: 2 });
+    const bytes = new Uint8Array(buffer, 0, 1);
+    buffer.resize(0);
+  
+    Object.defineProperty(bytes, "toBase64", { value: undefined });
+    vi.stubGlobal("Buffer", undefined);
+  
+    expect(() => uint8ToBase64(bytes)).toThrow(TypeError);
+  });
+  
+  // Fails without the second line
+  it("preserves Uint8Array subclass data across chunks", () => {
+    class Bytes extends Uint8Array {
+      constructor(buffer: ArrayBuffer) {
+        super(buffer);
+      }
+    }
+  
+    const bytes = new Bytes(new ArrayBuffer(24577));
+    const expected = Buffer.from(bytes).toString("base64");
+  
+    Object.defineProperty(bytes, "toBase64", { value: undefined });
+    vi.stubGlobal("Buffer", undefined);
+  
+    expect(uint8ToBase64(bytes)).toBe(expected);
+  });
 });
