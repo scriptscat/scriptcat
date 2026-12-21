@@ -1,3 +1,4 @@
+/// <reference lib="es2024.arraybuffer" />
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { uint8ToBase64 } from "./datatype";
 
