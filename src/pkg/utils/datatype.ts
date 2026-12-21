@@ -39,15 +39,13 @@ export function uint8ToBase64(uint8arr: Uint8Array<ArrayBufferLike>): string {
     // Node.js
     return Buffer.from(uint8arr).toString("base64") as string;
   } else {
-    // Fallback
+    // 旧版 Chromium 的扩展 Service Worker 栈较小，限制每次展开的参数个数。
+    const chunkSize = 8192;
     let binary = "";
-    let i = 0;
-    while (uint8arr.length - i > 65535) {
-      binary += String.fromCharCode(...uint8arr.slice(i, i + 65535));
-      i += 65535;
+    for (let i = 0; i < uint8arr.length; i += chunkSize) {
+      binary += String.fromCharCode(...uint8arr.subarray(i, i + chunkSize));
     }
-    binary += String.fromCharCode(...(i ? uint8arr.slice(i) : uint8arr));
-    return btoa(binary) as string;
+    return btoa(binary);
   }
 }
 
