@@ -40,7 +40,8 @@ export function uint8ToBase64(uint8arr: Uint8Array<ArrayBufferLike>): string {
     return Buffer.from(uint8arr).toString("base64") as string;
   } else {
     // 旧版 Chromium 的扩展 Service Worker 栈较小，限制每次展开的参数个数。
-    const chunkSize = 24576;
+    // Divisible by 3 for Base64 alignment; uses 24 KiB on 64-bit V8 (safe under older Chromium Service Workers' ~62.5 KiB stack limit)
+    const chunkSize = 3072;
     if (uint8arr.length <= chunkSize) return btoa(String.fromCharCode(...uint8arr));
     uint8arr = new Uint8Array(uint8arr.buffer, uint8arr.byteOffset, uint8arr.byteLength);
     let binary = "";
