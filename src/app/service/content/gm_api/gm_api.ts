@@ -182,7 +182,7 @@ class GM_Base implements IGM_Base {
   public valueUpdate(data: ValueUpdateDataEncoded) {
     if (!this.scriptRes || !this.valueChangeListener) return;
     const scriptRes = this.scriptRes;
-    const { id, uuid, entries, storageName, sender, valueUpdated } = data;
+    const { id, uuid, entries, storageName, sender, valueUpdated, resync } = data;
     if (uuid === scriptRes.uuid || storageName === getStorageName(scriptRes)) {
       const valueStore = scriptRes.value;
       const remote = sender.runFlag !== this.runFlag;
@@ -193,7 +193,8 @@ class GM_Base implements IGM_Base {
         const valueChanges = entries;
         for (const [key, rTyped1, rTyped2] of valueChanges) {
           const value = decodeRValue(rTyped1);
-          const oldValue = decodeRValue(rTyped2);
+          const oldValue = resync ? valueStore[key] : decodeRValue(rTyped2);
+          if (resync && Native.jsonStringify(oldValue) === Native.jsonStringify(value)) continue;
           // 触发,并更新值
           if (value === undefined) {
             if (valueStore[key] !== undefined) {

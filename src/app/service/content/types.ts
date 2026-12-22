@@ -31,6 +31,8 @@ export type ValueUpdateDataEncoded = {
   storageName: string; // 储存name
   sender: ValueUpdateSender;
   valueUpdated: boolean;
+  // 来自另一个 SW 的对齐：可能重复，entries 里的旧值也不一定是页面的当前值
+  resync?: boolean;
 };
 
 // gm_api.ts

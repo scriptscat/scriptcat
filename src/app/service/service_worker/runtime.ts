@@ -33,6 +33,7 @@ import { UrlMatch } from "@App/pkg/utils/match";
 import { stackAsyncTask } from "@App/pkg/utils/async_queue";
 import { ExtensionContentMessageSend } from "@Packages/message/extension_message";
 import { ValueUpdateDelivery, type ValueUpdateTarget } from "./value_delivery";
+import { IncognitoValueSync } from "./incognito_value_sync";
 import { sendMessage } from "@Packages/message/client";
 import type { CompileScriptCodeResource } from "../content/utils";
 import {
@@ -150,6 +151,7 @@ export class RuntimeService {
   private readonly codeCacheMap = new Map<string, TCodeCache>();
   private readonly pageLoadCaches = new Map<string, TPageLoadScriptCache>();
   private readonly valueDelivery = new ValueUpdateDelivery();
+  private readonly incognitoValueSync: IncognitoValueSync;
   private sandboxInitializationReplayed = false;
   private readonly cachedPatterns = new Map<
     string,
@@ -207,6 +209,7 @@ export class RuntimeService {
     private localStorageDAO: LocalStorageDAO
   ) {
     this.logger = LoggerCore.logger({ component: "runtime" });
+    this.incognitoValueSync = new IncognitoValueSync(value, this.valueDelivery);
 
     // 使用中间件
     this.group = this.group.use(async (_, __, next) => {
@@ -486,6 +489,8 @@ export class RuntimeService {
       // 任何一次 local 写入（包括整包的 value:*）的新旧值都会被投递并反序列化到所有 frame（#1834）。
       // 只等待消息发出，不等待页面收到，避免阻塞下面的后台脚本投递
       await this.valueDelivery.push(sendData);
+      // 不等待：不阻塞下面的后台脚本投递，失败已在内部记录
+      void this.incognitoValueSync.announce(sendData);
 
       // 後台腳本
       if (bgScriptStorageNames.has(sendData.storageName)) {
@@ -515,6 +520,7 @@ export class RuntimeService {
 
   init() {
     this.valueDelivery.init();
+    this.incognitoValueSync.init();
     // 启动gm api
     const permission = new PermissionVerify(this.group.group("permission"), this.mq);
     this.gmApi = new GMApi(

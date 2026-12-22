@@ -86,6 +86,18 @@ export class ValueService {
     );
   }
 
+  /**
+   * 存储被另一个 SW 修改后，在写入队列里重新读取并更新缓存，再把前后的值交付出去：
+   * 排在前面的写入已经落盘，之后的写入以新值为基础，且晚于这次交付。
+   */
+  reloadValues(storageName: string, deliver: (before: ValueStore, after: ValueStore) => Promise<void>): Promise<void> {
+    return stackAsyncTask(`${CACHE_KEY_SET_VALUE}${storageName}`, async () => {
+      const before = (await this.valueDAO.get(storageName))?.data ?? {};
+      const after = (await this.valueDAO.reload(storageName))?.data ?? {};
+      await deliver(before, after);
+    });
+  }
+
   async pushValueUpdate<T extends ValueUpdateDataEncoded>(script: Script, sendData: T) {
     return this.runtime!.pushValueUpdate(script, sendData);
   }

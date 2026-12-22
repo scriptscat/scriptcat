@@ -22,6 +22,7 @@ import { LocalStorageDAO } from "@App/app/repo/localStorage";
 import type { MessageConnect, TMessage } from "@Packages/message/types";
 import { obtainBlackList } from "@App/pkg/utils/utils";
 import type { CompiledResource, Resource } from "@App/app/repo/resource";
+import { encodeRValue } from "@App/pkg/utils/message_value";
 import { trimScriptInfo } from "@App/app/service/content/utils";
 
 initTestEnv();
@@ -1686,6 +1687,25 @@ describe("值更新按 pageLoad / pageShow 登记的 document 投递", () => {
   afterEach(() => {
     chrome.tabs.connect = originalConnect;
     vi.restoreAllMocks();
+  });
+
+  it("允许在隐身模式运行时，值更新会通知另一个窗口模式的 SW", async () => {
+    vi.spyOn(chrome.runtime, "getManifest").mockReturnValue({ incognito: "split" } as chrome.runtime.Manifest);
+    vi.spyOn(chrome.extension, "isAllowedIncognitoAccess").mockImplementation(async () => true);
+    const { runtime } = _createRuntimeContext();
+
+    await runtime.pushValueUpdate(_createMockScript(), {
+      ...sendData("a"),
+      entries: [["k", encodeRValue(1), encodeRValue(undefined)]],
+      valueUpdated: true,
+    });
+
+    await vi.waitFor(async () =>
+      expect((await chrome.storage.local.get("valueUpdateRelay")).valueUpdateRelay).toMatchObject({
+        storageName: "a",
+        keys: ["k"],
+      })
+    );
   });
 
   // 不再经 chrome.storage.local 广播：每个 frame 都要监听 local.onChanged，任何一次 local 写入都会扇出到所有 frame（#1834）

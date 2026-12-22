@@ -864,6 +864,33 @@ describe.concurrent("GM_value", () => {
     }
   );
 
+  // 另一个 SW（普通 / 隐身窗口各一个）的写入会重复通知同一个值，且不知道本页面的当前值
+  it.concurrent("跨 SW 对齐的更新以页面当前值为准：没有变化的 key 不触发监听", async () => {
+    const { exec, ret } = start(
+      `const changes = [];
+      for (const k of ["same", "changed"]) GM_addValueChangeListener(k, (...args) => changes.push(args.slice(0, 4)));
+      return { changes, read: () => GM_getValues() };`,
+      vi.fn(),
+      { same: { a: 1 }, changed: 1 }
+    );
+    const { changes, read } = (await ret) as { changes: unknown[]; read: () => unknown };
+
+    exec.valueUpdate({
+      entries: [
+        ["same", encodeRValue({ a: 1 }), encodeRValue(undefined)],
+        ["changed", encodeRValue(3), encodeRValue(2)],
+      ],
+      uuid: exec.scriptRes!.uuid,
+      storageName: exec.scriptRes!.uuid,
+      sender: { runFlag: "peer", tabId: 7 },
+      valueUpdated: true,
+      resync: true,
+    });
+
+    expect(read()).toEqual({ same: { a: 1 }, changed: 3 });
+    expect(changes).toEqual([["changed", 1, 3, true]]);
+  });
+
   describe.concurrent("bfcache 还原后的收敛", () => {
     it.concurrent("快照只对有变化的 key 更新缓存并触发监听", async () => {
       const { exec, ret } = start(

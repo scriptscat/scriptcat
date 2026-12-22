@@ -7,6 +7,8 @@ type Schema = Record<string, unknown>;
 
 type Callback<T> = (arg: T) => void;
 
+type StorageChangeListener = (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>) => void;
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
@@ -50,6 +52,13 @@ export default class Storage<
 
 class ChromeStorage<TSchema extends Schema = Schema> {
   private data: Partial<TSchema> = {};
+  private readonly changeListeners = new Set<StorageChangeListener>();
+
+  /** 只在 set() 时触发，remove / clear 不触发。 */
+  readonly onChanged = {
+    addListener: (listener: StorageChangeListener) => void this.changeListeners.add(listener),
+    removeListener: (listener: StorageChangeListener) => void this.changeListeners.delete(listener),
+  };
 
   /** Narrow keys to strings; Chrome keys are string-ish. */
   private static isString(x: unknown): x is string {
@@ -165,7 +174,12 @@ class ChromeStorage<TSchema extends Schema = Schema> {
   set(items: Partial<TSchema>): Promise<void>;
   set(items: Partial<TSchema>, callback?: () => void): void | Promise<void> {
     const apply = () => {
-      Object.assign(this.data, serializeLikeChromeStorage(items));
+      const stored = serializeLikeChromeStorage(items);
+      const changes = Object.fromEntries(
+        Object.entries(stored).map(([key, newValue]) => [key, { oldValue: this.data[key], newValue }])
+      );
+      Object.assign(this.data, stored);
+      this.changeListeners.forEach((listener) => listener(changes));
     };
 
     if (callback) {

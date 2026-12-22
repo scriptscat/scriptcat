@@ -82,6 +82,13 @@ consistent:
   write is always pushed after it. It also completes `GM.setValue` promises whose receipt was lost.
 - **Navigation.** The late `pageLoad` result of an old document, or the late disconnect of a Port from before a restore,
   never replaces the current registration (`ValueUpdateDelivery.beginLoad` / `restoreDocument`).
+- **Incognito windows.** Chrome packages use `incognito: "split"`, so normal and incognito windows have separate SWs that
+  each reach only their own tabs and keep their own value cache; only `chrome.storage.local` is shared. When the user
+  allows the extension in incognito, `IncognitoValueSync`
+  ([`service_worker/incognito_value_sync.ts`](../../src/app/service/service_worker/incognito_value_sync.ts)) writes a
+  notice naming the changed keys to `storage.local`. The other SW reloads the values inside the storage name's write
+  queue, refreshes its cache and pushes the stored result to its own pages, which ignore keys that did not change. Only
+  the SWs listen to `storage.local`, never the pages, so a write does not fan out to every frame.
 
 Consistency is per key and last-write-wins; a script that reads, modifies and writes back can still overwrite a
 concurrent write, including in the moment between a bfcache restore and its snapshot. Known gaps:
