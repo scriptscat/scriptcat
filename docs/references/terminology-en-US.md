@@ -14,16 +14,6 @@ Usage sources reviewed: `src/locales/en-US/*.json`, `README.md`, `docs/architect
 6. `en-US` is the runtime fallback locale and the template for new translations. Ambiguous or ungrammatical English should be corrected deliberately rather than propagated into other locales.
 7. Keys listed below document present usage or known review targets; the same terminology principles apply to future strings with the same meaning.
 
-## Categories
-
-| Category | Use |
-| --- | --- |
-| **A. Product and feature terms** | Names that identify ScriptCat capabilities and script types. |
-| **B. UI actions and states** | Preferred wording for controls, labels, and status messages. |
-| **C. Context-sensitive wording** | Terms whose best wording depends on the specific feature or UI surface. |
-| **D. Technical terms to preserve** | Terms and identifiers that should retain their technical meaning. |
-| **E. Copy review targets** | Existing strings that need later correction or product-context confirmation. |
-
 ## A. Product and Feature Terms
 
 | Concept | Preferred wording | Current example keys | Notes |
@@ -65,7 +55,7 @@ Usage sources reviewed: `src/locales/en-US/*.json`, `README.md`, `docs/architect
 | source | `Source`, `Install Source`, `Subscription Source` | Name what the source provides; a subscription object is not a verb. | `source`, `importpage.col_source`, `source_subscribe_link` |
 | permissions / authorization | `Permission`, `Allow`, `Grant access` | Use permission for capability records, allow/deny for decisions, and grant access in explanatory sentences. | `permission`, `duration_once`, `confirm_script_operation` |
 | run location / application | `Applies To`, `Run Status` | Verify the column behavior before rewriting `Apply To / Run Status`; it may combine two separate concepts. | `apply_to_run_status`, `script_list_enable_title` |
-| sync deletion | `Sync Deletions` / `Sync Deletion Status` | Choose after confirming whether the setting propagates tombstones or performs deletion immediately. | `sync_delete`, `sync_delete_desc`, `notification.script_sync_delete` |
+| sync deletion | `Sync Delete` (setting) / `Script Sync Delete` (notification) | Current labels. The behavior is explained by the description text, not the label. | `sync_delete`, `sync_delete_desc`, `notification.script_sync_delete` |
 | match / exclude | `Match` / `Exclude` | Keep metadata identifiers visible as `@match` and `@exclude` when the UI edits those rules. | `website_match`, `website_exclude`, `add_match`, `add_exclude` |
 
 ## D. Technical Terms to Preserve
@@ -90,8 +80,8 @@ The entries below identify defects or inconsistencies already present in `*.json
 | browser tabs | The all-tabs entry is only `All`, while the sibling entries explicitly say `Normal tabs` and `Incognito tabs`. | Use `All Tabs`, `Normal Tabs`, and `Incognito Tabs` if these values target browser tabs. | `script_run_env.all`, `script_run_env.normal-tabs`, `script_run_env.incognito-tabs` |
 | scheduled script naming | One status string says `crontab scripts` while the feature name is `Scheduled Script`. | Use `scheduled scripts` consistently. | `only_background_scheduled_can_run`, `scheduled_script` |
 | product capitalization | `Scriptcat extension updated` does not match `ScriptCat`. | Preserve `ScriptCat` capitalization. | `ext_update_notification` |
-| title-style fragments used as messages | Many success/error messages use noun-like forms such as `Delete Successful`, `Update Successful`, or `Dump success saved`. | For notifications, prefer natural result messages such as `Deleted successfully`, `Updated successfully`, and `Export successful`; keep label capitalization separate. | `delete_success`, `update_success`, `export_success`, `success` |
-| interaction instructions | Links use `tap` or `Click me`, and some instructional text is ungrammatical. | Use consistent desktop UI wording such as `Click to learn how to enable it` and sentence-form instructions. | `develop_mode_guide`, `allow_user_script_guide`, `lower_version_browser_guide`, `blacklist_placeholder`, `link_import_placeholder` |
+| title-style fragments used as messages | Many success/error messages use noun-like forms such as `Delete Successful` or `Update Successful`. | For notifications, prefer natural result messages such as `Deleted successfully`, `Updated successfully`, and `Export successful`; keep label capitalization separate. | `delete_success`, `update_success`, `export_success`, `success` |
+| interaction instructions | Links use `tap` or `Click me`, and some instructional text is ungrammatical. | Use consistent desktop UI wording such as `Click to learn how to enable it` and sentence-form instructions. | `develop_mode_guide`, `allow_user_script_guide`, `lower_version_browser_guide`, `blacklist_placeholder` |
 | browser-specific background behavior | Background-running copy says the user must quit `Chrome`, although ScriptCat supports multiple browsers. | Confirm implementation behavior, then use `the browser` unless the setting is Chrome-specific. | `enable_background.description` |
 
 ## Preferred Vocabulary
@@ -108,15 +98,3 @@ For new `en-US` strings in the corresponding context, prefer these forms:
 | `regular expression` / `regex` | vague `condition` when regex syntax is accepted |
 | `Storage API` | renamed API terminology |
 | `@require`, `@resource`, `@match`, `@exclude`, `@grant`, `@connect` | translated or misspelled metadata identifiers |
-
-## Checklist for AI and Contributors
-
-When adding or editing English copy:
-
-1. Confirm the target locale is `en-US` and consult this guide plus adjacent existing UI strings.
-2. Use the product and feature terms for the same ScriptCat concept; do not merge script types based on similar wording.
-3. For context-sensitive terms, check actual behavior, control type, and neighboring text before editing.
-4. Preserve technical terms, product capitalization, metadata identifiers, tags, interpolation values, and URLs.
-5. Treat `en-US` as source copy for other locales: do not introduce awkward grammar, noun/verb ambiguity, or untranslated type distinctions.
-6. Address review targets only with a scoped change that also checks related notifications, tooltips, and labels.
-7. Before delivery, search newly edited English text for inconsistent type naming, `Subscribe` used as a noun, browser tabs called tags, and modified identifiers.
