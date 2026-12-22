@@ -28,7 +28,8 @@ export type RegisteredUserScriptWithJsCode = RequireField<chrome.userScripts.Reg
 export function getRunAt(runAts: string[]): chrome.extensionTypes.RunAt {
   // 没有 run-at 时为 undefined. Fallback 至 document_idle
   const runAt = runAts[0] as string | undefined;
-  if (runAt === "document-start") {
+  if (runAt === "document-start" || runAt === "document-body") {
+    // 浏览器没有对应 document-body 的时机：尽早注入，再由 ScriptExecutor 的 waitBody 等到 body 出现才执行
     return "document_start";
   } else if (runAt === "document-end") {
     return "document_end";
@@ -237,8 +238,11 @@ export function getUserScriptRegister(scriptMatchInfo: ScriptMatchInfo) {
     registerScript.world = "USER_SCRIPT";
   }
 
-  if (scriptMatchInfo.metadata["run-at"]) {
-    registerScript.runAt = getRunAt(scriptMatchInfo.metadata["run-at"]);
+  const runAts = scriptMatchInfo.metadata["run-at"];
+  if (runAts) {
+    // @unwrap 脚本注入即执行，不经过 waitBody，提前注入会让它在 body 出现前运行
+    const cannotWaitBody = runAts[0] === "document-body" && isScriptletUnwrap(scriptMatchInfo.metadata);
+    registerScript.runAt = cannotWaitBody ? "document_idle" : getRunAt(runAts);
   }
 
   return {

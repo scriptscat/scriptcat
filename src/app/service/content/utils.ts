@@ -31,28 +31,30 @@ export const waitBody = (callback: () => void) => {
     return;
   }
 
-  let handler: ((this: Document, ev: Event) => void) | null = function () {
+  // Chrome 127 起移除了 DOMNodeInserted 等 mutation event，只能用 MutationObserver 才能在 body 出现时立即得知
+  let observer: MutationObserver | null = null;
+
+  const handler = function (this: Document) {
     // 通常只需等待 body 就绪
     // 兼容少数页面在加载过程中替换 document 的情况
-    if (this.body || document !== this) {
-      // 确保只清理一次，防止因页面代码骑劫使移除失败后反复触发
-      if (handler !== null) {
-        this.removeEventListener("load", handler, false);
-        this.removeEventListener("DOMNodeInserted", handler, false);
-        this.removeEventListener("DOMContentLoaded", handler, false);
-        handler = null; // 释放引用，便于 GC
+    // 确保只清理一次，防止因页面代码骑劫使移除失败后反复触发
+    if (observer !== null && (this.body || document !== this)) {
+      this.removeEventListener("load", handler, false);
+      this.removeEventListener("DOMContentLoaded", handler, false);
+      observer.disconnect();
+      observer = null; // 释放引用，便于 GC
 
-        // 兼容 document 被替换时重新执行
-        waitBody(callback);
-      }
+      // 兼容 document 被替换时重新执行
+      waitBody(callback);
     }
   };
 
   // 注意：避免使用 EventListenerObject
   // 某些页面会 hook 事件 API，导致EventListenerObject的监听器或会失灵
   doc.addEventListener("load", handler, false);
-  doc.addEventListener("DOMNodeInserted", handler, false);
   doc.addEventListener("DOMContentLoaded", handler, false);
+  observer = new MutationObserver(handler.bind(doc));
+  observer.observe(doc, { childList: true, subtree: true });
 
   doc = null; // 释放引用，便于 GC
 };
