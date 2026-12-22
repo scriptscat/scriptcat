@@ -76,11 +76,9 @@ For a material behavior, configuration, security, performance, compatibility, pe
 6. acceptance evidence; and
 7. the remaining limitation or risk.
 
-Judge the depth of the explanation by what could change for a caller or user. A one-line permission change
-may need the full chain. A wording correction usually needs only the correction and its check. When the
-impact is unclear, identify the affected boundary and explain which evidence settles the question. For a
-non-trivial design choice, explain why doing nothing or a smaller alternative was rejected and what would
-reopen the decision.
+Scale this chain to what could change for a caller or user, not to diff size: a one-line permission change may
+need all of it, while a wording correction needs only the correction and its check. For a non-trivial design
+choice, explain why doing nothing or a smaller alternative was rejected and what would reopen the decision.
 
 Keep these roles separate:
 
@@ -91,10 +89,8 @@ Keep these roles separate:
 
 An issue or PR does not by itself prove that a bug exists, that a remedy is necessary, that a change is correct, or that external publication or residual-risk acceptance is authorized.
 
-If a proposal conflicts with a rule, check the owning guide for an applicable exception. When an authorized
-owner explicitly accepts a deviation, record the affected rule, the scope of that decision and the remaining
-risk where reviewers can see it. Keep the decision separate from verification results. Silence or a repeated
-request alone establishes neither an exception nor acceptance of risk.
+When an authorized owner accepts a deviation from a rule, record the rule, the scope of the decision and the
+remaining risk in the PR, separately from verification results. Silence or a repeated request is not acceptance.
 
 Consider risk for every material change. Use an explicit limitation or rollback paragraph when the change affects shared APIs, persistence, permissions, security/privacy, browser compatibility, cross-context messaging, asynchronous lifecycle, or release/build behavior. Identify residual risk and the decision owner; do not claim that a significant residual risk has been accepted without that owner's decision.
 
@@ -154,17 +150,15 @@ For non-trivial changes, make the description useful for review:
 
 ### Reviewing a revised patch
 
-Start with the [current base and head](#scope-claims-and-final-diff-evidence). Inspect every changed file.
-When several paths implement the same behavior, group them by contract and name the path you checked
-directly. Explain which paths share that reasoning and check separately wherever ownership, timing or
-failure handling differs. For example, after checking a saved value in storage, verify separately that
-an already open view receives the update if the contract promises live refresh.
+Rebind to the [current base and head](#scope-claims-and-final-diff-evidence) first. When several paths implement
+the same behavior, name the path you checked directly and which paths share that reasoning; check separately
+wherever ownership, timing or failure handling differs. For example, a value saved correctly in storage does not
+show that an already open view receives the update.
 
-For each actionable finding, give the current location, a reachable trigger, its consequence and the
-expected behavior. On re-review, follow the trigger through the revised code even if the original line
-moved. State what still reproduces, what narrowed, what was fixed and what no longer applies, with the
-evidence for each change in status. Keep new findings separate. If a check is blocked, say what would
-settle it. A resolved conversation alone cannot establish a fix.
+For each actionable finding, give the current location, a reachable trigger, its consequence and the expected
+behavior. On re-review, follow the trigger through the revised code even if the original line moved, and state
+with evidence whether it still reproduces, narrowed, was fixed or no longer applies. List new findings
+separately. A resolved conversation alone does not establish a fix.
 
 ## Documentation-only PRs
 

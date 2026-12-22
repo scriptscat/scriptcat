@@ -104,18 +104,17 @@ tautology.
 ### Establishing the cause of a reported bug
 
 Before changing the implementation, capture a reproduction or establish equivalent causal proof under
-the [engineering principles](../../AGENTS.md#engineering-principles). For a causal proof, show the full path.
-Identify a reachable input or event order, trace it through the current code to the observable failure,
-and cite the contract it violates. Check guards and recovery paths that could prevent that outcome.
-If a necessary premise is still conjecture, report what remains unknown and investigate before fixing.
+the [engineering principles](../../AGENTS.md#engineering-principles). A causal proof traces a reachable input or
+event order through the current code to the observable failure, cites the contract it violates, and rules out
+the guards and recovery paths that could prevent it. If a necessary premise is still conjecture, keep
+investigating instead of fixing.
 
 For example, suppose selecting A then B sometimes leaves A's details on screen. Check that the requests
 can overlap and that A's handler can still write after B completes. In the test, resolve B first, then A,
 and assert that B's details remain visible. A fixed delay cannot establish that order.
 
-Write the smallest failing test for the confirmed cause unless a [TDD exception](#when-tdd-doesnt-apply)
-applies. Recheck the same trigger after the fix. Where the contract depends on the browser or another
-process, follow [verification.md](../verification.md) and report any unobserved boundary explicitly.
+Then write the smallest failing test for the confirmed cause unless a [TDD exception](#when-tdd-doesnt-apply)
+applies, and recheck the same trigger after the fix.
 
 ### Choosing a test boundary
 

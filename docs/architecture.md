@@ -232,11 +232,10 @@ this.mq.subscribe<TDeleteScript[]>("deleteScripts", async (data) => {
 
 ### Streaming and disconnects
 
-For a [`MessageConnect`](../packages/message/types.ts) exchange, decide which side closes the connection
-and how each side handles cancellation, disconnect and late messages. If work must survive a Service
-Worker restart, recover its state from the owner before retrying a mutation. Losing the reply leaves the
-outcome unknown. For example, if a save disconnects after dispatch, check whether it committed before
-resending it. Discard late progress from a previous attempt when a replacement takes over.
+For a [`MessageConnect`](../packages/message/types.ts) exchange, decide which side closes the connection and how
+each side handles cancellation, disconnect and late messages. Losing the reply leaves the outcome unknown: if a
+save disconnects after dispatch, check with the owner whether it committed before resending it. When a new
+attempt replaces an old one, discard late progress from the old one.
 
 ### Testing the bus
 

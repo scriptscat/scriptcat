@@ -69,31 +69,32 @@ Script list and Logger can hold thousands of rows. Keep large lists responsive: 
 
 ### Sortable lists and drag handles
 
-Separate the order of the items from the data each row displays. A refresh can change a label or enabled
-state without changing the order. A reorder can change positions without changing any labels.
+A refresh can change a row's data without changing the order, and a reorder can change positions without
+changing any data. Handle the two separately.
 
-- In a dnd-kit list, keep sensor options, modifiers and callbacks stable while their inputs are unchanged.
-  Give `SortableContext` the IDs in rendered order. Reuse that array when the sequence is unchanged, even
-  if the parent replaces the records. Compare the sequence directly or use an unambiguous key. Only join
-  IDs with a delimiter the ID contract excludes. Otherwise `["a,b", "c"]` and `["a", "b,c"]` can both
-  produce `a,b,c` with `join(",")`.
-- Pass changed data immutably. For memoized rows, use the default shallow comparison. Comparing only IDs
-  can leave labels, selection, disabled states or event handlers stale.
-- When the whole list cannot be reordered, render plain rows or cards without `DndContext`,
-  `SortableContext` or per-item sortable hooks. Put the hooks in a sortable wrapper. A single locked item
-  in an otherwise sortable list is a separate case.
-- Attach drag listeners and keyboard semantics to the handle. Keep row actions usable independently.
-  Announce the item and position in the user's language and preserve the original order on cancellation.
+- **Keep dnd-kit inputs stable.** Sensor options, modifiers and callbacks keep their references while their inputs
+  are unchanged. So does the ID array given to `SortableContext`, even if the parent replaces the records. When
+  comparing sequences by key, use an unambiguous one: `["a,b", "c"]` and `["a", "b,c"]` both give `a,b,c` with
+  `join(",")`.
+- **Use the default shallow comparison for memoized rows** and pass changed data immutably. A comparison that
+  skips props can leave labels, selection, disabled states or event handlers stale.
+- **When the whole list cannot be reordered, render plain rows** without `DndContext`, `SortableContext` or
+  per-item sortable hooks. Keep the hooks in a sortable wrapper.
+- **Attach drag listeners and keyboard semantics to the handle**, so row actions stay usable independently.
+  Announce the item and position in the user's language, and restore the original order on cancellation.
 
-Check an unchanged refresh, a single changed item and a real reorder separately. Verify both the displayed
-values and which rows recompute when claiming a rendering improvement. Exercise keyboard pickup, movement,
-drop and cancel, plus touch scrolling and adjacent controls where supported.
+Check an unchanged refresh, a single changed item and a real reorder separately. Exercise keyboard pickup,
+movement, drop and cancel, plus touch scrolling and adjacent controls where supported.
 
-See the Network Rules [table](../../src/pages/options/routes/Tools/NetworkRules/RuleTable.tsx) and
-[cards](../../src/pages/options/routes/Tools/NetworkRules/RuleCards.tsx). The
-[row cost test](../../src/pages/options/routes/Tools/NetworkRules/RowRenderCost.test.tsx) measures work
-with dragging disabled. The [interaction tests](../../src/pages/options/routes/Tools/NetworkRules/DragAccessibility.test.tsx)
-exercise the handles and announcements.
+Follow the Network Rules [table](../../src/pages/options/routes/Tools/NetworkRules/RuleTable.tsx) and
+[cards](../../src/pages/options/routes/Tools/NetworkRules/RuleCards.tsx). Their
+[row cost test](../../src/pages/options/routes/Tools/NetworkRules/RowRenderCost.test.tsx) covers only the
+drag-disabled path; the
+[interaction tests](../../src/pages/options/routes/Tools/NetworkRules/DragAccessibility.test.tsx) cover the
+handles and announcements. The script list
+([desktop](../../src/pages/options/routes/ScriptList/ScriptTable.tsx),
+[mobile](../../src/pages/options/routes/ScriptList/ScriptRowsMobile.tsx)) does not yet follow the stable-input and
+handle-semantics rules, so do not copy its drag wiring.
 
 ### Text expansion (i18n)
 
