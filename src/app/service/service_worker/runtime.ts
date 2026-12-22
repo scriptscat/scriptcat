@@ -50,7 +50,7 @@ import { type SystemConfig } from "@App/pkg/config/config";
 import { type ResourceService } from "./resource";
 import { type LocalStorageDAO } from "@App/app/repo/localStorage";
 import Logger from "@App/app/logger/logger";
-import type { GMInfoEnv, ValueUpdateDataEncoded } from "../content/types";
+import type { PageEnvInfo, ValueUpdateDataEncoded } from "../content/types";
 import { initLocalesPromise, localePath } from "@App/locales/locales";
 import { DocumentationSite } from "@App/app/const";
 import {
@@ -126,7 +126,7 @@ export type TTabInfo = {
 export type TScriptsForTab = {
   injectScriptList: TScriptInfo[];
   contentScriptList: TScriptInfo[];
-  envInfo: GMInfoEnv;
+  envInfo: PageEnvInfo;
   scriptmenus: ScriptMenu[];
 } | null;
 
@@ -1700,11 +1700,10 @@ export class RuntimeService {
       injectScriptList: injectScriptList,
       contentScriptList: contentScriptList,
       envInfo: {
-        sandboxMode: "raw",
         isIncognito: incognito,
         userAgentData: this.userAgentData ?? undefined,
         userLanguage: await this.systemConfig.getLanguage(),
-      } as GMInfoEnv,
+      },
       scriptmenus,
     } satisfies TScriptsForTab;
   }
