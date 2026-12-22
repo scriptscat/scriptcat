@@ -225,6 +225,47 @@ describe("ValueUpdateDelivery Port 断开", () => {
   });
 });
 
+describe("ValueUpdateDelivery 登记收敛到仍在显示的 document", () => {
+  it("快速跳转时，旧 document 迟到的查询结果不覆盖新 document 的登记", async () => {
+    const delivery = new ValueUpdateDelivery();
+    delivery.resetTab(1);
+    const finishOld = delivery.beginLoad({ tabId: 1, frameId: 0, documentId: "old-doc" });
+    delivery.resetTab(1);
+    const finishNew = delivery.beginLoad({ tabId: 1, frameId: 0, documentId: "new-doc" });
+    finishNew(["s1"]);
+    finishOld(["s2"]);
+
+    await delivery.push(update("s1"));
+
+    expect(delivered()).toEqual([[1, "new-doc", "s1"]]);
+  });
+
+  it("bfcache 还原先于旧 Port 的断开到达时，迟到的断开不移除还原后的登记", async () => {
+    const delivery = new ValueUpdateDelivery();
+    delivery.register(target(1, 0), ["s1"]);
+    await delivery.push(update("s1", undefined, "a"));
+    const stale = portOf("doc-0");
+    await delivery.restoreDocument(target(1, 0), ["s1"]);
+
+    await delivery.push(update("s1", undefined, "b"));
+    stale.closeFromPage();
+    await delivery.push(update("s1", undefined, "c"));
+
+    expect(ports.map((p) => p.sent.filter((m) => m.data).map((m) => m.data!.id))).toEqual([["a"], ["b", "c"]]);
+  });
+
+  it("快照与值更新走同一个 Port，按发出顺序到达", async () => {
+    const delivery = new ValueUpdateDelivery();
+    await delivery.restoreDocument(target(1, 0), ["s1"]);
+
+    await delivery.sendSnapshot(target(1, 0), { uuid: "u", storageName: "s1", value: { k: 1 } });
+    await delivery.push(update("s1"));
+
+    expect(ports).toHaveLength(1);
+    expect(ports[0].sent.slice(1).map((m) => m.action)).toEqual(["runtime/valueSnapshot", "runtime/valueUpdate"]);
+  });
+});
+
 // 扩展消息上限 64 MiB：每条更新都带新旧值，单条也可能超限，此时 postMessage 同步抛出，Port 本身仍然可用
 describe("ValueUpdateDelivery 消息被拒", () => {
   it("单条更新超过上限被拒时只跳过这一条，后续更新照常从同一个 Port 送达", async () => {

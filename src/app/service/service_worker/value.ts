@@ -76,6 +76,16 @@ export class ValueService {
     return this.getScriptValueDetails(script).then((res) => res[0]);
   }
 
+  /**
+   * 在该 storageName 的写入队列里取当前值并交付，交付完成前不处理后续写入：
+   * 之后的写入一定晚于这份快照推送，页面不会被快照覆盖回旧值。
+   */
+  deliverCurrentValue(script: Script, deliver: (value: Record<string, any>) => Promise<void>): Promise<void> {
+    return stackAsyncTask(`${CACHE_KEY_SET_VALUE}${getStorageName(script)}`, async () =>
+      deliver(await this.getScriptValue(script))
+    );
+  }
+
   async pushValueUpdate<T extends ValueUpdateDataEncoded>(script: Script, sendData: T) {
     return this.runtime!.pushValueUpdate(script, sendData);
   }

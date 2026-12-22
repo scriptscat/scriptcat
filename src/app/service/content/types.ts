@@ -4,6 +4,13 @@ export type ScriptFunc = (named: { [key: string]: any } | undefined, scriptName:
 
 // exec_script.ts
 
+/** 脚本当前的全部值：bfcache 还原后 SW 用它补上页面错过的更新 */
+export type ValueSnapshot = {
+  uuid: string;
+  storageName: string;
+  value: Record<string, unknown>;
+};
+
 export type ValueUpdateSender = {
   runFlag: string;
   tabId?: number;

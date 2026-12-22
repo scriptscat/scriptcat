@@ -3,8 +3,8 @@ import Logger from "@App/app/logger/logger";
 import { cacheInstance } from "@App/app/cache";
 import { CACHE_KEY_VALUE_UPDATE_TARGETS } from "@App/app/cache_key";
 import { ExtensionContentMessageSend } from "@Packages/message/extension_message";
-import type { MessageConnect } from "@Packages/message/types";
-import type { ValueUpdateDataEncoded } from "../content/types";
+import type { MessageConnect, TMessage } from "@Packages/message/types";
+import type { ValueSnapshot, ValueUpdateDataEncoded } from "../content/types";
 
 export type ValueUpdateTarget = { tabId: number; frameId: number; documentId?: string };
 
@@ -16,9 +16,10 @@ const runs = (frame: FrameRecord, storageName: string) =>
 // 持久化形状：frameId → 该 frame 当前 document 运行的 storageName
 type PersistedTab = Record<string, FrameRecord>;
 
-// SW 打开 Port 时的首条消息，按 action 路由到 scripting 的处理器；之后每条消息带一个值更新
+// SW 打开 Port 时的首条消息，按 action 路由到 scripting 的处理器；之后每条消息带一个值更新或一份值快照
 const CONNECT_ACTION = "scripting/runtime/valueUpdates";
 const UPDATE_ACTION = "runtime/valueUpdate";
+const SNAPSHOT_ACTION = "runtime/valueSnapshot";
 
 const portKey = (target: ValueUpdateTarget) => `${target.tabId}:${target.documentId ?? `frame:${target.frameId}`}`;
 
@@ -72,6 +73,40 @@ export class ValueUpdateDelivery {
   }
 
   /**
+   * pageLoad 到达：查询脚本期间先接收所有更新，返回的函数在查完后登记实际运行的 storageName。
+   * 期间该 frame 可能已跳到新页面并完成登记，迟到的旧结果不能覆盖它，否则新页面再也收不到更新。
+   */
+  beginLoad(target: ValueUpdateTarget) {
+    this.register(target, null);
+    const pending = this.tabs.get(target.tabId)!.get(target.frameId);
+    return (storageNames: string[]) => {
+      const current = this.tabs.get(target.tabId)?.get(target.frameId);
+      if (current && current !== pending) return;
+      this.register(target, storageNames);
+    };
+  }
+
+  /**
+   * bfcache 还原：重新登记，并弃用离开前的 Port。它已随页面进入 bfcache 失效，
+   * 但断开事件可能晚于还原到达，届时不能再移除这次登记（见 open 里的 onDisconnect）。
+   */
+  restoreDocument(target: ValueUpdateTarget, storageNames: string[]) {
+    const key = portKey(target);
+    const stale = this.ports.get(key);
+    this.ports.delete(key);
+    stale?.then(
+      (con) => con.disconnect(true),
+      // 打开失败已在 open 里记录
+      () => undefined
+    );
+    this.register(target, storageNames);
+  }
+
+  sendSnapshot(target: ValueUpdateTarget, data: ValueSnapshot) {
+    return this.send(target, { action: SNAPSHOT_ACTION, data }, data.storageName);
+  }
+
+  /**
    * 顶层 frame 开始载入新页面：旧页面的 document 都已不在。
    * 必须在 pageLoad 到达时同步调用，之后才到达的子 frame 登记才不会被一并清掉。
    */
@@ -101,20 +136,22 @@ export class ValueUpdateDelivery {
       const key = portKey(target);
       if (!targets.has(key)) targets.set(key, target);
     }
-    await Promise.all([...targets.values()].map((target) => this.send(target, data)));
+    await Promise.all(
+      [...targets.values()].map((target) => this.send(target, { action: UPDATE_ACTION, data }, data.storageName))
+    );
   }
 
-  private send(target: ValueUpdateTarget, data: ValueUpdateDataEncoded) {
+  private send(target: ValueUpdateTarget, message: TMessage, storageName: string) {
     const port = this.ports.get(portKey(target)) ?? this.open(target);
     return port.then(
       (con) => {
         try {
-          con.sendMessage({ action: UPDATE_ACTION, data });
+          con.sendMessage(message);
         } catch (e) {
           // 实测为消息超过 64 MiB 上限（每条更新都带新旧值）。Port 本身仍可用，只能放弃这一条
           this.logger.error(
             "value update rejected by port",
-            { tabId: target.tabId, frameId: target.frameId, storageName: data.storageName },
+            { tabId: target.tabId, frameId: target.frameId, storageName, action: message.action },
             Logger.E(e)
           );
         }
@@ -135,8 +172,10 @@ export class ValueUpdateDelivery {
     port.then(
       (con) =>
         con.onDisconnect(() => {
-          // document 已销毁或进入 bfcache；SW 被回收时连同这里的状态一起消失
-          if (this.ports.get(key) === port) this.ports.delete(key);
+          // document 已销毁或进入 bfcache；SW 被回收时连同这里的状态一起消失。
+          // 已被弃用的 Port（bfcache 已还原）迟到的断开与当前登记无关
+          if (this.ports.get(key) !== port) return;
+          this.ports.delete(key);
           this.dropDocument(target);
         }),
       (e) => {

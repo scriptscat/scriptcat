@@ -1613,6 +1613,66 @@ describe("值更新按 pageLoad / pageShow 登记的 document 投递", () => {
   });
 });
 
+describe("pageShow 把 bfcache 期间错过的值补给还原的页面", () => {
+  const sender = new SenderRuntime({
+    id: "scriptcat-test",
+    url: "https://www.example.com/page",
+    frameId: 0,
+    documentId: "restored",
+    tab: { id: 11, incognito: false },
+  } as chrome.runtime.MessageSender);
+  let sent: { action?: string; data?: unknown }[];
+  let originalConnect: typeof chrome.tabs.connect;
+
+  beforeEach(() => {
+    sent = [];
+    originalConnect = chrome.tabs.connect;
+    chrome.tabs.connect = vi.fn(() => ({
+      postMessage: (msg: (typeof sent)[number]) => sent.push(msg),
+      onMessage: { addListener: () => {}, removeListener: () => {} },
+      onDisconnect: { addListener: () => {}, removeListener: () => {} },
+      disconnect: () => {},
+    })) as unknown as typeof chrome.tabs.connect;
+  });
+
+  afterEach(() => {
+    chrome.tabs.connect = originalConnect;
+  });
+
+  const setup = (deliverCurrentValue: ValueService["deliverCurrentValue"]) => {
+    const ctx = _createRuntimeContext();
+    const scripts = [_createMockScript({ uuid: "u1" }), _createMockScript({ uuid: "u2" })];
+    ctx.mockScriptDAO.gets.mockResolvedValue([scripts[0], undefined, scripts[1]]);
+    (ctx.runtime as unknown as { value: Partial<ValueService> }).value = { deliverCurrentValue };
+    return ctx;
+  };
+
+  it("按脚本推送当前值；已删除的脚本跳过", async () => {
+    const { runtime, mockScriptDAO } = setup(async (script, deliver) => deliver({ from: script.uuid }));
+
+    await runtime.pageShow({ storageNames: ["u1", "u2"], uuids: ["u1", "gone", "u2"] }, sender);
+
+    expect(mockScriptDAO.gets).toHaveBeenCalledWith(["u1", "gone", "u2"]);
+    expect(sent.filter((m) => m.action === "runtime/valueSnapshot").map((m) => m.data)).toEqual([
+      { uuid: "u1", storageName: "u1", value: { from: "u1" } },
+      { uuid: "u2", storageName: "u2", value: { from: "u2" } },
+    ]);
+  });
+
+  it("一个脚本取值失败不影响其他脚本", async () => {
+    const { runtime } = setup(async (script, deliver) => {
+      if (script.uuid === "u1") throw new Error("read failed");
+      await deliver({ ok: true });
+    });
+
+    await runtime.pageShow({ storageNames: ["u1", "u2"], uuids: ["u1", "gone", "u2"] }, sender);
+
+    expect(sent.filter((m) => m.action === "runtime/valueSnapshot").map((m) => m.data)).toEqual([
+      { uuid: "u2", storageName: "u2", value: { ok: true } },
+    ]);
+  });
+});
+
 describe("registerUserscripts 注册健康检查", () => {
   let runtime: RuntimeService;
   let originalScripting: unknown;

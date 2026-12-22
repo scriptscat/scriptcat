@@ -32,7 +32,7 @@ import { cacheInstance } from "@App/app/cache";
 import { UrlMatch } from "@App/pkg/utils/match";
 import { stackAsyncTask } from "@App/pkg/utils/async_queue";
 import { ExtensionContentMessageSend } from "@Packages/message/extension_message";
-import { ValueUpdateDelivery } from "./value_delivery";
+import { ValueUpdateDelivery, type ValueUpdateTarget } from "./value_delivery";
 import { sendMessage } from "@Packages/message/client";
 import type { CompileScriptCodeResource } from "../content/utils";
 import {
@@ -1272,12 +1272,12 @@ export class RuntimeService {
     // 必须在第一个 await 之前：新页面子 frame 的 pageLoad 可能先于顶层 frame 完成，
     // 若等顶层查完脚本再清，就会把它们一并清掉
     if (target && !frameId) this.valueDelivery.resetTab(target.tabId);
-    if (target) this.valueDelivery.register(target, null);
+    const finishLoad = target && this.valueDelivery.beginLoad(target);
     const res = await this.getScriptsForTab({ url, tabId, frameId, incognito });
-    if (target) {
+    if (finishLoad) {
       // 与 scripting 计算 activeStorageNames 的口径一致；没有脚本的 frame 也要登记，结束上面「查询中、全部投递」的状态
       const storageNames = res ? [...res.injectScriptList, ...res.contentScriptList].map(getStorageName) : [];
-      this.valueDelivery.register(target, storageNames);
+      finishLoad(storageNames);
     }
 
     // 页面可能不属于任何标签页（sender.tab 缺失或为 TAB_ID_NONE），脚本照常下发，但不能记运行计数：
@@ -1307,25 +1307,44 @@ export class RuntimeService {
   /**
    * bfcache 还原：文档连同里面已注入的脚本被整体恢复，content script 不会重新执行，
    * 因此不会再走 pageLoad。这里重新广播一次「本页扩展触及得到」，并按 scripting 上报的
-   * storageName 重新登记值更新投递（离开时已被新页面的 pageLoad 清掉）。
+   * storageName 重新登记值更新投递（离开时已被新页面的 pageLoad 清掉），再补发各脚本的当前值：
+   * bfcache 期间的更新送不到页面，不补的话页面会一直停在旧值，并用旧值覆盖别处的写入。
    * 绝不能顺带重放脚本——脚本本来就还在页面里跑着。
    */
-  async pageShow(params: { storageNames?: string[] } | undefined, sender: IGetSender) {
+  async pageShow(params: { storageNames?: string[]; uuids?: string[] } | undefined, sender: IGetSender) {
     const chromeSender = sender.getSender();
     const url = chromeSender?.url;
     if (!url) return;
     const tabId = chromeSender.tab?.id;
-    if (tabId !== undefined && tabId > 0 && params?.storageNames?.length) {
-      this.valueDelivery.register(
-        { tabId, frameId: chromeSender.frameId ?? 0, documentId: chromeSender.documentId },
-        params.storageNames
-      );
-    }
+    const target =
+      tabId !== undefined && tabId > 0 && params?.storageNames?.length
+        ? { tabId, frameId: chromeSender.frameId ?? 0, documentId: chromeSender.documentId }
+        : null;
+    // 先登记再取值：登记之后保存的更新会推送，之前保存的已包含在补发的值里
+    if (target) this.valueDelivery.restoreDocument(target, params!.storageNames!);
     this.mq.emit<TPopupPageRestoreInfo>("popupPageRestored", {
       tabId: tabId || -1,
       frameId: chromeSender.frameId,
       url,
     });
+    if (target && params!.uuids?.length) await this.sendCurrentValues(target, params!.uuids);
+  }
+
+  private async sendCurrentValues(target: ValueUpdateTarget, uuids: string[]) {
+    const scripts = await this.scriptDAO.gets(uuids);
+    await Promise.all(
+      scripts.map(async (script) => {
+        if (!script) return;
+        const storageName = getStorageName(script);
+        try {
+          await this.value.deliverCurrentValue(script, (value) =>
+            this.valueDelivery.sendSnapshot(target, { uuid: script.uuid, storageName, value })
+          );
+        } catch (e) {
+          this.logger.error("send current values failed", { uuid: script.uuid, storageName }, Logger.E(e));
+        }
+      })
+    );
   }
 
   private shouldSkipPageLoadScript(

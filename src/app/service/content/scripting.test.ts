@@ -29,8 +29,8 @@ const connectFromServiceWorker = (ext: ReturnType<typeof createServer>) => {
     onDisconnect: vi.fn(),
   } as MessageConnect;
   ext.handlers.get("runtime/valueUpdates")!(undefined, { getConnect: () => con } as unknown as IGetSender);
-  return (data: ValueUpdateDataEncoded) => {
-    for (const fn of listeners) fn({ action: "runtime/valueUpdate", data });
+  return (data: unknown, action = "runtime/valueUpdate") => {
+    for (const fn of listeners) fn({ action, data });
   };
 };
 
@@ -133,6 +133,24 @@ describe("ScriptingRuntime 值更新投递", () => {
   });
 });
 
+describe("ScriptingRuntime 值快照", () => {
+  it("值快照只转发给运行该脚本的一侧", async () => {
+    const { runtime, ext, toContent, toInject } = setup(loadedPage);
+    runtime.pageLoad();
+    await vi.waitFor(() => expect(actionsOf(toInject.sendMessage)).toContain("inject/pageLoad"));
+    toContent.sendMessage.mockClear();
+    toInject.sendMessage.mockClear();
+    const snapshot = { uuid: "a", storageName: "page-store", value: { k: 1 } };
+
+    connectFromServiceWorker(ext)(snapshot, "runtime/valueSnapshot");
+
+    expect(toInject.sendMessage.mock.calls.map(([msg]) => msg)).toEqual([
+      { action: "inject/runtime/valueSnapshot", data: snapshot },
+    ]);
+    expect(toContent.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
 describe("ScriptingRuntime bfcache 还原上报", () => {
   const pageShowCalls = (toExt: ReturnType<typeof vi.fn>) =>
     toExt.mock.calls.filter(([msg]) => msg.action.endsWith("/pageShow")).map(([msg]) => msg.data);
@@ -145,7 +163,7 @@ describe("ScriptingRuntime bfcache 还原上报", () => {
   it.each([
     ["顶层 frame", true],
     ["子 frame", false],
-  ])("%s 运行着脚本时，pageShow 带上它运行的 storageName", async (_label, isTop) => {
+  ])("%s 运行着脚本时，pageShow 带上它运行的 storageName 与脚本", async (_label, isTop) => {
     if (!isTop) vi.spyOn(window, "top", "get").mockReturnValue({} as Window);
     const { runtime, toExt, toInject } = setup(loadedPage);
     runtime.pageLoad();
@@ -153,7 +171,7 @@ describe("ScriptingRuntime bfcache 还原上报", () => {
 
     window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
 
-    expect(pageShowCalls(toExt)).toEqual([{ storageNames: ["page-store", "content-store"] }]);
+    expect(pageShowCalls(toExt)).toEqual([{ storageNames: ["page-store", "content-store"], uuids: ["a", "b"] }]);
   });
 
   it("子 frame 没有运行脚本时不上报；顶层 frame 仍要上报（Popup 据此判断本页扩展触及得到）", async () => {
@@ -168,7 +186,7 @@ describe("ScriptingRuntime bfcache 还原上报", () => {
     window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
 
     expect(pageShowCalls(sub.toExt)).toEqual([]);
-    expect(pageShowCalls(top.toExt)).toEqual([{ storageNames: [] }]);
+    expect(pageShowCalls(top.toExt)).toEqual([{ storageNames: [], uuids: [] }]);
   });
 
   it("普通的 pageshow（非 bfcache 还原）不上报", async () => {

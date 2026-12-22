@@ -2,7 +2,7 @@ import type { Message } from "@Packages/message/types";
 import { getStorageName } from "@App/pkg/utils/utils";
 import type { EmitEventRequest } from "../service_worker/types";
 import ExecScript from "./exec_script";
-import type { GMInfoEnv, ScriptFunc, ValueUpdateDataEncoded } from "./types";
+import type { GMInfoEnv, ScriptFunc, ValueSnapshot, ValueUpdateDataEncoded } from "./types";
 import { addStyleSheet, definePropertyListener, waitBody } from "./utils";
 import type { ScriptLoadInfo, TScriptInfo } from "@App/app/repo/scripts";
 import { DefinedFlags } from "../service_worker/runtime.consts";
@@ -69,6 +69,10 @@ export class ScriptExecutor {
         else script.value[key] = value;
       }
     }
+  }
+
+  valueSnapshot({ uuid, value }: ValueSnapshot) {
+    this.execScriptMap.get(uuid)?.valueSnapshot(value);
   }
 
   startScripts(scripts: TScriptInfo[], envInfo: GMInfoEnv) {
