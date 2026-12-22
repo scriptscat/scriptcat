@@ -78,14 +78,15 @@ export class LLMClient {
 
         if (!response.ok) {
           const errorText = await response.text().catch(() => "");
-          let errorMessage = `API error: ${response.status}`;
+          let detail: string;
           try {
             const errorJson = JSON.parse(errorText);
-            errorMessage = errorJson.error?.message || errorJson.message || errorMessage;
+            detail = errorJson.error?.message || errorJson.message || "";
           } catch {
-            if (errorText) errorMessage += ` - ${errorText.slice(0, 200)}`;
+            detail = errorText.slice(0, 200);
           }
-          throw new Error(errorMessage);
+          // 状态码前缀不可省：下方的重试判断和 classifyErrorCode 都从文案里取状态码
+          throw new Error(`API error: ${response.status}${detail ? ` - ${detail}` : ""}`);
         }
 
         if (!response.body) {

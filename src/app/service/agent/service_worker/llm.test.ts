@@ -179,6 +179,38 @@ describe("callLLM 流式响应解析", () => {
     expect(errorEvents[0].errorCode).toBe("auth");
   });
 
+  it("API 错误响应（HTTP 401，JSON body）：不重试，保留 provider 的错误说明并归类为 auth", async () => {
+    const { service, mockRepo } = createTestService();
+    const { sender, sentMessages } = createMockSender();
+
+    mockRepo.listConversations.mockResolvedValue([BASE_CONV]);
+    mockRepo.getMessages.mockResolvedValue([]);
+
+    fetchSpy.mockResolvedValue({
+      ok: false,
+      status: 401,
+      text: async () => JSON.stringify({ error: { message: "Incorrect API key provided" } }),
+    } as unknown as Response);
+
+    // 误入重试循环时会停在 10s 的等待里；用假定时器推进，让断言而不是用例超时来报告失败
+    vi.useFakeTimers();
+    try {
+      const chat = (service as any).handleConversationChat({ conversationId: "conv-1", message: "hi" }, sender);
+      await vi.advanceTimersByTimeAsync(90_000);
+      await chat;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const events = sentMessages.map((m) => m.data);
+    expect(events.filter((e: any) => e.type === "retry")).toHaveLength(0);
+    const errorEvents = events.filter((e: any) => e.type === "error");
+    expect(errorEvents).toHaveLength(1);
+    expect(errorEvents[0].errorCode).toBe("auth");
+    expect(errorEvents[0].message).toContain("Incorrect API key provided");
+  });
+
   it("API 错误响应（HTTP 429）：应进入重试循环，第二次成功", async () => {
     vi.useFakeTimers();
 
