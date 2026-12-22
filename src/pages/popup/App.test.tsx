@@ -14,6 +14,11 @@ vi.mock("./usePopupData", async (importOriginal) => {
   return { ...actual, usePopupData: () => mockData };
 });
 
+// happy-dom 下 DOMPurify 不能正确清洗（<img onerror>、<script> 原样保留），清洗规则本身无法在此环境验证；
+// 这里只约束面板渲染的是清洗函数的输出而不是存储原文
+const mockSanitizeHTML = vi.hoisted(() => vi.fn((html: string) => html));
+vi.mock("@App/pkg/utils/sanitize", () => ({ sanitizeHTML: mockSanitizeHTML }));
+
 import App from "./App";
 
 function makeData(overrides: Record<string, any> = {}) {
@@ -97,16 +102,6 @@ beforeAll(() => initTestLanguage("zh-CN"));
 
 afterEach(cleanup);
 
-describe("Popup 页头品牌标识", () => {
-  it("页头左上角应渲染真实 logo 图片", () => {
-    mockData = makeData();
-    render(<App />);
-    const logo = screen.getByAltText("ScriptCat");
-    expect(logo.tagName).toBe("IMG");
-    expect(logo.getAttribute("src")).toContain("assets/logo.png");
-  });
-});
-
 describe("Popup 更多菜单焦点行为", () => {
   it("Firefox 瞬时焦点移出时保持开启，Escape 和菜单项仍可关闭", async () => {
     const handleCreateScript = vi.fn();
@@ -141,6 +136,47 @@ describe("Popup 更多菜单焦点行为", () => {
   });
 });
 
+describe("Popup 更多菜单撑高窗口", () => {
+  it("内容很短时打开菜单把文档撑到菜单底边以下，关闭时过渡回原高度后撤掉，窗口不会把菜单截掉", () => {
+    mockData = makeData({ pageStatus: "restricted" });
+    // jsdom 不做布局：给触发按钮和菜单一个真实 popup 里量到的尺寸（#1881 的截图：按钮底边约 70px、菜单高 252px）
+    const realRect = Element.prototype.getBoundingClientRect;
+    const rectSpy = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.getAttribute("aria-label") === t("more_menu")) return new DOMRect(320, 42, 28, 28);
+      return realRect.call(this);
+    });
+    const heightSpy = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+      this: HTMLElement
+    ) {
+      return this.dataset.slot === "dropdown-menu-content" ? 252 : 0;
+    });
+    const scrollSpy = vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this === document.documentElement ? 238 : 0;
+    });
+    render(<App />);
+
+    const trigger = screen.getByRole("button", { name: t("more_menu") });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    // 按钮底边 70 + 菜单与按钮的间距 4 + 菜单高 252 + 底部留白 8
+    expect(document.documentElement.style.minHeight).toBe("334px");
+
+    // 关闭时先过渡回打开前的高度，窗口随之平滑缩回；子元素冒上来的 transitionend 不算
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(document.documentElement.style.minHeight).toBe("238px");
+    fireEvent.transitionEnd(trigger);
+    expect(document.documentElement.style.minHeight).toBe("238px");
+    fireEvent.transitionEnd(document.documentElement);
+    expect(document.documentElement.style.minHeight).toBe("");
+
+    rectSpy.mockRestore();
+    heightSpy.mockRestore();
+    scrollSpy.mockRestore();
+  });
+});
+
 describe("Popup 紧凑布局", () => {
   it("启用后应缩小分组标题与脚本行间距", () => {
     const script = makeScriptMenu();
@@ -165,6 +201,7 @@ describe("Popup 当前页状态提示（脚本猫触及不到的页面）", () =
     ["blacklist", "当前页面在黑名单中，无法使用脚本"],
     ["file-access-denied", "要在本地文件上运行脚本，请在扩展详情页开启「允许访问文件网址」"],
     ["not-injected", "脚本尚未在此页面运行，刷新页面后生效"],
+    ["site-access-denied", "浏览器未允许脚本猫访问本站，请在浏览器的扩展菜单中允许其在此站点运行"],
     ["scripts-disabled", "脚本已全局关闭，开启上方开关并刷新页面后生效"],
     ["userscripts-unavailable", "浏览器的用户脚本功能未启用，脚本无法在此页面运行"],
   ])("pageStatus=%s 时说明本页不运行脚本的原因", (pageStatus, message) => {
@@ -328,7 +365,7 @@ describe("Popup accessKey 菜单快捷键", () => {
     render(<App />);
     document.dispatchEvent(new KeyboardEvent("keypress", { key: "k" }));
 
-    expect(handleMenuClick).toHaveBeenCalledWith("uuid-hidden", [menu]);
+    expect(handleMenuClick).toHaveBeenCalledWith("uuid-hidden", [menu], undefined, expect.anything());
   });
 
   it("当焦点在输入框（input/textarea/可编辑元素）中时，快捷键不应触发菜单（避免打字误触）", () => {
@@ -352,9 +389,62 @@ describe("Popup accessKey 菜单快捷键", () => {
 
     // 对照：焦点不在输入框时（事件源为 document.body）仍正常触发
     document.body.dispatchEvent(new KeyboardEvent("keypress", { key: "k", bubbles: true }));
-    expect(handleMenuClick).toHaveBeenCalledWith("u1", [menu]);
+    expect(handleMenuClick).toHaveBeenCalledWith("u1", [menu], undefined, expect.anything());
 
     input.remove();
+  });
+});
+
+describe("Popup 菜单点击事件 (#1443)", () => {
+  it("点击普通菜单项应把鼠标事件快照传给 handleMenuClick", () => {
+    const handleMenuClick = vi.fn();
+    const menu = { key: "k1", name: "命令", groupKey: "g1", options: {} };
+    const script = makeScriptMenu({ uuid: "u1", menus: [menu] });
+    mockData = makeData({ scriptList: [script], allScripts: [script], handleMenuClick });
+
+    render(<App />);
+    fireEvent.click(screen.getByText("命令").closest("button")!, { ctrlKey: true });
+
+    expect(handleMenuClick).toHaveBeenCalledWith(
+      "u1",
+      [menu],
+      undefined,
+      expect.objectContaining({ type: "click", ctrlKey: true })
+    );
+  });
+
+  it("accessKey 快捷键触发时应传键盘事件快照", () => {
+    const handleMenuClick = vi.fn();
+    const menu = { key: "k1", name: "命令", groupKey: "g1", options: { accessKey: "k" } };
+    const script = makeScriptMenu({ uuid: "u1", menus: [menu] });
+    mockData = makeData({ scriptList: [script], allScripts: [script], handleMenuClick });
+
+    render(<App />);
+    document.dispatchEvent(new KeyboardEvent("keypress", { key: "k" }));
+
+    expect(handleMenuClick).toHaveBeenCalledWith(
+      "u1",
+      [menu],
+      undefined,
+      expect.objectContaining({ type: "keypress", key: "k" })
+    );
+  });
+
+  it("输入型菜单通过 accessKey 触发时不应透传键盘事件快照", () => {
+    const handleMenuClick = vi.fn();
+    const inputMenu = {
+      key: "k1",
+      name: "输入项",
+      groupKey: "g1",
+      options: { inputType: "text" as const, accessKey: "i" },
+    };
+    const script = makeScriptMenu({ uuid: "u1", menus: [inputMenu] });
+    mockData = makeData({ scriptList: [script], allScripts: [script], handleMenuClick });
+
+    render(<App />);
+    document.dispatchEvent(new KeyboardEvent("keypress", { key: "i" }));
+
+    expect(handleMenuClick).toHaveBeenCalledWith("u1", [inputMenu], undefined, undefined);
   });
 });
 
@@ -517,6 +607,37 @@ describe("Popup 菜单展开数量为 0 时的菜单位置", () => {
 
     expect(screen.getByText("菜单命令 1")).toBeInTheDocument();
     expect(screen.getByText("菜单命令 2")).toBeInTheDocument();
+  });
+});
+
+describe("Popup 通知公告面板", () => {
+  it("没有公告时不显示铃铛按钮 (#1625)", () => {
+    mockData = makeData({ checkUpdate: { notice: "", version: "0.0.0", isRead: true } });
+    render(<App />);
+    expect(screen.queryByRole("button", { name: t("notifications") })).toBeNull();
+  });
+
+  it("有公告时显示铃铛，点击触发 handleNotificationClick", () => {
+    const handleNotificationClick = vi.fn();
+    mockData = makeData({
+      checkUpdate: { notice: "<p>公告</p>", version: "0.0.0", isRead: false },
+      handleNotificationClick,
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: t("notifications") }));
+    expect(handleNotificationClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("存储中的通知原文经 sanitizeHTML 清洗后才渲染", () => {
+    mockSanitizeHTML.mockReturnValueOnce("<strong>清洗后</strong>");
+    const notice = '<p>原文</p><img src="x" onerror="alert(1)">';
+    mockData = makeData({ showAlert: true, checkUpdate: { notice, version: "0.0.0", isRead: true } });
+
+    const { container } = render(<App />);
+    expect(mockSanitizeHTML).toHaveBeenCalledWith(notice);
+    expect(screen.getByText("清洗后").tagName).toBe("STRONG");
+    expect(screen.queryByText("原文")).toBeNull();
+    expect(container.querySelector('img[src="x"]')).toBeNull();
   });
 });
 

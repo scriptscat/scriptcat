@@ -333,9 +333,4 @@ export class S3Client {
   getRegion(): string {
     return this.config.region;
   }
-
-  /** 获取 forcePathStyle */
-  isForcePathStyle(): boolean {
-    return this.config.forcePathStyle;
-  }
 }

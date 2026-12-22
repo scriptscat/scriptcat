@@ -5,7 +5,13 @@ import { initTestLanguage } from "@Tests/initTestLanguage";
 const { get, set } = vi.hoisted(() => ({
   get: vi.fn((key: string) => {
     if (key === "editor_preferences")
-      return Promise.resolve({ version: 1, fontSize: 14, mouseWheelScrollSensitivity: 1, smoothScrolling: true });
+      return Promise.resolve({
+        version: 1,
+        fontSize: 14,
+        mouseWheelScrollSensitivity: 1,
+        smoothScrolling: true,
+        wordWrap: false,
+      });
     if (key === "editor_config") return Promise.resolve("{}");
     if (key === "editor_type_definition") return Promise.resolve("declare const GM_info: unknown;");
     if (key === "enable_eslint") return Promise.resolve(true);
@@ -139,6 +145,7 @@ describe("开发者设置区", () => {
       fontSize: 16,
       mouseWheelScrollSensitivity: 1,
       smoothScrolling: true,
+      wordWrap: false,
     });
 
     const sensitivity = screen.getByLabelText("Mouse Wheel Scroll Sensitivity");
@@ -148,6 +155,7 @@ describe("开发者设置区", () => {
       fontSize: 16,
       mouseWheelScrollSensitivity: 1.5,
       smoothScrolling: true,
+      wordWrap: false,
     });
 
     fireEvent.click(screen.getByLabelText("Smooth Scrolling"));
@@ -156,6 +164,16 @@ describe("开发者设置区", () => {
       fontSize: 16,
       mouseWheelScrollSensitivity: 1.5,
       smoothScrolling: false,
+      wordWrap: false,
+    });
+
+    fireEvent.click(screen.getByLabelText("Word Wrap"));
+    expect(set).toHaveBeenLastCalledWith("editor_preferences", {
+      version: 1,
+      fontSize: 16,
+      mouseWheelScrollSensitivity: 1.5,
+      smoothScrolling: false,
+      wordWrap: true,
     });
   });
 });

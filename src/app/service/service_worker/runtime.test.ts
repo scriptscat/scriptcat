@@ -150,7 +150,6 @@ describe.concurrent("RuntimeService - getPageScriptMatchingResultByUrl 脚本匹
       const result = runtime.getPageScriptMatchingResultByUrl("https://www.example.com/path");
 
       // Assert
-      // expect(mockScriptService.buildScriptRunResource).toHaveBeenCalledWith(script);
       expect(result.has(script.uuid)).toBe(true);
 
       const matchInfo = result.get(script.uuid);
@@ -183,8 +182,6 @@ describe.concurrent("RuntimeService - getPageScriptMatchingResultByUrl 脚本匹
       const allResult = runtime.getPageScriptMatchingResultByUrl("https://www.example.com/path", true);
 
       // Assert
-      // expect(mockScriptService.buildScriptRunResource).toHaveBeenCalledWith(script);
-
       // 默认查询应该不包含被排除的脚本
       expect(defaultResult.has(script.uuid)).toBe(false);
 
@@ -346,6 +343,31 @@ describe.concurrent("RuntimeService - getPageScriptMatchingResultByUrl 脚本匹
     expect(deleteSpy).toHaveBeenCalledWith(script.uuid);
     expect(unregisterSpy).toHaveBeenCalledWith([script.uuid]);
   });
+
+  it.concurrent(
+    "正则 @include 收不窄的脚本改随 pageLoad 下发：记入 CompiledResource 并注销旧注册，不再注册",
+    async () => {
+      const { runtime, mockScriptService } = createRuntimeTestContext();
+      (runtime as any).resource = {
+        getScriptResourceValueByType: vi.fn().mockResolvedValue({ require: {}, "require-css": {}, resource: {} }),
+      };
+      runtime.isUserScriptsAvailable = true;
+      const script = createMockScript({
+        metadata: { include: ["/live\\.bilibili\\.com/"] },
+        status: SCRIPT_STATUS_ENABLE,
+      });
+      mockScriptService.buildScriptRunResource.mockResolvedValue(createScriptRunResource(script));
+      const saveSpy = vi.spyOn(runtime.compiledResourceDAO, "save").mockResolvedValue(undefined as never);
+      const unregisterSpy = vi.spyOn(runtime, "unregistryPageScripts").mockResolvedValue(undefined);
+      const loadSpy = vi.spyOn(runtime, "loadPageScript").mockResolvedValue(undefined);
+
+      await runtime.updateResourceOnScriptChange(script);
+
+      expect(saveSpy).toHaveBeenCalledWith(expect.objectContaining({ uuid: script.uuid, deliverOnPageLoad: true }));
+      expect(unregisterSpy).toHaveBeenCalledWith([script.uuid]);
+      expect(loadSpy).not.toHaveBeenCalled();
+    }
+  );
 
   describe.concurrent("includeDisabled 选项", () => {
     it.concurrent("当 includeDisabled=false 时不返回禁用脚本；当 includeDisabled=true 时返回禁用脚本", async () => {
@@ -523,6 +545,7 @@ describe.concurrent("RuntimeService - getPageScriptMatchingResultByUrl 脚本匹
         runAt: "document-idle",
         scriptUrlPatterns: patterns.scriptUrlPatterns,
         originalUrlPatterns: null,
+        deliverOnPageLoad: false,
       };
 
       const mockCompiledResourceDAO = {
@@ -983,6 +1006,7 @@ describe("getScriptsForTab 附加边界场景", () => {
       runAt: "document-idle",
       scriptUrlPatterns: patterns.scriptUrlPatterns,
       originalUrlPatterns: null,
+      deliverOnPageLoad: false,
     };
 
     const mockCompiledResourceDAO = {
@@ -994,6 +1018,8 @@ describe("getScriptsForTab 附加边界场景", () => {
     const mockResourceService = {
       getScriptResourceValue: vi.fn().mockResolvedValue({}),
       getScriptResourceValueByType: vi.fn().mockResolvedValue({ require: {}, "require-css": {}, resource: {} }),
+      getResourceModel: vi.fn().mockResolvedValue(undefined),
+      updateResource: vi.fn().mockResolvedValue(undefined),
     };
     const mockValueService = { getScriptValue: vi.fn().mockResolvedValue({}) };
 
@@ -1009,6 +1035,7 @@ describe("getScriptsForTab 附加边界场景", () => {
       scriptRes,
       compiledResource,
       mockCompiledResourceDAO,
+      mockResourceService,
       mockScriptDAO,
       mockScriptCodeDAO,
       mockSystemConfig,
@@ -1067,6 +1094,92 @@ describe("getScriptsForTab 附加边界场景", () => {
 
     const result = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: undefined });
     expect(result).toBeNull();
+  });
+
+  it("file:/// 资源首次读取失败未进入缓存时，后续刷新失败不污染缓存，恢复可读后可热加载", async () => {
+    const localRequireUrl = "file:///tmp/dev-helper.js";
+    const localResourceUrl = "file:///tmp/dev-data.txt";
+    const { runtime, script, scriptRes, mockResourceService } = createFullContext({
+      metadata: {
+        match: ["https://www.example.com/*"],
+        require: [localRequireUrl],
+        resource: [`data ${localResourceUrl}`],
+        grant: ["GM_getResourceText"],
+      },
+    });
+    await runtime.applyScriptMatchInfo(scriptRes);
+
+    const getScriptsSpy = vi
+      .spyOn(chrome.userScripts as any, "getScripts")
+      .mockResolvedValue([{ id: script.uuid, js: [{ code: "" }] }]);
+    const updateUserscriptsSpy = vi.spyOn(chrome.userScripts, "update").mockResolvedValue(undefined);
+
+    try {
+      // 首次构建缓存时 file:/// 读取失败，getScriptResourceValueByType 不返回空占位
+      mockResourceService.getScriptResourceValueByType.mockResolvedValue({
+        require: {},
+        "require-css": {},
+        resource: {},
+      });
+      // 首次刷新仍失败（返回空占位），不应污染缓存也不应触发 userScripts.update
+      mockResourceService.updateResource.mockImplementation(async (_uuid, u, type) => ({
+        url: u.url,
+        content: "",
+        contentType: "",
+        base64: "",
+        hash: { md5: "", sha1: "", sha256: "", sha384: "", sha512: "" },
+        link: { [script.uuid]: true },
+        type,
+        createtime: 1000,
+        updatetime: 1000,
+      }));
+
+      const firstLoad = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: 0 });
+      expect(firstLoad).not.toBeNull();
+      const firstList = [...firstLoad!.injectScriptList, ...firstLoad!.contentScriptList];
+      expect(firstList).toHaveLength(1);
+      expect(firstList[0].resource.data).toBeUndefined();
+      expect(updateUserscriptsSpy).not.toHaveBeenCalled();
+
+      // 后续本地文件恢复可读，命中 pageLoadCaches 时应刷新并热加载 @require 与 @resource
+      mockResourceService.updateResource.mockImplementation(async (_uuid, u, type) =>
+        type === "require"
+          ? {
+              url: u.url,
+              content: "window.devHelper = true;",
+              contentType: "application/javascript",
+              base64: "data:application/javascript;base64,d2luZG93LmRldkhlbHBlciA9IHRydWU7",
+              hash: { md5: "m1", sha1: "", sha256: "", sha384: "", sha512: "sha512-require" },
+              link: { [script.uuid]: true },
+              type,
+              createtime: 1000,
+              updatetime: 2000,
+            }
+          : {
+              url: u.url,
+              content: "hello-local",
+              contentType: "text/plain",
+              base64: "data:text/plain;base64,aGVsbG8tbG9jYWw=",
+              hash: { md5: "m2", sha1: "", sha256: "", sha384: "", sha512: "sha512-resource" },
+              link: { [script.uuid]: true },
+              type,
+              createtime: 1000,
+              updatetime: 2000,
+            }
+      );
+
+      const secondLoad = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: 0 });
+      expect(secondLoad).not.toBeNull();
+      const secondList = [...secondLoad!.injectScriptList, ...secondLoad!.contentScriptList];
+      expect(secondList).toHaveLength(1);
+      expect(secondList[0].resource.data?.content).toBe("hello-local");
+      expect(updateUserscriptsSpy).toHaveBeenCalledTimes(1);
+      const updatedScripts = updateUserscriptsSpy.mock.calls[0][0] as Array<{ js?: Array<{ code?: string }> }>;
+      expect(updatedScripts[0].js?.[0].code).toContain("window.devHelper = true;");
+    } finally {
+      getScriptsSpy.mockRestore();
+      updateUserscriptsSpy.mockRestore();
+    }
   });
 
   it("noframes 脚本在 frameId 非 0（子框架请求）时被过滤，返回 null", async () => {
@@ -1139,6 +1252,41 @@ describe("getScriptsForTab 附加边界场景", () => {
 
     expect(buildSpy).toHaveBeenCalledTimes(1);
     expect(result).not.toBeNull();
+  });
+
+  it("未预注册（deliverOnPageLoad）的脚本随 pageLoad 下发挂载 window[flag] 的注入代码", async () => {
+    const { runtime, scriptRes, compiledResource } = createFullContext();
+    compiledResource.deliverOnPageLoad = true;
+    await runtime.applyScriptMatchInfo(scriptRes);
+
+    const result = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: undefined });
+
+    const [info] = result!.injectScriptList;
+    expect(info.code.startsWith(`window['${info.flag}'] = function(){`)).toBe(true);
+    expect(info.code).toContain("// test");
+  });
+
+  it("已预注册的脚本 pageLoad 不携带代码", async () => {
+    const { runtime, scriptRes } = createFullContext();
+    await runtime.applyScriptMatchInfo(scriptRes);
+
+    const result = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: undefined });
+
+    expect(result!.injectScriptList[0].code).toBe("");
+  });
+
+  it.each([
+    [false, 1],
+    [true, 0],
+  ])("批量注册时 deliverOnPageLoad=%s 的脚本注册条数为 %i", async (deliverOnPageLoad, count) => {
+    const { runtime, script, compiledResource, mockScriptDAO } = createFullContext();
+    compiledResource.deliverOnPageLoad = deliverOnPageLoad;
+    (mockScriptDAO as any).all = vi.fn().mockResolvedValue([script]);
+    vi.spyOn(runtime, "restoreJSCodeFromCompiledResource").mockResolvedValue("window['flag'] = function(){}");
+
+    const list = await runtime.getParticularScriptList({ excludeMatches: [], excludeGlobs: [] });
+
+    expect(list).toHaveLength(count);
   });
 });
 
@@ -1422,6 +1570,7 @@ describe("restoreJSCodeFromCompiledResource 还原代码时的生效 metadata", 
       runAt: "document_idle",
       scriptUrlPatterns: scriptURLPatternResults(scriptRes)!.scriptUrlPatterns,
       originalUrlPatterns: null,
+      deliverOnPageLoad: false,
     };
     mockScriptService.buildScriptRunResource.mockResolvedValue(scriptRes);
     (runtime as any).script = {

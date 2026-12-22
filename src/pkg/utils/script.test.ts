@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { parseMetadata, parseMetadataLines, parseScriptFromCode, fetchScriptBody, prepareScriptByCode } from "./script";
+import {
+  parseMetadata,
+  parseMetadataLines,
+  parseScriptFromCode,
+  fetchScriptBody,
+  prepareScriptByCode,
+  ScriptSourceError,
+} from "./script";
 import { getMetadataStr, getUserConfigStr } from "./utils";
 import { parseUserConfig } from "./yaml";
 import {
@@ -1297,9 +1304,42 @@ describe("fetchScriptBody 流式下载与进度", () => {
     expect(body).toBe(code);
   });
 
-  it("非 200 响应抛出错误", async () => {
+  // 检查更新要按失败原因给出处理建议（#1872），失败需带可区分的类型；错误信息文本保持不变，供其它调用方沿用
+  it("非 200 响应抛出带状态码的 http 类错误", async () => {
     globalThis.fetch = vi.fn(async () => makeStreamResponse("x", { status: 404 })) as unknown as typeof fetch;
-    await expect(fetchScriptBody("https://e.com/x.user.js", undefined, () => {})).rejects.toThrow();
+    const err = await fetchScriptBody("https://e.com/x.user.js", undefined, () => {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ScriptSourceError);
+    expect(err).toMatchObject({ kind: "http", status: 404, message: "fetch script info failed" });
+  });
+
+  it("返回 HTML 页面时抛出 html 类错误", async () => {
+    globalThis.fetch = vi.fn(async () =>
+      makeStreamResponse("<html></html>", { contentType: "text/html; charset=utf-8" })
+    ) as unknown as typeof fetch;
+    await expect(fetchScriptBody("https://e.com/x.user.js")).rejects.toMatchObject({
+      kind: "html",
+      message: "url is html",
+    });
+  });
+
+  it("请求本身失败（网络不可达）时抛出 network 类错误并保留原始信息", async () => {
+    globalThis.fetch = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    }) as unknown as typeof fetch;
+    await expect(fetchScriptBody("https://e.com/x.user.js")).rejects.toMatchObject({
+      kind: "network",
+      message: "Failed to fetch",
+    });
+  });
+
+  it("主动中止的请求原样抛出，不归为网络故障", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const abortError = new DOMException("The operation was aborted.", "AbortError");
+    globalThis.fetch = vi.fn(async () => {
+      throw abortError;
+    }) as unknown as typeof fetch;
+    await expect(fetchScriptBody("https://e.com/x.user.js", controller.signal)).rejects.toBe(abortError);
   });
 
   it("fetch 时以脚本来源 origin 作为 referrer(对齐 v1.4 反盗链处理)", async () => {

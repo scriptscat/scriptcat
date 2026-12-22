@@ -471,6 +471,136 @@ describe.concurrent("GM_menu", () => {
     expect(await retPromise).toEqual(123);
   });
 
+  it.concurrent("菜单回调应收到 MouseEvent（TM 4.14+），输入型菜单仍收到输入值 (#1443)", async () => {
+    const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
+    script.metadata.grant = ["GM_registerMenuCommand"];
+    script.code = `return new Promise(resolve=>{
+      GM_registerMenuCommand("plain", (arg)=>resolve({
+        isEvent: arg instanceof MouseEvent,
+        type: arg && arg.type,
+        ctrlKey: arg && arg.ctrlKey,
+      }));
+    })`;
+    const mockSendMessage = vi.fn().mockResolvedValueOnce({ code: 0 });
+    const exec = new ExecScript(script, {
+      envPrefix: "scripting",
+      message: { sendMessage: mockSendMessage } as unknown as Message,
+      contentMsg: undefined as any,
+      code: nilFn,
+      envInfo,
+    });
+    exec.scriptFunc = compileScript(compileScriptCode(script));
+    const retPromise = exec.exec();
+    const menuKey = mockSendMessage.mock.calls[0][0].data.params[0];
+
+    exec.emitEvent("menuClick", menuKey, { event: { type: "click", ctrlKey: true, button: 0 } });
+
+    expect(await retPromise).toEqual({ isEvent: true, type: "click", ctrlKey: true });
+  });
+
+  it.concurrent("键盘 accessKey 触发的菜单回调应收到 KeyboardEvent (#1443)", async () => {
+    const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
+    script.metadata.grant = ["GM_registerMenuCommand"];
+    script.code = `return new Promise(resolve=>{
+      GM_registerMenuCommand("plain", (arg)=>resolve({ isKeyboard: arg instanceof KeyboardEvent, key: arg.key }), "k");
+    })`;
+    const mockSendMessage = vi.fn().mockResolvedValueOnce({ code: 0 });
+    const exec = new ExecScript(script, {
+      envPrefix: "scripting",
+      message: { sendMessage: mockSendMessage } as unknown as Message,
+      contentMsg: undefined as any,
+      code: nilFn,
+      envInfo,
+    });
+    exec.scriptFunc = compileScript(compileScriptCode(script));
+    const retPromise = exec.exec();
+    const menuKey = mockSendMessage.mock.calls[0][0].data.params[0];
+
+    exec.emitEvent("menuClick", menuKey, { event: { type: "keypress", key: "k" } });
+
+    expect(await retPromise).toEqual({ isKeyboard: true, key: "k" });
+  });
+
+  it.concurrent("输入型菜单回调收到 inputValue 而不是事件", async () => {
+    const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
+    script.metadata.grant = ["CAT_registerMenuInput"];
+    script.code = `return new Promise(resolve=>{
+      CAT_registerMenuInput("in", (v)=>resolve(v), { inputType: "text" });
+    })`;
+    const mockSendMessage = vi.fn().mockResolvedValueOnce({ code: 0 });
+    const exec = new ExecScript(script, {
+      envPrefix: "scripting",
+      message: { sendMessage: mockSendMessage } as unknown as Message,
+      contentMsg: undefined as any,
+      code: nilFn,
+      envInfo,
+    });
+    exec.scriptFunc = compileScript(compileScriptCode(script));
+    const retPromise = exec.exec();
+    const menuKey = mockSendMessage.mock.calls[0][0].data.params[0];
+
+    exec.emitEvent("menuClick", menuKey, { inputValue: "hello", event: { type: "click" } });
+
+    expect(await retPromise).toBe("hello");
+  });
+
+  it.concurrent("输入型菜单未带 inputValue 且附带键盘事件时，回调仍收到 undefined 而不是事件", async () => {
+    const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
+    script.metadata.grant = ["CAT_registerMenuInput"];
+    script.code = `return new Promise(resolve=>{
+      CAT_registerMenuInput("in", (v)=>resolve({ isEvent: v instanceof Event, value: v }), {
+        inputType: "text",
+        accessKey: "k",
+      });
+    })`;
+    const mockSendMessage = vi.fn().mockResolvedValueOnce({ code: 0 });
+    const exec = new ExecScript(script, {
+      envPrefix: "scripting",
+      message: { sendMessage: mockSendMessage } as unknown as Message,
+      contentMsg: undefined as any,
+      code: nilFn,
+      envInfo,
+    });
+    exec.scriptFunc = compileScript(compileScriptCode(script));
+    const retPromise = exec.exec();
+    const menuKey = mockSendMessage.mock.calls[0][0].data.params[0];
+
+    exec.emitEvent("menuClick", menuKey, { inputValue: undefined, event: { type: "keypress", key: "k" } });
+
+    expect(await retPromise).toEqual({ isEvent: false, value: undefined });
+  });
+
+  it.concurrent("无事件快照（如浏览器右键菜单触发）时，普通菜单回调收到兜底 click MouseEvent", async () => {
+    const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
+    script.metadata.grant = ["GM_registerMenuCommand"];
+    script.code = `return new Promise(resolve=>{
+      const results = [];
+      GM_registerMenuCommand("plain", (arg)=>{
+        results.push({ isMouse: arg instanceof MouseEvent, type: arg && arg.type });
+        if (results.length === 2) resolve(results);
+      });
+    })`;
+    const mockSendMessage = vi.fn().mockResolvedValueOnce({ code: 0 });
+    const exec = new ExecScript(script, {
+      envPrefix: "scripting",
+      message: { sendMessage: mockSendMessage } as unknown as Message,
+      contentMsg: undefined as any,
+      code: nilFn,
+      envInfo,
+    });
+    exec.scriptFunc = compileScript(compileScriptCode(script));
+    const retPromise = exec.exec();
+    const menuKey = mockSendMessage.mock.calls[0][0].data.params[0];
+
+    exec.emitEvent("menuClick", menuKey, { inputValue: undefined, event: undefined });
+    exec.emitEvent("menuClick", menuKey, undefined);
+
+    expect(await retPromise).toEqual([
+      { isMouse: true, type: "click" },
+      { isMouse: true, type: "click" },
+    ]);
+  });
+
   it.concurrent("取消注册菜单", async () => {
     const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
     script.metadata.grant = ["GM_registerMenuCommand", "GM_unregisterMenuCommand"];
@@ -1512,5 +1642,78 @@ describe("@grant CAT.agent.dom", () => {
     exec.scriptFunc = compileScript(compileScriptCode(script));
     const ret = await exec.exec();
     expect(ret.hasCat).toEqual(false);
+  });
+});
+
+describe("GM_cookie 参数类型校验", () => {
+  it("应允许合法的 sameSite 字符串或省略，并原样发送", async () => {
+    const mockSendMessage = vi.fn().mockResolvedValue({ data: undefined });
+    const api = new GMApi(
+      "test",
+      { sendMessage: mockSendMessage } as unknown as Message,
+      {} as Message,
+      {
+        ...scriptRes,
+        uuid: "gm-cookie-samesite-valid",
+      } as unknown as ScriptRunResource
+    );
+
+    await api["GM.cookie.set"]({
+      url: "https://example.com/",
+      name: "demo",
+      value: "1",
+      secure: true,
+      sameSite: "no_restriction",
+    });
+
+    expect(mockSendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          api: "GM_cookie",
+          params: [
+            "set",
+            expect.objectContaining({
+              url: "https://example.com/",
+              name: "demo",
+              value: "1",
+              secure: true,
+              sameSite: "no_restriction",
+            }),
+          ],
+        }),
+      })
+    );
+
+    mockSendMessage.mockClear();
+    await api["GM.cookie.set"]({
+      url: "https://example.com/",
+      name: "demo-omitted",
+      value: "1",
+    });
+    expect(mockSendMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendMessage.mock.calls[0][0].data.params[1]).not.toHaveProperty("sameSite");
+  });
+
+  it.each([123, true, {}, () => "lax"])("当 sameSite 为非字符串 (%o) 时应在 content 侧拦截", async (badSameSite) => {
+    const mockSendMessage = vi.fn().mockResolvedValue({ data: undefined });
+    const api = new GMApi(
+      "test",
+      { sendMessage: mockSendMessage } as unknown as Message,
+      {} as Message,
+      {
+        ...scriptRes,
+        uuid: "gm-cookie-samesite-invalid",
+      } as unknown as ScriptRunResource
+    );
+
+    await expect(
+      api["GM.cookie.set"]({
+        url: "https://example.com/",
+        name: "demo",
+        value: "1",
+        sameSite: badSameSite as unknown as GMTypes.Cookie["sameSite"],
+      })
+    ).rejects.toThrow("Invalid Argument Type");
+    expect(mockSendMessage).not.toHaveBeenCalled();
   });
 });

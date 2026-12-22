@@ -1,11 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   elideOldToolResults,
   elideOldAttachments,
   ELIDED_TOOL_RESULT_STUB,
   elideUntilWithinBudget,
   estimateRequestTokens,
-  loadAttachmentSizes,
 } from "./context_elision";
 import type { AgentModelConfig, ChatRequest, ToolCall } from "./types";
 
@@ -183,36 +182,6 @@ describe("上下文预算估算与裁剪", () => {
     const sizes = new Map([["nodim", { bytes: 120_000 }]]);
     // base64 展开约 16 万字节，按 40 字节/token 折算约 4000 token
     expect(estimateRequestTokens(messages, [], sizes, VISION_MODEL)).toBeGreaterThan(3500);
-  });
-
-  it("loadAttachmentSizes 在支持 createImageBitmap 的环境下附带图片尺寸", async () => {
-    const close = vi.fn();
-    (globalThis as any).createImageBitmap = vi.fn(async () => ({ width: 800, height: 600, close }));
-    try {
-      const messages: ChatRequest["messages"] = [
-        { role: "user", content: [{ type: "image", attachmentId: "img1", mimeType: "image/png" }] },
-      ];
-      const sizes = await loadAttachmentSizes(messages, async () => new Blob(["x".repeat(100)]));
-      expect(sizes.get("img1")).toMatchObject({ bytes: 100, width: 800, height: 600 });
-      expect(close).toHaveBeenCalled();
-    } finally {
-      delete (globalThis as any).createImageBitmap;
-    }
-  });
-
-  it("loadAttachmentSizes 在解码失败时仍返回字节数（退回字节换算）", async () => {
-    (globalThis as any).createImageBitmap = vi.fn(async () => {
-      throw new Error("decode failed");
-    });
-    try {
-      const messages: ChatRequest["messages"] = [
-        { role: "user", content: [{ type: "image", attachmentId: "img2", mimeType: "image/png" }] },
-      ];
-      const sizes = await loadAttachmentSizes(messages, async () => new Blob(["x".repeat(64)]));
-      expect(sizes.get("img2")).toEqual({ bytes: 64 });
-    } finally {
-      delete (globalThis as any).createImageBitmap;
-    }
   });
 
   it("vision 模型下缺失图片大小时应使用文本降级估算而不是 Infinity", () => {

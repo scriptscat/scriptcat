@@ -1,4 +1,11 @@
-import { fetchScriptBody, parseMetadata, prepareScriptByCode } from "@App/pkg/utils/script";
+import {
+  deriveMetaUrl,
+  fetchScriptBody,
+  parseMetadata,
+  prepareScriptByCode,
+  ScriptSourceError,
+  type ScriptSourceErrorKind,
+} from "@App/pkg/utils/script";
 import { uuidv4 } from "@App/pkg/utils/uuid";
 import type { Group } from "@Packages/message/server";
 import Logger from "@App/app/logger/logger";
@@ -60,13 +67,32 @@ import { EnableAgent } from "@App/app/const";
 import { TrashScriptDAO } from "@App/app/repo/trash_script";
 import type { TrashScript } from "@App/app/repo/trash_script";
 import { SubscribeDAO } from "@App/app/repo/subscribe";
-import { INSTALL_REDIRECT_RULE_ID_MIN, INTERNAL_DNR_PRIORITY, buildInstallGuardRules } from "./dnr_rule_ids";
+import { listenScriptInstallNavigation } from "./script_install_navigation";
+import { isSkillInstallUrl } from "@App/pkg/utils/script_install_url";
 
 export type TCheckScriptUpdateOption = Partial<
   { checkType: "user"; noUpdateCheck?: number } | ({ checkType: "system" } & Record<string, any>)
 >;
 
 export type TOpenBatchUpdatePageOption = { q: string; dontCheckNow: boolean };
+
+export type TCheckUpdateFailure =
+  | { kind: "http"; status: number; message: string }
+  | { kind: Exclude<ScriptSourceErrorKind, "http"> | "unknown"; message: string };
+
+// 消息通道会把异常压成字符串（formatErrorToClient），失败原因的类型只能放在返回值里带给页面
+export type TCheckUpdateResult =
+  | { status: "found" }
+  | { status: "latest" }
+  | { status: "failed"; reason: TCheckUpdateFailure };
+
+const toCheckUpdateFailure = (e: unknown): TCheckUpdateFailure => {
+  if (e instanceof ScriptSourceError) {
+    if (e.kind !== "http") return { kind: e.kind, message: e.message };
+    if (e.status !== undefined) return { kind: "http", status: e.status, message: e.message };
+  }
+  return { kind: "unknown", message: e instanceof Error ? e.message : String(e) };
+};
 
 export type TScriptInstallParam = {
   script: Script; // 脚本信息（包含脚本的基础元数据）
@@ -113,7 +139,63 @@ export class ScriptService {
   }
 
   listenerScriptInstall() {
-    // 初始化脚本安装监听
+    const installPageURL = chrome.runtime.getURL("src/install.html");
+    // 网页上的脚本链接：能拿到原标签页就地显示安装页，原标签页被其他脚本管理器拿走时在新标签页打开
+    const browserType = getBrowserType();
+    const navigation = listenScriptInstallNavigation(
+      async (scriptUrl, openerTabId) => {
+        // Skill 包由安装页按地址自行处理，不经后台预取
+        if (isSkillInstallUrl(scriptUrl)) {
+          await openInCurrentTab(`${installPageURL}?url=${scriptUrl}`, openerTabId);
+          return true;
+        }
+        const res = await this.openInstallPageByUrl(scriptUrl, { source: "user", byWebRequest: true }, openerTabId);
+        return res.success;
+      },
+      // DNR 响应头条件自 Chrome 128 起支持
+      { skill: EnableAgent, responseStage: !!browserType.chrome && browserType.chromeVersion >= 128 }
+    );
+
+    // 从安装入口（本地文件 / 中间页 #url=）解析出脚本地址并打开安装页
+    const openInstallFromEntry = (req: { url: string; tabId: number }) => {
+      let targetUrl: string;
+      // 判断是否为 file:///*/*.user.js 或 file:///*/*.skill.js（skill 仅 agent 启用时）
+      if (
+        req.url.startsWith("file://") &&
+        (req.url.endsWith(".user.js") || (EnableAgent && req.url.endsWith(".skill.js")))
+      ) {
+        targetUrl = req.url;
+      } else {
+        const reqUrl = new URL(req.url);
+        // 判断是否有hash
+        if (!reqUrl.hash) {
+          return undefined;
+        }
+        // 判断是否有url参数
+        const idx = reqUrl.hash.indexOf("url=");
+        if (idx < 0) {
+          return undefined;
+        }
+        // 获取url参数
+        targetUrl = reqUrl.hash.substring(idx + 4);
+      }
+      this.logger.with({ url: targetUrl }).debug("install script");
+      this.openInstallPageByUrl(targetUrl, { source: "user", byWebRequest: true }).finally(async () => {
+        try {
+          // 直接用 chrome.tabs.goBack，不再走 content script 消息通道：
+          // content.js 依赖 chrome.userScripts 注册，未开发者模式/脚本被禁用/命中黑名单时不会被注入，
+          // 消息发不到会静默失败；goBack 只依赖已必需的 tabs 权限，不受这些条件影响。
+          const currentTab = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+          // 仅针对用户自行点击安装、且仍停留在该标签的场景；用户若已切到其他标签，不应把后台标签拉回历史记录
+          if (currentTab?.[0]?.id === req.tabId) {
+            // 从中间页回退到原网页
+            await chrome.tabs.goBack(req.tabId);
+          }
+        } catch (e) {
+          console.error("chrome.tabs.goBack/query error:", e);
+        }
+      });
+    };
     chrome.webNavigation.onBeforeNavigate.addListener(
       (req: chrome.webNavigation.WebNavigationBaseCallbackDetails) => {
         const lastError = chrome.runtime.lastError;
@@ -121,84 +203,10 @@ export class ScriptService {
           console.error("chrome.runtime.lastError in chrome.webNavigation.onBeforeNavigate:", lastError);
           return;
         }
-        // 处理url, 实现安装脚本
-        let targetUrl: string;
-        // 判断是否为 file:///*/*.user.js 或 file:///*/*.skill.js（skill 仅 agent 启用时）
-        if (
-          req.url.startsWith("file://") &&
-          (req.url.endsWith(".user.js") || (EnableAgent && req.url.endsWith(".skill.js")))
-        ) {
-          targetUrl = req.url;
-        } else {
-          const reqUrl = new URL(req.url);
-          // 判断是否有hash
-          if (!reqUrl.hash) {
-            return undefined;
-          }
-          // 判断是否有url参数
-          const idx = reqUrl.hash.indexOf("url=");
-          if (idx < 0) {
-            return undefined;
-          }
-          // 获取url参数
-          targetUrl = reqUrl.hash.substring(idx + 4);
-        }
-        // 读取脚本url内容, 进行安装
-        const logger = this.logger.with({ url: targetUrl });
-        logger.debug("install script");
-        this.openInstallPageByUrl(targetUrl, { source: "user", byWebRequest: true })
-          .catch((e) => {
-            logger.error("install script error", Logger.E(e));
-            // 不再重定向当前url
-            chrome.declarativeNetRequest.updateDynamicRules(
-              {
-                removeRuleIds: [2],
-                addRules: [
-                  {
-                    id: 2,
-                    priority: INTERNAL_DNR_PRIORITY,
-                    action: {
-                      type: "allow" as chrome.declarativeNetRequest.RuleActionType,
-                    },
-                    condition: {
-                      regexFilter: targetUrl,
-                      resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-                      requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod],
-                    },
-                  },
-                ],
-              },
-              () => {
-                if (chrome.runtime.lastError) {
-                  console.error(
-                    "chrome.runtime.lastError in chrome.declarativeNetRequest.updateDynamicRules:",
-                    chrome.runtime.lastError
-                  );
-                }
-              }
-            );
-          })
-          .finally(async () => {
-            try {
-              // 直接用 chrome.tabs.goBack，不再走 content script 消息通道：
-              // content.js 依赖 chrome.userScripts 注册，未开发者模式/脚本被禁用/命中黑名单时不会被注入，
-              // 消息发不到会静默失败；goBack 只依赖已必需的 tabs 权限，不受这些条件影响。
-              const currentTab = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-              // 仅针对用户自行点击安装、且仍停留在该标签的场景；用户若已切到其他标签，不应把后台标签拉回历史记录
-              if (currentTab?.[0]?.id === req.tabId) {
-                // 回退到到安装页
-                await chrome.tabs.goBack(req.tabId);
-              }
-            } catch (e) {
-              console.error("chrome.tabs.goBack/query error:", e);
-            }
-          });
+        openInstallFromEntry(req);
       },
       {
         url: [
-          { schemes: ["http", "https"], hostEquals: "docs.scriptcat.org", pathPrefix: "/docs/script_installation/" },
-          { schemes: ["http", "https"], hostEquals: "docs.scriptcat.org", pathPrefix: "/en/docs/script_installation/" },
-          { schemes: ["http", "https"], hostEquals: "www.tampermonkey.net", pathPrefix: "/script_installation.php" },
           { schemes: ["file"], pathSuffix: ".user.js" },
           // Skill 安装入口仅在 agent 启用时拦截（正式版屏蔽）
           ...(EnableAgent
@@ -210,179 +218,40 @@ export class ScriptService {
         ],
       }
     );
-
-    // 兼容 chrome 内核 < 128 处理
-    const browserType = getBrowserType();
-    const addResponseHeaders = browserType.chrome && browserType.chromeVersion >= 128;
-    // Chrome 84+
-    const conditions: chrome.declarativeNetRequest.RuleCondition[] = [
-      {
-        regexFilter: "^([^?#]+?\\.user(\\.bg|\\.sub)?\\.js)", // Chrome 84+
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME], // Chrome 84+
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod], // Chrome 91+
-        isUrlFilterCaseSensitive: false, // Chrome 84+
-        excludedRequestDomains: ["github.com", "gitlab.com", "gitea.com", "bitbucket.org"], // Chrome 101+
-      },
-      {
-        regexFilter: "^(.+?\\.user(\\.bg|\\.sub)?\\.js&response-content-type=application%2Foctet-stream)",
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod], // Chrome 91+
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["githubusercontent.com"], // Chrome 101+
-      },
-      {
-        regexFilter:
-          "^(https?:\\/\\/github.com\\/[^\\s/?#]+\\/[^\\s/?#]+\\/releases/[^\\s/?#]+/download/[^?#]+?\\.user(\\.bg|\\.sub)?\\.js)",
-        // https://github.com/<user>/<repo>/releases/latest/download/file.user.js
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod], // Chrome 91+
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["github.com"], // Chrome 101+
-      },
-      {
-        regexFilter:
-          "^(https?:\\/\\/gitlab\\.com\\/[^\\s/?#]+\\/[^\\s/?#]+\\/-\\/raw\\/[a-z0-9_/.-]+\\/[^?#]+?\\.user(\\.bg|\\.sub)?\\.js)",
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod], // Chrome 91+
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["gitlab.com"], // Chrome 101+
-      },
-      {
-        regexFilter: "^(https?:\\/\\/github\\.com\\/[^\\/]+\\/[^\\/]+\\/releases\\/[^?#]+?\\.user(\\.bg|\\.sub)?\\.js)",
-        // https://github.com/<user>/<repo>/releases/latest/download/file.user.js
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod], // Chrome 91+
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["github.com"], // Chrome 101+
-      },
-      {
-        regexFilter: "^(https?://github.com/[^\\s/?#]+/[^\\s/?#]+/raw/[a-z]+/[^?#]+?.user(\\.bg|\\.sub)?.js)",
-        // https://github.com/<user>/<repo>/raw/refs/heads/main/.../file.user.js
-        // https://github.com/<user>/<repo>/raw/<branch>/.../file.user.js
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod], // Chrome 91+
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["github.com"], // Chrome 101+
-      },
-      {
-        regexFilter:
-          "^(https?://gitlab\\.com/[^\\s/?#]+/[^\\s/?#]+/-/raw/[a-z0-9_/.-]+/[^?#]+?\\.user(\\.bg|\\.sub)?\\.js)",
-        // https://gitlab.com/<user>/<repo>/-/raw/<branch>/.../file.user.js
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod],
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["gitlab.com"], // Chrome 101+
-      },
-      {
-        regexFilter:
-          "^(https?://gitea\\.com/[^\\s/?#]+/[^\\s/?#]+/raw/[a-z0-9_/.-]+/[^?#]+?\\.user(\\.bg|\\.sub)?\\.js)",
-        // https://gitea.com/<user>/<repo>/raw/<branch>/.../file.user.js
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod],
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["gitea.com"], // Chrome 101+
-      },
-      {
-        regexFilter:
-          "^(https?://bitbucket\\.org/[^\\s/?#]+/[^\\s/?#]+/raw/[a-z0-9_/.-]+/[^?#]+?\\.user(\\.bg|\\.sub)?\\.js)",
-        // https://bitbucket.org/<user>/<repo>/raw/<branch>/.../file.user.js
-        resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod],
-        isUrlFilterCaseSensitive: false,
-        requestDomains: ["bitbucket.org"], // Chrome 101+
-      },
-      // Skill 包 (.cat.md) 安装检测，仅 agent 启用时拦截（正式版屏蔽）
-      ...(EnableAgent
-        ? [
-            {
-              regexFilter: "^([^?#]+?\\.cat\\.md)",
-              resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-              requestMethods: ["get" as chrome.declarativeNetRequest.RequestMethod],
-              isUrlFilterCaseSensitive: false,
-            },
-          ]
-        : []),
-    ];
-    const installPageURL = chrome.runtime.getURL("src/install.html");
-    for (const condition of conditions) {
-      Object.assign(condition, {
-        excludedTabIds: [chrome.tabs.TAB_ID_NONE],
-      });
-    }
-    // 必须在附加 responseHeaders 之前取条件：守卫要留在请求阶段，才能在用户的 block 短路请求之前放行。
-    const guardRules = buildInstallGuardRules(conditions);
-    const rules = conditions.map((condition, idx) => {
-      if (addResponseHeaders) {
-        Object.assign(condition, {
-          responseHeaders: [
-            {
-              header: "Content-Type",
-              values: [
-                "text/javascript*",
-                "application/javascript*",
-                "application/x-javascript*",
-                "text/html*",
-                "text/plain*",
-                "application/octet-stream*",
-                "application/force-download*",
-                "text/markdown*",
-              ],
-            },
-          ],
-        });
-      }
-      return {
-        id: INSTALL_REDIRECT_RULE_ID_MIN + idx,
-        priority: INTERNAL_DNR_PRIORITY,
-        action: {
-          type: "redirect" as chrome.declarativeNetRequest.RuleActionType,
-          redirect: {
-            // 直接 URL 入口不经过 UUID 暂存；byWebRequest 只在暂存链路中用于脚本身份匹配，
-            // 不能再作为安装页 history.back()/window.close() 的来源标记。
-            regexSubstitution: `${installPageURL}?url=\\1`,
-          },
-        },
-        condition: condition,
-      } as chrome.declarativeNetRequest.Rule;
-    });
-    // 重定向到脚本安装页
-    chrome.declarativeNetRequest.updateDynamicRules(
-      {
-        removeRuleIds: [1],
-      },
-      () => {
-        if (chrome.runtime.lastError) {
-          console.error(
-            "chrome.runtime.lastError in chrome.declarativeNetRequest.updateDynamicRules:",
-            chrome.runtime.lastError
-          );
+    // 中间页入口必须用 webRequest：被其他扩展的 DNR 重定向过来时不会再派发 webNavigation.onBeforeNavigate（#1738）
+    chrome.webRequest.onBeforeRequest.addListener(
+      (req: chrome.webRequest.OnBeforeRequestDetails) => {
+        const lastError = chrome.runtime.lastError;
+        if (lastError) {
+          console.error("chrome.runtime.lastError in chrome.webRequest.onBeforeRequest:", lastError);
+          return undefined;
         }
-      }
-    );
-    chrome.declarativeNetRequest.updateSessionRules(
-      {
-        removeRuleIds: [...guardRules.map((rule) => rule.id), ...rules.map((rule) => rule.id)],
-        addRules: [...guardRules, ...rules],
+        if (req.method !== "GET") return undefined;
+        // Tampermonkey 把脚本链接重定向到它的中间页：安装页已在识别到脚本链接时打开过
+        if (navigation.isRedirectedFromScript(req.tabId, req.url)) return undefined;
+        openInstallFromEntry(req);
+        return undefined;
       },
-      () => {
-        if (chrome.runtime.lastError) {
-          console.error(
-            "chrome.runtime.lastError in chrome.declarativeNetRequest.updateSessionRules:",
-            chrome.runtime.lastError
-          );
-        }
+      {
+        urls: [
+          "*://docs.scriptcat.org/docs/script_installation/*",
+          "*://docs.scriptcat.org/en/docs/script_installation/*",
+          "*://www.tampermonkey.net/script_installation.php*",
+        ],
+        types: ["main_frame"],
       }
     );
   }
 
   public async openInstallPageByUrl(
     url: string,
-    options: { source: InstallSource; byWebRequest?: boolean }
+    options: { source: InstallSource; byWebRequest?: boolean },
+    openerTabId?: number
   ): Promise<{ success: boolean; msg: string }> {
     try {
       const installPageUrl = await this.getInstallPageUrl(url, options);
       if (!installPageUrl) throw new Error("getInstallPageUrl failed");
-      await openInCurrentTab(installPageUrl);
+      await openInCurrentTab(installPageUrl, openerTabId);
       return { success: true, msg: "" };
     } catch (err: any) {
       this.logger.error("open install page failed", { source: options.source }, Logger.E(err));
@@ -419,14 +288,20 @@ export class ScriptService {
   }
 
   // 直接通过code静默安装脚本
-  async installByCode(param: { uuid: string; code: string; upsertBy: InstallSource }) {
+  async installByCode(
+    param: { uuid: string; code: string; upsertBy: InstallSource },
+    options?: { skipUpdateCacheReconcile?: boolean }
+  ) {
     const { code, upsertBy, uuid } = param;
     const { script } = await prepareScriptByCode(code, "", uuid, true);
-    await this.installScript({
-      script,
-      code,
-      upsertBy,
-    });
+    await this.installScript(
+      {
+        script,
+        code,
+        upsertBy,
+      },
+      options
+    );
     return script;
   }
 
@@ -443,7 +318,10 @@ export class ScriptService {
   }
 
   // 安装脚本 / 更新脚本
-  async installScript(param: TScriptInstallParam): Promise<TScriptInstallReturn> {
+  async installScript(
+    param: TScriptInstallParam,
+    options?: { skipUpdateCacheReconcile?: boolean }
+  ): Promise<TScriptInstallReturn> {
     param.upsertBy = param.upsertBy || "user";
     const { script, upsertBy, createtime, updatetime } = param;
     // 删 storage cache
@@ -549,6 +427,15 @@ export class ScriptService {
       // 广播一下
       // Runtime 会负责更新 CompiledResource
       this.publishInstallScript(script, { update, upsertBy });
+      if (!options?.skipUpdateCacheReconcile) {
+        // 批量更新页的检查结果只是内存缓存,不会随安装自动变化,这里按新写入的脚本对账;
+        // 缓存对账失败不能把已写库并广播的安装报成失败
+        try {
+          this.scriptUpdateCheck.reconcileInstalledScript(script, param.code);
+        } catch (e) {
+          logger.error("reconcile batch update cache failed", Logger.E(e));
+        }
+      }
 
       // 传回(由后台控制的)实际更新时间，让 editor 中的script能保持正确的更新时间
       return { update, updatetime: script.updatetime };
@@ -1053,6 +940,7 @@ export class ScriptService {
     opts: {
       MIN_DELAY: number;
       MAX_DELAY: number;
+      checkType?: TCheckScriptUpdateOption["checkType"];
     }
   ) {
     // 检查更新有无
@@ -1060,7 +948,18 @@ export class ScriptService {
     // 更新 checktime 并返回 script资料列表
     const scripts = await this.scriptDAO.updates(uuids, { checktime: Date.now() });
     const checkScripts = scripts.filter((script) => script && typeof script === "object" && script.checkUpdateUrl);
-    if (checkScripts.length === 0) return [];
+    const checkTypeLabel = opts.checkType ? { checkType: opts.checkType } : {};
+    if (checkScripts.length === 0) {
+      this.logger.info("check script updates finished", {
+        ...checkTypeLabel,
+        total: 0,
+        found: 0,
+        failed: 0,
+        noUpdate: 0,
+        aborted: false,
+      });
+      return [];
+    }
     const n = checkScripts.length;
     let i = 0;
     const { MIN_DELAY, MAX_DELAY } = opts;
@@ -1097,16 +996,35 @@ export class ScriptService {
       }, CHECK_UPDATE_TIMEOUT_MS);
     });
 
+    const foundScripts: string[] = [];
+    const failedScripts: string[] = [];
+    let noUpdate = 0;
     await Promise.race([
       timeoutPromise,
       Promise.allSettled(
         (uuids as string[]).map(async (uuid, _idx) => {
           const script = scripts[_idx];
-          const res =
-            !script || script.uuid !== uuid || !checkScripts.includes(script)
-              ? false
-              : await this._checkUpdateAvailable(script, delayFn, abortController.signal);
-          if (!res) return false;
+          if (!script || script.uuid !== uuid || !checkScripts.includes(script)) return false;
+          let res: Awaited<ReturnType<ScriptService["_checkUpdateAvailable"]>>;
+          try {
+            res = await this._checkUpdateAvailable(script, delayFn, abortController.signal);
+          } catch (e) {
+            // 超时中止引发的取消不计入 failed，归到 unfinished
+            if (!abortController.signal.aborted) {
+              failedScripts.push(script.name);
+            }
+            throw e;
+          }
+          if (!res) {
+            if (!abortController.signal.aborted) {
+              noUpdate++;
+            }
+            return false;
+          }
+          if (abortController.signal.aborted) {
+            return false;
+          }
+          foundScripts.push(script.name);
           results.set(uuid, res);
           return res;
         })
@@ -1114,6 +1032,24 @@ export class ScriptService {
         clearTimeout(timeoutId);
       }),
     ]);
+    const aborted = abortController.signal.aborted;
+    const foundList = [...foundScripts];
+    const failedList = [...failedScripts];
+    const found = foundList.length;
+    const failed = failedList.length;
+    const unfinished = Math.max(0, n - found - failed - noUpdate);
+    // 自动检查没有界面反馈，留一条汇总日志方便排查（#1899）；超时中止时未完成项单列 unfinished，不误计入 noUpdate
+    this.logger.info("check script updates finished", {
+      ...checkTypeLabel,
+      total: n,
+      found,
+      failed,
+      noUpdate,
+      aborted,
+      ...(unfinished > 0 ? { unfinished } : {}),
+      ...(foundList.length > 0 ? { foundScripts: foundList } : {}),
+      ...(failedList.length > 0 ? { failedScripts: failedList } : {}),
+    });
     return [...results.values()];
   }
 
@@ -1122,12 +1058,13 @@ export class ScriptService {
       uuid: string;
       name: string;
       checkUpdateUrl?: string;
+      downloadUrl?: string;
       metadata: Partial<Record<string, any>>;
     },
     delayFn?: () => Promise<any>,
     signal?: AbortSignal
   ): Promise<false | { updateAvailable: true; code: string; metadata: SCMetadata }> {
-    const { uuid, name, checkUpdateUrl } = script;
+    const { uuid, name, checkUpdateUrl, downloadUrl } = script;
 
     if (!checkUpdateUrl) {
       return false;
@@ -1136,18 +1073,32 @@ export class ScriptService {
       uuid,
       name,
     });
+    // 推算出的 meta.js 托管方不一定提供（如 GitHub raw、镜像站，#1840），此时回退到安装地址；
+    // 作者显式声明的检查地址失败则如实报告，不擅自换地址
+    const fallbackUrl =
+      downloadUrl && downloadUrl !== checkUpdateUrl && deriveMetaUrl(downloadUrl) === checkUpdateUrl
+        ? downloadUrl
+        : undefined;
+    const fetchMetadata = async (url: string) => {
+      const code = await fetchScriptBody(url, signal);
+      const metadata = parseMetadata(code);
+      if (!metadata) throw new ScriptSourceError("invalid", "parse metadata failed");
+      return { code, metadata };
+    };
     try {
       if (delayFn) {
         if (signal?.aborted) return false;
         await delayFn();
       }
       if (signal?.aborted) return false;
-      const code = await fetchScriptBody(checkUpdateUrl, signal);
-      const metadata = parseMetadata(code);
-      if (!metadata) {
-        logger.error("parse metadata failed");
-        return false;
+      let fetched: { code: string; metadata: SCMetadata };
+      try {
+        fetched = await fetchMetadata(checkUpdateUrl);
+      } catch (e) {
+        if (!fallbackUrl || signal?.aborted) throw e;
+        fetched = await fetchMetadata(fallbackUrl);
       }
+      const { code, metadata } = fetched;
       const newVersion = metadata.version?.[0] || "0.0";
       const oldVersion = script.metadata.version?.[0] || "0.0";
       // 对比版本大小
@@ -1156,8 +1107,13 @@ export class ScriptService {
       }
       return { updateAvailable: true, code, metadata };
     } catch (e) {
-      logger.error("check update failed", { ...Logger.E(e), check_update_url: checkUpdateUrl });
-      return false;
+      logger.error("check update failed", {
+        ...Logger.E(e),
+        check_update_url: checkUpdateUrl,
+        fallback_url: fallbackUrl,
+      });
+      // 失败必须与「已是最新」区分开：手动检查据此提示失败，批量检查由 allSettled 吸收为无更新
+      throw e;
     }
   }
 
@@ -1325,6 +1281,12 @@ export class ScriptService {
       return true;
     });
 
+    this.logger.info("check script updates start", {
+      checkType: opts.checkType,
+      total: checkScripts.length,
+      scripts: checkScripts.map((script) => script.name),
+    });
+
     const checkDelay =
       opts?.checkType === "user"
         ? {
@@ -1338,7 +1300,7 @@ export class ScriptService {
 
     const checkScriptsResult = await this.checkUpdatesAvailable(
       checkScripts.map((script) => script.uuid),
-      checkDelay
+      { ...checkDelay, checkType: opts.checkType }
     );
     const checkResults = [];
     const slienceUpdates = [];
@@ -1513,15 +1475,18 @@ export class ScriptService {
     return res;
   }
 
-  requestCheckUpdate(uuid: string) {
-    return this.checkUpdateAvailable(uuid).then((script) => {
-      if (script) {
-        // 如有更新则打开更新画面进行更新
-        this.openUpdatePage(script, "user");
-        return true;
-      }
-      return false;
-    });
+  async requestCheckUpdate(uuid: string): Promise<TCheckUpdateResult> {
+    let script: Awaited<ReturnType<ScriptService["checkUpdateAvailable"]>>;
+    try {
+      script = await this.checkUpdateAvailable(uuid);
+    } catch (e) {
+      // 失败已在 _checkUpdateAvailable 记录日志，这里只把原因转成页面可分组的结构
+      return { status: "failed", reason: toCheckUpdateFailure(e) };
+    }
+    if (!script) return { status: "latest" };
+    // 如有更新则打开更新画面进行更新
+    this.openUpdatePage(script, "user");
+    return { status: "found" };
   }
 
   isInstalled({ name, namespace }: { name: string; namespace: string }): Promise<App.IsInstalledResponse> {
@@ -1580,10 +1545,6 @@ export class ScriptService {
         this.normalizeScriptSortTask = null;
       });
     return this.normalizeScriptSortTask;
-  }
-
-  async getScriptAndCode(uuid: string) {
-    return this.scriptDAO.getAndCode(uuid);
   }
 
   // 脚本排序，after为排序后的uuid列表
@@ -1785,7 +1746,10 @@ export class ScriptService {
       for (const uuid of set) {
         const entry = data.get(uuid);
         try {
-          await this.installByCode({ uuid, code: entry!.newCode, upsertBy: "user" });
+          await this.installByCode(
+            { uuid, code: entry!.newCode, upsertBy: "user" },
+            { skipUpdateCacheReconcile: true }
+          );
           res.push({
             uuid,
             success: true,
@@ -1800,7 +1764,7 @@ export class ScriptService {
           });
         }
       }
-      if (this.scriptUpdateCheck.cacheFull?.list) {
+      if (updated.size > 0 && this.scriptUpdateCheck.cacheFull?.list) {
         this.scriptUpdateCheck.cacheFull = {
           ...this.scriptUpdateCheck.cacheFull,
           list: this.scriptUpdateCheck.cacheFull.list.filter((entry) => {
@@ -1829,8 +1793,8 @@ export class ScriptService {
 
     this.group.on("getAllScripts", this.getAllScripts.bind(this));
     this.group.on("getInstallInfo", this.getInstallInfo);
-    this.group.on("install", this.installScript.bind(this));
-    // 消息层会把 IGetSender 作为第二参传入，不能直接 bind：否则 sender 会落进 deleteBy
+    // 消息层会把 IGetSender 作为第二参传入，不能直接 bind：否则 sender 会落进内部 options / deleteBy
+    this.group.on("install", (param: TScriptInstallParam) => this.installScript(param));
     this.group.on("deletes", (uuids: string[]) => this.deleteScripts(uuids));
     this.group.on("purges", this.purgeScripts.bind(this));
     this.group.on("restores", this.restoreScripts.bind(this));
@@ -1851,7 +1815,9 @@ export class ScriptService {
     this.group.on("sortScript", this.sortScript.bind(this));
     this.group.on("pinToTop", this.pinToTop.bind(this));
     this.group.on("importByUrl", this.importByUrl.bind(this));
-    this.group.on("installByCode", this.installByCode.bind(this));
+    this.group.on("installByCode", (param: { uuid: string; code: string; upsertBy: InstallSource }) =>
+      this.installByCode(param)
+    );
     this.group.on("setCheckUpdateUrl", this.setCheckUpdateUrl.bind(this));
     this.group.on("updateMetadata", this.updateMetadata.bind(this));
     this.group.on("getBatchUpdateRecordLite", this.getBatchUpdateRecordLite.bind(this));

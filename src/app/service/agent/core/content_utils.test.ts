@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getTextContent, normalizeContent, isContentBlocks } from "./content_utils";
+import { getTextContent, isContentBlocks } from "./content_utils";
 import type { ContentBlock } from "./types";
 
 describe("content_utils", () => {
@@ -31,24 +31,6 @@ describe("content_utils", () => {
         { type: "audio", attachmentId: "a1", mimeType: "audio/wav", name: "clip.wav", durationMs: 5000 },
       ];
       expect(getTextContent(blocks)).toBe("Listen: ");
-    });
-  });
-
-  describe("normalizeContent", () => {
-    it("converts string to TextBlock[]", () => {
-      expect(normalizeContent("hello")).toEqual([{ type: "text", text: "hello" }]);
-    });
-
-    it("returns empty array for empty string", () => {
-      expect(normalizeContent("")).toEqual([]);
-    });
-
-    it("returns ContentBlock[] as-is", () => {
-      const blocks: ContentBlock[] = [
-        { type: "text", text: "hello" },
-        { type: "image", attachmentId: "img1", mimeType: "image/png" },
-      ];
-      expect(normalizeContent(blocks)).toBe(blocks);
     });
   });
 

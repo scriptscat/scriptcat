@@ -10,6 +10,7 @@ import { type Logger } from "@App/app/repo/logger";
 import { type Permission } from "@App/app/repo/permission";
 import type {
   InstallSource,
+  MenuClickEventInit,
   ScriptMenu,
   ScriptMenuItem,
   TBatchUpdateListAction,
@@ -37,6 +38,7 @@ import type { SearchEngineConfig } from "@App/app/service/agent/core/tools/searc
 import type {
   ScriptService,
   TCheckScriptUpdateOption,
+  TCheckUpdateResult,
   TOpenBatchUpdatePageOption,
   TRestoreResult,
   TScriptInstallParam,
@@ -243,7 +245,7 @@ export class ScriptClient extends Client {
   }
 
   requestCheckUpdate(uuid: string) {
-    return this.do("requestCheckUpdate", uuid);
+    return this.do<TCheckUpdateResult>("requestCheckUpdate", uuid);
   }
 
   sortScript(data: { before: string[]; after: string[] }) {
@@ -379,6 +381,8 @@ export type MenuClickParams = {
   uuid: string;
   menus: ScriptMenuItem[];
   inputValue?: any;
+  /** 触发菜单的 DOM 事件快照；省略时（如右键菜单触发）脚本侧补一个普通 click */
+  event?: MenuClickEventInit;
 };
 
 export class PopupClient extends Client {
@@ -390,11 +394,12 @@ export class PopupClient extends Client {
     return this.doThrow("getPopupData", data);
   }
 
-  menuClick(uuid: string, menus: ScriptMenuItem[], inputValue?: any) {
+  menuClick(uuid: string, menus: ScriptMenuItem[], inputValue?: any, event?: MenuClickEventInit) {
     return this.do("menuClick", {
       uuid,
       menus,
       inputValue,
+      event,
     } as MenuClickParams);
   }
 }
@@ -507,6 +512,17 @@ export class LogClient extends Client {
 
   clearLogs(): Promise<void> {
     return this.do("clearLogs");
+  }
+}
+
+export class InstallCompleteClient extends Client {
+  constructor(msgSender: MessageSend) {
+    super(msgSender, "serviceWorker/installComplete");
+  }
+
+  /** 返回安装完成页地址；用户关闭了该页面时为 undefined */
+  prepare(uuid: string): Promise<string | undefined> {
+    return this.do("prepare", uuid);
   }
 }
 

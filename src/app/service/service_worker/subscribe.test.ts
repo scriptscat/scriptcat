@@ -319,4 +319,54 @@ describe("SubscribeService —— 手动检查更新", () => {
     expect(res).toBe(false);
     expect(tabsCreate).not.toHaveBeenCalled();
   });
+
+  it("拉取或解析订阅失败时手动检查仍返回 false", async () => {
+    const { client, fetchMock } = await setup(subscribeCode("0.3.3"));
+    fetchMock.mockRejectedValueOnce(new Error("network error"));
+
+    await expect(client.checkUpdate(SUB_URL)).resolves.toBe(false);
+
+    fetchMock.mockResolvedValueOnce(new Response("<html>not a subscribe</html>", { status: 200 }));
+
+    await expect(client.checkUpdate(SUB_URL)).resolves.toBe(false);
+  });
+});
+
+describe("SubscribeService —— 自动检查订阅更新", () => {
+  beforeEach(async () => {
+    await chrome.storage.local.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("仅检查到期且启用的订阅，等待全部完成且单个失败不阻塞其它订阅", async () => {
+    const expired = Date.now() - 100_000_000;
+    const base = "https://sub-auto-check.example.test";
+    const [okUrl, brokenUrl, notDueUrl, disabledUrl] = ["ok", "broken", "notdue", "disabled"].map(
+      (id) => `${base}/${id}.user.sub.js`
+    );
+    const dao = new SubscribeDAO();
+    const saveSub = (url: string, overrides: Partial<Subscribe> = {}) =>
+      dao.save(makeSubscribe({ url, scripts: {}, metadata: { usersubscribe: [], version: ["1.0.0"] }, ...overrides }));
+    await Promise.all([
+      saveSub(okUrl, { checktime: expired }),
+      saveSub(brokenUrl, { checktime: expired }),
+      saveSub(notDueUrl, { checktime: Date.now() }),
+      saveSub(disabledUrl, { checktime: expired, status: SubscribeStatusType.disable }),
+    ]);
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === brokenUrl) throw new Error("network failed");
+      return new Response(subscribeCode("1.0.1"), { status: 200 });
+    });
+    fetchMock.mockClear();
+
+    const { service } = buildService();
+    await service.checkSubscribeUpdate(86400, false);
+
+    expect(fetchMock.mock.calls.map(([input]) => String(input)).sort()).toEqual([brokenUrl, okUrl].sort());
+    await expect(dao.get(okUrl)).resolves.toMatchObject({ metadata: { version: ["1.0.1"] } });
+  });
 });

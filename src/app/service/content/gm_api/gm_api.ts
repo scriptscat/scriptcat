@@ -17,6 +17,8 @@ import EventEmitter from "eventemitter3";
 import GMContext from "./gm_context";
 import { type ScriptRunResource } from "@App/app/repo/scripts";
 import type { ValueUpdateDataEncoded } from "../types";
+import type { MenuClickData } from "../../service_worker/types";
+import { createMenuEvent } from "@App/pkg/utils/menu_event";
 import { connect, sendMessage } from "@Packages/message/client";
 import { ScriptEnvTag } from "@Packages/message/consts";
 import { getStorageName } from "@App/pkg/utils/utils";
@@ -591,6 +593,7 @@ export default class GMApi extends GM_Base {
       typeof (details.name ?? "") !== "string" ||
       typeof (details.partitionKey ?? null) !== "object" ||
       typeof (details.path ?? "") !== "string" ||
+      typeof (details.sameSite ?? "") !== "string" ||
       typeof (details.secure ?? false) !== "boolean" ||
       typeof (details.session ?? false) !== "boolean" ||
       typeof (details.url ?? "") !== "string" ||
@@ -754,7 +757,12 @@ export default class GMApi extends GM_Base {
     }
     if (listener) {
       // GM_registerMenuCommand("hi", undefined, {accessKey:"h"}) 时TM不会报错
-      this.EE.addListener("menuClick:" + menuKey, listener);
+      // 按注册时的 options.inputType 区分输入型与普通菜单，避免以 inputValue 是否为 undefined 推断导致误传 Event
+      const isInputMenu = Boolean(options.inputType);
+      this.EE.addListener("menuClick:" + menuKey, (data?: MenuClickData) => {
+        const { inputValue, event } = data ?? {};
+        listener(isInputMenu ? inputValue : createMenuEvent(event));
+      });
     }
     // 发送至 service worker 处理（唯一键，显示名字，不包括id的其他设定）
     this.sendMessage("GM_registerMenuCommand", [menuKey, `${name}`, options] as GMRegisterMenuCommandParam);

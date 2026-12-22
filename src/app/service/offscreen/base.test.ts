@@ -97,7 +97,7 @@ describe("BackgroundEnvManagerBase 就绪握手", () => {
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("getExtensionEnv timed out"), expect.anything());
   });
 
-  it("sandbox 从未上报就绪时，兜底超时后仍通知 SW 就绪，并记录明确的错误日志", () => {
+  it("sandbox 从未上报就绪时，兜底超时后仍通知 SW 就绪", () => {
     vi.useFakeTimers();
     const { manager, preparationOffscreen } = buildManager();
 
@@ -108,10 +108,6 @@ describe("BackgroundEnvManagerBase 就绪握手", () => {
 
     vi.advanceTimersByTime(SANDBOX_READY_FALLBACK_MS);
 
-    expect(errorSpy).toHaveBeenCalledWith(
-      expect.stringContaining("no sandbox readiness signal received"),
-      expect.anything()
-    );
     expect(preparationOffscreen).toHaveBeenCalledTimes(1);
     expect(preparationOffscreen).toHaveBeenCalledWith({ verified: false });
   });

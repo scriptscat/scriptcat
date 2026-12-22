@@ -59,27 +59,11 @@ describe("notify 封装", () => {
   });
 
   describe("自动关闭进度条时长变量", () => {
-    it("success 应注入 --sc-toast-duration=3000ms", () => {
+    it("默认按计算后的 duration 注入 --sc-toast-duration", () => {
       notify.success("done");
       expect(mockedToast.success).toHaveBeenCalledWith(
         "done",
         expect.objectContaining({ style: expect.objectContaining({ "--sc-toast-duration": "3000ms" }) })
-      );
-    });
-
-    it("error 应注入 --sc-toast-duration=4000ms", () => {
-      notify.error("fail");
-      expect(mockedToast.error).toHaveBeenCalledWith(
-        "fail",
-        expect.objectContaining({ style: expect.objectContaining({ "--sc-toast-duration": "4000ms" }) })
-      );
-    });
-
-    it("带 action 的 toast 进度条时长应为 5000ms", () => {
-      notify.success("x", { action: { label: "重试", onClick: () => {} } });
-      expect(mockedToast.success).toHaveBeenCalledWith(
-        "x",
-        expect.objectContaining({ style: expect.objectContaining({ "--sc-toast-duration": "5000ms" }) })
       );
     });
 

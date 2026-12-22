@@ -24,6 +24,7 @@ import { SELF_METADATA_ONLY_RUN_ON_URL } from "@App/app/repo/metadata";
 import { BatchUpdateListActionCode } from "./types";
 import { stackAsyncTask } from "@App/pkg/utils/async_queue";
 import type * as ScriptUtils from "@App/pkg/utils/script";
+import { ScriptSourceError } from "@App/pkg/utils/script";
 import type * as Utils from "@App/pkg/utils/utils";
 
 // 打开更新详情页会真的发网络请求并开标签页；这两处替换成可断言的桩
@@ -1528,6 +1529,300 @@ describe("ScriptService._checkScriptUpdate —— 检查期间脚本被更新", 
   });
 });
 
+describe("ScriptService.installScript —— 批量更新缓存对账 (#1777)", () => {
+  const userscript = (version: string, connect: string[] = [], body = "console.log(1);") =>
+    [
+      "// ==UserScript==",
+      "// @name        对账目标",
+      "// @namespace   scriptcat-test",
+      `// @version     ${version}`,
+      ...connect.map((c) => `// @connect     ${c}`),
+      "// ==/UserScript==",
+      body,
+    ].join("\n");
+
+  const setup = async (cachedNewVersion = "3.0.0") => {
+    const { service, scriptDAO, codeDAO } = buildService();
+    const local = makeScript({
+      uuid: "u-rec",
+      name: "对账目标",
+      namespace: "scriptcat-test",
+      metadata: { name: ["对账目标"], namespace: ["scriptcat-test"], version: ["1.0.0"] },
+    });
+    await scriptDAO.save(local);
+    await codeDAO.save({ uuid: "u-rec", code: userscript("1.0.0") });
+    const newCode = userscript(cachedNewVersion, ["api.example.com"], "console.log('new');");
+    service["scriptUpdateCheck"].setCacheFull({
+      checktime: 123,
+      list: [
+        {
+          uuid: "u-rec",
+          checkUpdate: true,
+          oldCode: userscript("1.0.0"),
+          newCode,
+          newMeta: { version: [cachedNewVersion], connect: ["api.example.com"] },
+          script: local,
+          codeSimilarity: 0.1,
+          sites: ["example.com"],
+          withNewConnect: true,
+        },
+      ],
+    });
+    return { service, newCode };
+  };
+
+  const install = (service: ScriptService, code: string) =>
+    service.installByCode({ uuid: "u-rec", code, upsertBy: "user" });
+  const entryOf = (service: ScriptService) =>
+    service["scriptUpdateCheck"].cacheFull?.list?.find((e) => e.uuid === "u-rec");
+
+  it("从其他入口装上了缓存里的目标版本后,过期的待更新记录应被移除", async () => {
+    const { service, newCode } = await setup("2.0.0");
+
+    await install(service, newCode);
+
+    expect(entryOf(service)).toBeUndefined();
+  });
+
+  it("本地版本超过缓存目标版本时也应移除记录", async () => {
+    const { service } = await setup("2.0.0");
+
+    await install(service, userscript("2.5.0"));
+
+    expect(entryOf(service)).toBeUndefined();
+  });
+
+  it("本地改到仍低于缓存目标的版本时应按新本地状态刷新记录且不改检查时间", async () => {
+    const { service, newCode } = await setup("3.0.0");
+    const edited = userscript("2.0.0", ["api.example.com"], "console.log('new');");
+
+    await install(service, edited);
+
+    const entry = entryOf(service);
+    expect(entry?.checkUpdate).toBe(true);
+    expect(entry?.oldCode).toBe(edited);
+    expect(entry?.newCode).toBe(newCode);
+    expect(entry?.script?.metadata.version).toEqual(["2.0.0"]);
+    // 本地已有该 @connect,不再算新增 connect;代码几乎一致,相似度应明显升高
+    expect(entry?.withNewConnect).toBe(false);
+    expect(entry?.codeSimilarity).toBeGreaterThan(0.5);
+    expect(service["scriptUpdateCheck"].cacheFull?.checktime).toBe(123);
+  });
+
+  it("只改代码不改版本号时也应用新代码重算相似度", async () => {
+    const { service } = await setup("3.0.0");
+    const edited = userscript("1.0.0", [], "console.log('new');");
+
+    await install(service, edited);
+
+    expect(entryOf(service)?.oldCode).toBe(edited);
+    expect(entryOf(service)?.codeSimilarity).toBeGreaterThan(0.1);
+  });
+
+  it("缓存里没有该脚本时安装不应改动缓存", async () => {
+    const { service } = await setup("3.0.0");
+    const before = service["scriptUpdateCheck"].cacheFull;
+
+    await service.installByCode({
+      uuid: "u-other",
+      code: userscript("1.0.0").replace("对账目标", "无关脚本"),
+      upsertBy: "user",
+    });
+
+    expect(service["scriptUpdateCheck"].cacheFull).toBe(before);
+    expect(entryOf(service)?.codeSimilarity).toBe(0.1);
+  });
+
+  it("对账目标条目时不应改动缓存里的其它脚本条目", async () => {
+    const { service, newCode } = await setup("2.0.0");
+    const otherScript = makeScript({
+      uuid: "u-keep",
+      name: "其他脚本",
+      namespace: "scriptcat-test",
+      metadata: { name: ["其他脚本"], namespace: ["scriptcat-test"], version: ["1.0.0"] },
+    });
+    const otherEntry = {
+      uuid: "u-keep",
+      checkUpdate: true as const,
+      oldCode: userscript("1.0.0"),
+      newCode: userscript("2.0.0"),
+      newMeta: { version: ["2.0.0"], connect: [] },
+      script: otherScript,
+      codeSimilarity: 0.42,
+      sites: ["other.example.com"],
+      withNewConnect: false,
+    };
+    const existing = service["scriptUpdateCheck"].cacheFull!;
+    service["scriptUpdateCheck"].setCacheFull({
+      ...existing,
+      list: [...existing.list!, otherEntry],
+    });
+
+    await install(service, newCode);
+
+    expect(entryOf(service)).toBeUndefined();
+    expect(service["scriptUpdateCheck"].cacheFull?.list?.find((e) => e.uuid === "u-keep")).toBe(otherEntry);
+  });
+
+  it("缓存条目为 checkUpdate:false 时安装不应改动缓存或广播刷新", async () => {
+    const { service, scriptDAO, codeDAO } = buildService();
+    const local = makeScript({
+      uuid: "u-rec",
+      name: "对账目标",
+      namespace: "scriptcat-test",
+      metadata: { name: ["对账目标"], namespace: ["scriptcat-test"], version: ["1.0.0"] },
+    });
+    await scriptDAO.save(local);
+    await codeDAO.save({ uuid: "u-rec", code: userscript("1.0.0") });
+    service["scriptUpdateCheck"].setCacheFull({
+      checktime: 123,
+      list: [{ uuid: "u-rec", checkUpdate: false }],
+    });
+    const before = service["scriptUpdateCheck"].cacheFull;
+    const announceSpy = vi.spyOn(service["scriptUpdateCheck"], "announceMessage");
+
+    await install(service, userscript("2.0.0"));
+
+    expect(service["scriptUpdateCheck"].cacheFull).toBe(before);
+    expect(announceSpy).not.toHaveBeenCalled();
+  });
+
+  it("本地移除缓存目标所需的 @connect 后 withNewConnect 应由 false 翻为 true", async () => {
+    const { service, scriptDAO, codeDAO } = buildService();
+    const local = makeScript({
+      uuid: "u-rec",
+      name: "对账目标",
+      namespace: "scriptcat-test",
+      metadata: {
+        name: ["对账目标"],
+        namespace: ["scriptcat-test"],
+        version: ["1.0.0"],
+        connect: ["api.example.com"],
+      },
+    });
+    await scriptDAO.save(local);
+    await codeDAO.save({ uuid: "u-rec", code: userscript("1.0.0", ["api.example.com"]) });
+    service["scriptUpdateCheck"].setCacheFull({
+      checktime: 123,
+      list: [
+        {
+          uuid: "u-rec",
+          checkUpdate: true,
+          oldCode: userscript("1.0.0", ["api.example.com"]),
+          newCode: userscript("3.0.0", ["api.example.com"], "console.log('new');"),
+          newMeta: { version: ["3.0.0"], connect: ["api.example.com"] },
+          script: local,
+          codeSimilarity: 0.9,
+          sites: ["example.com"],
+          withNewConnect: false,
+        },
+      ],
+    });
+
+    await install(service, userscript("2.0.0", [], "console.log('new');"));
+
+    expect(entryOf(service)?.withNewConnect).toBe(true);
+  });
+
+  it("缓存条目的 newMeta 缺少 version 字段时不应抛错并按 0.0 对账", async () => {
+    const { service, scriptDAO, codeDAO } = buildService();
+    const local = makeScript({
+      uuid: "u-rec",
+      name: "对账目标",
+      namespace: "scriptcat-test",
+      metadata: { name: ["对账目标"], namespace: ["scriptcat-test"], version: ["0.0-alpha"] },
+    });
+    await scriptDAO.save(local);
+    await codeDAO.save({ uuid: "u-rec", code: userscript("0.0-alpha") });
+    // _checkScriptUpdate 写入的是 { ...result.metadata }，远端无 @version 时 newMeta.version 为 undefined
+    service["scriptUpdateCheck"].setCacheFull({
+      checktime: 123,
+      list: [
+        {
+          uuid: "u-rec",
+          checkUpdate: true,
+          oldCode: userscript("0.0-alpha"),
+          newCode: "// ==UserScript==\n// @name 对账目标\n// ==/UserScript==\nconsole.log('new');",
+          newMeta: {},
+          script: local,
+          codeSimilarity: 0.5,
+          sites: [],
+          withNewConnect: false,
+        },
+      ],
+    });
+
+    await expect(install(service, userscript("0.0.1"))).resolves.toBeDefined();
+    expect(entryOf(service)).toBeUndefined();
+  });
+
+  it("对账内部抛错时不应把已写库成功的安装报成失败", async () => {
+    const { service, newCode } = await setup("2.0.0");
+    vi.spyOn(service["scriptUpdateCheck"], "reconcileInstalledScript").mockImplementation(() => {
+      throw new Error("reconcile boom");
+    });
+
+    await expect(install(service, newCode)).resolves.toBeDefined();
+  });
+
+  it("批量更新路径执行多条安装时只应在整批结束后刷新并广播一次缓存", async () => {
+    const { service, scriptDAO, codeDAO } = buildService();
+    for (const uuid of ["u-1", "u-2"]) {
+      const name = `批量目标-${uuid}`;
+      await scriptDAO.save(
+        makeScript({
+          uuid,
+          name,
+          namespace: "scriptcat-test",
+          metadata: { name: [name], namespace: ["scriptcat-test"], version: ["1.0.0"] },
+        })
+      );
+      await codeDAO.save({ uuid, code: userscript("1.0.0").replace("对账目标", name) });
+    }
+    service["scriptUpdateCheck"].setCacheFull({
+      checktime: 123,
+      list: ["u-1", "u-2"].map((uuid) => {
+        const name = `批量目标-${uuid}`;
+        return {
+          uuid,
+          checkUpdate: true as const,
+          oldCode: userscript("1.0.0").replace("对账目标", name),
+          newCode: userscript("2.0.0").replace("对账目标", name),
+          newMeta: { version: ["2.0.0"], connect: [] },
+          script: makeScript({
+            uuid,
+            name,
+            namespace: "scriptcat-test",
+            metadata: { name: [name], namespace: ["scriptcat-test"], version: ["1.0.0"] },
+          }),
+          codeSimilarity: 0.9,
+          sites: [],
+          withNewConnect: false,
+        };
+      }),
+    });
+    const setCacheSpy = vi.spyOn(service["scriptUpdateCheck"], "setCacheFull");
+    const announceSpy = vi.spyOn(service["scriptUpdateCheck"], "announceMessage");
+
+    const res = await service.batchUpdateListAction({
+      actionCode: BatchUpdateListActionCode.UPDATE,
+      actionPayload: [{ uuid: "u-1" }, { uuid: "u-2" }],
+    });
+
+    expect(res).toEqual({
+      ok: true,
+      items: [
+        { uuid: "u-1", success: true },
+        { uuid: "u-2", success: true },
+      ],
+    });
+    expect(service["scriptUpdateCheck"].cacheFull?.list).toEqual([]);
+    expect(setCacheSpy).toHaveBeenCalledTimes(1);
+    expect(announceSpy).toHaveBeenCalledTimes(1);
+    expect(announceSpy).toHaveBeenCalledWith({ refreshRecord: true });
+  });
+});
+
 describe("ScriptService.openUpdatePageByUUID —— 打开单条更新详情", () => {
   const URL = "https://example.test/open.user.js";
   const userscript = (version: string) =>
@@ -1681,5 +1976,186 @@ describe("ScriptService.batchUpdateListAction —— 忽略更新", () => {
 
     expect(res?.ok).toBe(true);
     expect(res?.items[0]).toMatchObject({ uuid: "missing", success: false });
+  });
+});
+
+describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退 (#1840)", () => {
+  // 未声明 @updateURL/@downloadURL 的脚本：检查地址由安装地址的 user.js 推算成 meta.js，
+  // GitHub raw、镜像站等托管方并不提供 meta.js
+  const USER_URL = "https://example.test/gh-pages/main.user.js";
+  const META_URL = "https://example.test/gh-pages/main.meta.js";
+  const userscript = (version: string) =>
+    [
+      "// ==UserScript==",
+      "// @name        回退目标",
+      "// @namespace   scriptcat-test",
+      `// @version     ${version}`,
+      "// ==/UserScript==",
+      "console.log(1);",
+    ].join("\n");
+
+  const saveTarget = (scriptDAO: ScriptDAO, overrides: Partial<Script> = {}, uuid = "u-fallback") =>
+    scriptDAO.save(
+      makeScript({
+        uuid,
+        name: "回退目标",
+        namespace: "scriptcat-test",
+        metadata: { name: ["回退目标"], namespace: ["scriptcat-test"], version: ["1.9.4.4-2026-11-01"] },
+        origin: USER_URL,
+        downloadUrl: USER_URL,
+        checkUpdateUrl: META_URL,
+        checkUpdate: true,
+        ...overrides,
+      })
+    );
+
+  const metaNotFound = (code: string) => async (url: string) => {
+    if (url === META_URL) throw new Error("fetch script info failed");
+    if (url === USER_URL) return code;
+    throw new Error(`unexpected url ${url}`);
+  };
+
+  beforeEach(() => {
+    h.fetchScriptBody.mockReset();
+  });
+
+  it("meta.js 请求失败时改用安装地址检查，仅日期后缀变化也判定为有更新", async () => {
+    const { service, scriptDAO } = buildService();
+    await saveTarget(scriptDAO);
+    h.fetchScriptBody.mockImplementation(metaNotFound(userscript("1.9.4.4-2026-11-08")));
+
+    await expect(service.checkUpdateAvailable("u-fallback")).resolves.toMatchObject({ uuid: "u-fallback" });
+    expect(h.fetchScriptBody.mock.calls.map(([url]) => url)).toEqual([META_URL, USER_URL]);
+  });
+
+  it("回退拉到的版本未变化时判定为已是最新", async () => {
+    const { service, scriptDAO } = buildService();
+    await saveTarget(scriptDAO);
+    h.fetchScriptBody.mockImplementation(metaNotFound(userscript("1.9.4.4-2026-11-01")));
+
+    await expect(service.checkUpdateAvailable("u-fallback")).resolves.toBe(false);
+  });
+
+  it("meta.js 可用时不再请求安装地址", async () => {
+    const { service, scriptDAO } = buildService();
+    await saveTarget(scriptDAO);
+    h.fetchScriptBody.mockResolvedValue(userscript("1.9.4.4-2026-11-08"));
+
+    await expect(service.checkUpdateAvailable("u-fallback")).resolves.toMatchObject({ uuid: "u-fallback" });
+    expect(h.fetchScriptBody.mock.calls.map(([url]) => url)).toEqual([META_URL]);
+  });
+
+  it("推算地址与安装地址都失败时如实报告检查失败，而不是已是最新", async () => {
+    const { service, scriptDAO } = buildService();
+    await saveTarget(scriptDAO);
+    h.fetchScriptBody.mockRejectedValue(new Error("fetch script info failed"));
+
+    await expect(service.checkUpdateAvailable("u-fallback")).rejects.toThrow("fetch script info failed");
+    expect(h.fetchScriptBody.mock.calls.map(([url]) => url)).toEqual([META_URL, USER_URL]);
+  });
+
+  it("作者显式声明的检查地址失败时不回退，直接报告失败", async () => {
+    const { service, scriptDAO } = buildService();
+    const explicitUpdateUrl = "https://updates.example.test/script.meta.js";
+    await saveTarget(scriptDAO, { checkUpdateUrl: explicitUpdateUrl });
+    h.fetchScriptBody.mockRejectedValue(new Error("fetch script info failed"));
+
+    await expect(service.checkUpdateAvailable("u-fallback")).rejects.toThrow("fetch script info failed");
+    expect(h.fetchScriptBody.mock.calls.map(([url]) => url)).toEqual([explicitUpdateUrl]);
+  });
+
+  it("批量检查中单个脚本失败不影响其它脚本的检查结果", async () => {
+    const { service, scriptDAO } = buildService();
+    const brokenUrl = "https://broken.example.test/a.meta.js";
+    await saveTarget(scriptDAO, { checkUpdateUrl: brokenUrl }, "u-broken");
+    await saveTarget(scriptDAO, {}, "u-fallback");
+    h.fetchScriptBody.mockImplementation(async (url: string) => {
+      if (url === brokenUrl) throw new Error("fetch script info failed");
+      return metaNotFound(userscript("1.9.4.4-2026-11-08"))(url);
+    });
+
+    const results = await service.checkUpdatesAvailable(["u-broken", "u-fallback"], { MIN_DELAY: 0, MAX_DELAY: 0 });
+
+    expect(results[0]).toBe(false);
+    expect(results[1]).toMatchObject({ updateAvailable: true, metadata: { version: ["1.9.4.4-2026-11-08"] } });
+  });
+});
+
+describe("ScriptService.requestCheckUpdate —— 返回带类型的检查结果 (#1872)", () => {
+  // 消息通道只能把异常压成字符串，页面要按失败原因分组给出处理建议，所以失败必须以返回值携带类型
+  const URL_ = "https://updates.example.test/typed.meta.js";
+  const meta = (version: string) =>
+    [
+      "// ==UserScript==",
+      "// @name 类型结果",
+      "// @namespace scriptcat-test",
+      `// @version ${version}`,
+      "// ==/UserScript==",
+    ].join("\n");
+  const setup = async () => {
+    const { service, scriptDAO } = buildService();
+    await scriptDAO.save(
+      makeScript({
+        uuid: "u-typed",
+        name: "类型结果",
+        namespace: "scriptcat-test",
+        metadata: { name: ["类型结果"], namespace: ["scriptcat-test"], version: ["1.0"] },
+        checkUpdateUrl: URL_,
+        checkUpdate: true,
+      })
+    );
+    const openUpdatePage = vi.spyOn(service, "openUpdatePage").mockResolvedValue(undefined as never);
+    return { service, openUpdatePage };
+  };
+
+  beforeEach(() => {
+    h.fetchScriptBody.mockReset();
+  });
+
+  it("有新版本时返回 found，并照常打开更新页", async () => {
+    const { service, openUpdatePage } = await setup();
+    h.fetchScriptBody.mockResolvedValue(meta("2.0"));
+
+    await expect(service.requestCheckUpdate("u-typed")).resolves.toEqual({ status: "found" });
+    expect(openUpdatePage).toHaveBeenCalledTimes(1);
+  });
+
+  it("版本未变时返回 latest，不打开更新页", async () => {
+    const { service, openUpdatePage } = await setup();
+    h.fetchScriptBody.mockResolvedValue(meta("1.0"));
+
+    await expect(service.requestCheckUpdate("u-typed")).resolves.toEqual({ status: "latest" });
+    expect(openUpdatePage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "网络不可达",
+      new ScriptSourceError("network", "Failed to fetch"),
+      { kind: "network", message: "Failed to fetch" },
+    ],
+    [
+      "HTTP 404",
+      new ScriptSourceError("http", "fetch script info failed", { status: 404 }),
+      { kind: "http", status: 404, message: "fetch script info failed" },
+    ],
+    ["返回网页", new ScriptSourceError("html", "url is html"), { kind: "html", message: "url is html" }],
+    ["未分类的异常", new Error("boom"), { kind: "unknown", message: "boom" }],
+  ])("%s 时返回 failed 及对应原因", async (_label, error, reason) => {
+    const { service, openUpdatePage } = await setup();
+    h.fetchScriptBody.mockRejectedValue(error);
+
+    await expect(service.requestCheckUpdate("u-typed")).resolves.toEqual({ status: "failed", reason });
+    expect(openUpdatePage).not.toHaveBeenCalled();
+  });
+
+  it("地址返回的内容读不出脚本元数据时返回 invalid", async () => {
+    const { service } = await setup();
+    h.fetchScriptBody.mockResolvedValue("not a userscript");
+
+    await expect(service.requestCheckUpdate("u-typed")).resolves.toEqual({
+      status: "failed",
+      reason: { kind: "invalid", message: "parse metadata failed" },
+    });
   });
 });

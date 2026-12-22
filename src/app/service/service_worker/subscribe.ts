@@ -255,25 +255,26 @@ export class SubscribeService {
       url,
       name,
     });
+    let code: string;
     try {
       if (delayFn) await delayFn();
-      const code = await fetchScriptBody(url); // user.sub.js 的 代码
-      const metadata = parseMetadata(code); // user.sub.js 的 metadata = 代码内容分析; metadata.usersubscribe 是 空阵列
-      if (!metadata || !metadata.usersubscribe) {
-        logger.error("parse metadata failed");
-        return false;
-      }
-      const newVersion = metadata.version?.[0] || "0.0";
-      const oldVersion = subscribe.metadata.version?.[0] || "0.0";
-      // 对比版本大小
-      if (ltever(newVersion, oldVersion)) {
-        return false;
-      }
-      return { updateAvailable: true, code, metadata };
+      code = await fetchScriptBody(url); // user.sub.js 的 代码
     } catch (e) {
       logger.error("check update failed", { ...Logger.E(e), subscribe_url: url });
+      throw e;
+    }
+    const metadata = parseMetadata(code); // user.sub.js 的 metadata = 代码内容分析; metadata.usersubscribe 是 空阵列
+    if (!metadata || !metadata.usersubscribe) {
+      logger.error("parse metadata failed");
+      throw new Error("parse metadata failed");
+    }
+    const newVersion = metadata.version?.[0] || "0.0";
+    const oldVersion = subscribe.metadata.version?.[0] || "0.0";
+    // 对比版本大小
+    if (ltever(newVersion, oldVersion)) {
       return false;
     }
+    return { updateAvailable: true, code, metadata };
   }
 
   // 检查更新
@@ -282,14 +283,18 @@ export class SubscribeService {
    * @param source 系统自动检查: "system"; subscribeClient.checkUpdate(subscribe.url) 的时候: "user"
    * @returns
    */
-  checkUpdate(url: string, source: InstallSource): Promise<SubscribeCheckUpdateResult> {
-    return this.withSubscribeOperation(url, () => this.checkUpdateSubscribe(url, source));
+  async checkUpdate(url: string, source: InstallSource): Promise<SubscribeCheckUpdateResult> {
+    const outcome = await this.withSubscribeOperation(url, () => this.checkUpdateSubscribeOutcome(url, source));
+    return outcome === "updated" || outcome === "confirm" ? outcome : false;
   }
 
-  private async checkUpdateSubscribe(url: string, source: InstallSource): Promise<SubscribeCheckUpdateResult> {
+  private async checkUpdateSubscribeOutcome(
+    url: string,
+    source: InstallSource
+  ): Promise<"updated" | "confirm" | "noUpdate" | "failed"> {
     const subscribe = await this.subscribeDAO.get(url);
     if (!subscribe) {
-      return false;
+      return "noUpdate";
     }
     // 先写入更新触发时间
     await this.subscribeDAO.update(url, { checktime: Date.now() });
@@ -297,7 +302,13 @@ export class SubscribeService {
       url: subscribe.url,
       name: subscribe.name,
     });
-    const res = await this._checkUpdateAvailable(subscribe);
+    let res: Awaited<ReturnType<SubscribeService["_checkUpdateAvailable"]>>;
+    try {
+      res = await this._checkUpdateAvailable(subscribe);
+    } catch {
+      // 失败已在 _checkUpdateAvailable 记录日志
+      return "failed";
+    }
     if (res) {
       const { code, metadata } = res;
       const { url } = subscribe;
@@ -321,10 +332,10 @@ export class SubscribeService {
         return "confirm";
       } catch (e) {
         logger.error("check update failed", { ...Logger.E(e), subscribe_url: url });
-        return false;
+        return "failed";
       }
     }
-    return false;
+    return "noUpdate";
   }
 
   // 订阅始终尝试静默更新，不受「非重要变更静默更新脚本」开关控制
@@ -350,17 +361,71 @@ export class SubscribeService {
   }
 
   async checkSubscribeUpdate(checkCycle: number, checkDisable: boolean) {
-    const list = await this.subscribeDAO.find((_, value) => {
-      return value.checktime + checkCycle * 1000 < Date.now();
-    });
-
-    for (const subscribe of list) {
+    const allSubscribes = await this.subscribeDAO.find();
+    if (allSubscribes.length === 0) {
+      return;
+    }
+    const now = Date.now();
+    const checkSubscribes = allSubscribes.filter((subscribe) => {
+      if (subscribe.checktime + checkCycle * 1000 >= now) {
+        return false;
+      }
       if (!checkDisable && subscribe.status === SubscribeStatusType.disable) {
         // 旧代码一直写反了这个 enable disable
-        continue;
+        return false;
       }
-      this.checkUpdate(subscribe.url, "system");
+      return true;
+    });
+
+    this.logger.info("check subscribe updates start", {
+      checkType: "system",
+      total: checkSubscribes.length,
+      subscribes: checkSubscribes.map((subscribe) => subscribe.name),
+    });
+
+    if (checkSubscribes.length === 0) {
+      this.logger.info("check subscribe updates finished", {
+        checkType: "system",
+        total: 0,
+        found: 0,
+        failed: 0,
+        noUpdate: 0,
+      });
+      return;
     }
+
+    const foundSubscribes: string[] = [];
+    const failedSubscribes: string[] = [];
+    let noUpdate = 0;
+
+    await Promise.allSettled(
+      checkSubscribes.map(async (subscribe) => {
+        try {
+          const outcome = await this.withSubscribeOperation(subscribe.url, () =>
+            this.checkUpdateSubscribeOutcome(subscribe.url, "system")
+          );
+          if (outcome === "updated" || outcome === "confirm") {
+            foundSubscribes.push(subscribe.name);
+          } else if (outcome === "failed") {
+            failedSubscribes.push(subscribe.name);
+          } else {
+            noUpdate++;
+          }
+        } catch {
+          failedSubscribes.push(subscribe.name);
+        }
+      })
+    );
+
+    this.logger.info("check subscribe updates finished", {
+      checkType: "system",
+      total: checkSubscribes.length,
+      found: foundSubscribes.length,
+      failed: failedSubscribes.length,
+      noUpdate,
+      ...(foundSubscribes.length > 0 ? { foundSubscribes } : {}),
+      ...(failedSubscribes.length > 0 ? { failedSubscribes } : {}),
+    });
   }
 
   requestCheckUpdate({ url }: { url: string }) {

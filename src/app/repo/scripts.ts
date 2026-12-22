@@ -51,9 +51,6 @@ export type UserConfig = Partial<
   }
 >;
 
-// 排除掉 #options
-export type UserConfigWithoutOptions = Omit<{ [key: string]: ConfigGroup }, "#options">;
-
 export interface Script {
   uuid: string; // 脚本uuid,通过脚本uuid识别唯一脚本
   name: string; // 脚本名称
@@ -136,6 +133,7 @@ export type TScriptInfo = Override<
     originalMetadata?: Partial<Record<string, string[]>>;
     resource: PageScriptResource;
     requireCssResource?: PageScriptResource;
+    // 只有不预注册（CompiledResource.deliverOnPageLoad）的脚本才非空：挂载 window[flag] 的注入代码，由 content 负责注入
     code: "" | string;
     sort?: number;
     flag: string;
@@ -182,27 +180,9 @@ export class ScriptDAO extends Repo<Script> {
     return Object.assign(script, code);
   }
 
-  public findByName(name: string) {
-    return this.findOne((key, value) => {
-      return value.name === name;
-    });
-  }
-
   public findByNameAndNamespace(name: string, namespace: string) {
     return this.findOne((key, value) => {
       return value.name === name && (!namespace || value.namespace === namespace);
-    });
-  }
-
-  public findByUUIDAndSubscribeUrl(uuid: string, suburl: string) {
-    return this.findOne((key, value) => {
-      return value.uuid === uuid && value.subscribeUrl === suburl;
-    });
-  }
-
-  public findByOriginAndSubscribeUrl(origin: string, suburl: string) {
-    return this.findOne((key, value) => {
-      return value.origin === origin && value.subscribeUrl === suburl;
     });
   }
 

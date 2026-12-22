@@ -8,6 +8,7 @@ import { embeddedPatternCheckerString, type EmbeddedURLRuleEntry, type URLRuleEn
 import { parseResourceDeclaration } from "@App/pkg/utils/resource";
 import { getGrantCandidates } from "./gm_api/grant";
 import { pickPageLoadScriptFields } from "./page_load_contract";
+import { Native } from "./global";
 
 export type CompileScriptCodeResource = {
   name: string;
@@ -17,7 +18,7 @@ export type CompileScriptCodeResource = {
 };
 
 // 参考了tm的实现
-export const waitBody = (callback: () => void) => {
+const waitBody = (callback: () => void) => {
   // 只读取一次 document，避免重复访问 getter
   let doc: Document | null = document;
 
@@ -56,6 +57,60 @@ export const waitBody = (callback: () => void) => {
 
   doc = null; // 释放引用，便于 GC
 };
+
+const runSafely = (callback: () => void) => {
+  try {
+    callback();
+  } catch {
+    // 屏蔽错误，防止脚本报错导致后续脚本无法执行
+  }
+};
+
+const onDOMReady = (callback: () => void) => {
+  if (document.readyState !== "loading") {
+    callback();
+    return;
+  }
+  Native.addEventListener.call(document, "DOMContentLoaded", callback, { once: true });
+};
+
+const waitDOMContentLoaded = (callback: () => void) => onDOMReady(() => runSafely(callback));
+
+const waitDocumentIdle = (callback: () => void) => {
+  if (document.readyState === "complete") {
+    runSafely(callback);
+    return;
+  }
+  // 浏览器原生的 document_idle 多在 readyState 还是 interactive 时就注入，等 load 会被图片等资源拖慢数秒。
+  // 这里在 DOM 就绪后让出一个宏任务：既不早于 document-end，也不受资源加载拖累
+  onDOMReady(() => Native.setTimeout.call(window, () => runSafely(callback), 0));
+};
+
+/**
+ * 按 @run-at 调度脚本执行。
+ *
+ * 收不窄的正则 @include 脚本不向浏览器注册，代码随 pageLoad 下发（见 getUserScriptRegister 的 deliverOnPageLoad），
+ * 没有浏览器把关的 runAt；已注册脚本的 flag 则总是在浏览器 runAt 之后才挂上，到这里时 DOM 状态已满足，立即放行。
+ * 两类脚本都经这里调度，时机契约只有一个 owner。
+ */
+export function scheduleScriptExec(metadata: SCMetadata, exec: () => void) {
+  switch (metadata["run-at"]?.[0]) {
+    // context-menu 的脚本体已延后到菜单回调里，这里执行的只是菜单注册，同样越早越好
+    case "document-start":
+    case "context-menu":
+      runSafely(exec);
+      break;
+    case "document-body":
+      waitBody(exec);
+      break;
+    case "document-end":
+      waitDOMContentLoaded(exec);
+      break;
+    // 没写 @run-at 时浏览器默认就是 document_idle，调度侧对齐
+    default:
+      waitDocumentIdle(exec);
+  }
+}
 
 // 根据ScriptRunResource获取require的资源
 export function getScriptRequire(scriptRes: ScriptRunResource): CompileScriptCodeResource["require"] {

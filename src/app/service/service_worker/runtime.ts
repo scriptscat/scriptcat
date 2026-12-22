@@ -62,6 +62,7 @@ import {
   type URLRuleEntry,
 } from "@App/pkg/utils/url_matcher";
 import { parseUserConfig } from "@App/pkg/utils/yaml";
+import { parseResourceDeclaration } from "@App/pkg/utils/resource";
 import type { CompiledResource, Resource, ResourceType } from "@App/app/repo/resource";
 import { CompiledResourceDAO, CompiledResourceNamespace } from "@App/app/repo/resource";
 import { setOnTabURLChanged } from "./url_monitor";
@@ -106,6 +107,7 @@ type TPageLoadScriptCache = {
   userConfig: UserConfig | undefined;
   resourceByType: TRuntimeResourceByType;
   localResources: TLocalResourceCache[];
+  deliverOnPageLoad: boolean;
 };
 
 const runtimeGlobal = {
@@ -465,6 +467,11 @@ export class RuntimeService {
       // 供 Popup 恢复用的原始规则，这里再清掉持久化的 CompiledResource 并注销浏览器旧注册，
       // 否则 SW 重启后 waitInit 会信任旧资源、让旧范围复活。
       await this.compiledResourceDAO.delete(script.uuid);
+      await this.unregistryPageScripts([script.uuid]);
+      return;
+    }
+    if (ret.compiledResource.deliverOnPageLoad) {
+      // 规则改成收不窄的正则后，之前的预注册必须撤掉，否则代码仍挂在所有页面
       await this.unregistryPageScripts([script.uuid]);
       return;
     }
@@ -853,11 +860,10 @@ export class RuntimeService {
     const scriptMatchInfo = await this.applyScriptMatchInfo(scriptRes);
     if (!scriptMatchInfo) return undefined;
     // 生效规则一条 inclusion 都不剩（用户把当前站点从匹配中移除后可能如此）时不能注册：
-    // getApiMatchesAndGlobs 对没有 match pattern 的规则集会退回 *://*/*，注册出去等于全站运行。
+    // 这种规则集转换不出任何 matches，提前返回，免得后面把它当成「只匹配不支持的 scheme」记警告。
     if (!scriptMatchInfo.scriptUrlPatterns.some((rule) => rule.ruleType & RuleTypeBit.INCLUSION)) return undefined;
 
-    const res = getUserScriptRegister(scriptMatchInfo);
-    const registerScript = res.registerScript;
+    const { registerScript, deliverOnPageLoad } = getUserScriptRegister(scriptMatchInfo);
 
     let jsCode = "";
     if (withCode) {
@@ -890,6 +896,7 @@ export class RuntimeService {
       runAt: registerScript.runAt || "",
       scriptUrlPatterns: scriptUrlPatterns,
       originalUrlPatterns: scriptUrlPatterns === originalUrlPatterns ? null : originalUrlPatterns,
+      deliverOnPageLoad,
     } as CompiledResource;
 
     this.compiledResourceDAO.save(result);
@@ -960,10 +967,10 @@ export class RuntimeService {
           if (!ret) return undefined;
           result = ret.compiledResource;
           resultCode = ret.jsCode;
-        } else {
+        } else if (!result.deliverOnPageLoad) {
           resultCode = await this.restoreJSCodeFromCompiledResource(script, result);
         }
-        if (!resultCode) return undefined;
+        if (result.deliverOnPageLoad || !resultCode) return undefined;
         const registerScript = {
           id: result.uuid,
           js: [{ code: resultCode }],
@@ -1430,21 +1437,37 @@ export class RuntimeService {
     };
   }
 
-  private getLocalResourceCacheList(resourceByType: TRuntimeResourceByType) {
-    const localResources: TLocalResourceCache[] = [];
+  private getLocalResourceCacheList(scriptRes: ScriptRunResource, resourceByType: TRuntimeResourceByType) {
+    // 从脚本 metadata 而非 resourceByType 收集 file:/// 声明：初始读取失败时 resourceByType 不含空占位，
+    // 仍需保留刷新条目以便文件恢复可读后能热加载。
+    const localResources = new Map<string, TLocalResourceCache>();
     for (const type of ["require", "require-css", "resource"] as const) {
-      for (const [resourceKey, res] of Object.entries(resourceByType[type])) {
-        if (res.url.startsWith("file:///")) {
-          localResources.push({
-            resourceKey,
-            url: res.url,
-            type,
-            sha512: res.hash?.sha512,
-          });
+      const metadataEntries = scriptRes.metadata[type];
+      if (!metadataEntries) continue;
+      for (const mdValue of metadataEntries) {
+        let resourceKey: string;
+        let resourcePath: string;
+        if (type === "resource") {
+          const declaration = parseResourceDeclaration(mdValue);
+          if (!declaration) continue;
+          resourceKey = declaration.name;
+          resourcePath = declaration.url;
+        } else {
+          resourceKey = mdValue;
+          resourcePath = mdValue;
         }
+        if (!resourcePath.startsWith("file:///")) continue;
+        const u = parseUrlSRI(resourcePath);
+        const res = resourceByType[type][resourceKey];
+        localResources.set(`${type}:${resourceKey}`, {
+          resourceKey,
+          url: u.originalUrl,
+          type,
+          sha512: res?.hash?.sha512,
+        });
       }
     }
-    return localResources;
+    return [...localResources.values()];
   }
 
   private async buildPageLoadScriptCache(
@@ -1472,7 +1495,8 @@ export class RuntimeService {
       userConfigStr: codeInfo.userConfigStr,
       userConfig: codeInfo.userConfig,
       resourceByType: this.cloneRuntimeResourceByType(resourceByType),
-      localResources: this.getLocalResourceCacheList(resourceByType),
+      localResources: this.getLocalResourceCacheList(scriptRes, resourceByType),
+      deliverOnPageLoad: compiledResource.deliverOnPageLoad,
     };
   }
 
@@ -1530,7 +1554,7 @@ export class RuntimeService {
                 localResource.type,
                 oldResources
               );
-              if (!updatedResource || updatedResource.hash?.sha512 === localResource.sha512) return;
+              if (!updatedResource?.contentType || updatedResource.hash?.sha512 === localResource.sha512) return;
               const nextResource = { ...updatedResource } as TRuntimeResource;
               if (nextResource.content) {
                 nextResource.base64 = undefined;
@@ -1699,7 +1723,11 @@ export class RuntimeService {
     const contentScriptList: TScriptInfo[] = [];
     for (const script of enableScriptList) {
       const list = isInjectIntoContent(script.metadata) ? contentScriptList : injectScriptList;
-      list.push(trimScriptInfo({ ...script }));
+      const info = trimScriptInfo({ ...script });
+      if (this.pageLoadCaches.get(script.uuid)?.deliverOnPageLoad) {
+        info.code = compileInjectionCode(script, script.code, script.scriptUrlPatterns);
+      }
+      list.push(info);
     }
 
     // 发布给 inject 和 content 的信息

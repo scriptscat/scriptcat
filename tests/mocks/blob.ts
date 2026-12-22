@@ -1,4 +1,4 @@
-export const RealBlob = globalThis.Blob;
+const RealBlob = globalThis.Blob;
 
 class Blob {
   constructor(_parts?: BlobPart[], _options?: BlobPropertyBag) {}

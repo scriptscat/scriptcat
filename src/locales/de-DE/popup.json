@@ -8,6 +8,7 @@
   "page_in_blacklist": "Die aktuelle Seite ist auf der Blacklist und kann keine Skripte verwenden",
   "page_restricted": "Der Browser erlaubt Erweiterungen nicht, auf dieser Seite Skripte auszuführen",
   "page_file_access_denied": "Um Skripte auf lokalen Dateien auszuführen, aktivieren Sie „Zugriff auf Datei-URLs zulassen“ auf der Detailseite der Erweiterung",
+  "page_site_access_denied": "Der Browser erlaubt ScriptCat keinen Zugriff auf diese Website – erlauben Sie ihn im Erweiterungsmenü des Browsers",
   "page_not_injected": "Auf dieser Seite läuft noch kein Skript – laden Sie die Seite neu",
   "page_userscripts_unavailable": "Die Benutzerskript-Funktion des Browsers ist nicht aktiviert, daher können auf dieser Seite keine Skripte laufen",
   "page_scripts_disabled": "Skripte sind global deaktiviert; aktivieren Sie den Schalter oben und laden Sie die Seite neu",

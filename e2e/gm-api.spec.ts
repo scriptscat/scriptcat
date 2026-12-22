@@ -235,6 +235,12 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 }
 
 async function startGMApiMockServer(): Promise<GMApiMockServer> {
+  const sc1870Records: Array<{
+    run: string;
+    requestId: string;
+    probeValues: string[];
+    markerLeaked: boolean;
+  }> = [];
   const server = createServer((req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
 
@@ -245,6 +251,33 @@ async function startGMApiMockServer(): Promise<GMApiMockServer> {
     }
 
     const url = new URL(req.url || "/", `http://${req.headers.host}`);
+
+    if (url.pathname === "/sc1870/echo") {
+      const requestId = `${req.headers["x-sc1870-id"] || ""}`;
+      const run = `${req.headers["x-sc1870-run"] || ""}`;
+      const probeValues = (parseCookies(req).sc1870_probe || "").split("|").filter(Boolean);
+      const record = {
+        run,
+        requestId,
+        probeValues,
+        markerLeaked: Object.keys(req.headers).some((name) => name.toLowerCase() === "x-sc-request-marker"),
+      };
+      sc1870Records.push(record);
+      const respond = () => {
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(record));
+      };
+      if (url.searchParams.has("delay")) setTimeout(respond, 150);
+      else respond();
+      return;
+    }
+
+    if (url.pathname === "/sc1870/records") {
+      const run = url.searchParams.get("run");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(sc1870Records.filter((record) => record.run === run)));
+      return;
+    }
 
     if (url.pathname === "/get") {
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -1016,6 +1049,198 @@ test.describe("GM API", () => {
     }
     expect(summary.failed, "Some GM_xhr redirect tests failed").toBe(0);
     expect(summary.passed, "No test results found - script may not have run").toBeGreaterThan(0);
+  });
+
+  test("GM_cookie.set and GM.cookie.set preserve SameSite in Chromium (#1901)", async ({ context, extensionId }) => {
+    const url = "https://cookie-samesite.test/";
+    await context.route(`${url}**`, (route) =>
+      route.fulfill({ contentType: "text/html", body: "<!doctype html><html><body></body></html>" })
+    );
+
+    const code = `
+// ==UserScript==
+// @name         ScriptCat SameSite regression
+// @namespace    local-sc1901
+// @version      1.0.0
+// @match        https://cookie-samesite.test/*
+// @grant        GM_cookie
+// @grant        GM.cookie
+// @connect      cookie-samesite.test
+// ==/UserScript==
+(async () => {
+  const url = location.origin + "/";
+  const callback = (action, details) => new Promise((resolve, reject) => {
+    GM_cookie[action](details, (result, error) => error ? reject(error) : resolve(result));
+  });
+  const results = [];
+  const rejected = [];
+  try {
+    for (const [mode, set, list] of [
+      ["callback", details => callback("set", details), details => callback("list", details)],
+      ["promise", details => GM.cookie.set(details), details => GM.cookie.list(details)],
+    ]) {
+      for (const sameSite of ["no_restriction", "lax", "strict", "unspecified", undefined]) {
+        const name = mode + "_" + (sameSite ?? "omitted");
+        const details = { url, name, value: "demo", path: "/", secure: true };
+        if (sameSite !== undefined) details.sameSite = sameSite;
+        await set(details);
+        const cookies = await list({ url, name });
+        results.push({ name, cookies: cookies.map(({ sameSite, secure, value }) => ({ sameSite, secure, value })) });
+      }
+      for (const [suffix, options] of [
+        ["invalid", { sameSite: "invalid" }],
+        ["insecure", { sameSite: "no_restriction", secure: false }],
+        ["denied", { url: "https://unconnected-cookie.test/" }],
+      ]) {
+        const name = mode + "_" + suffix;
+        try {
+          await set({ url, name, value: "demo", path: "/", secure: true, ...options });
+          rejected.push({ name, rejected: false });
+        } catch (error) {
+          rejected.push({ name, rejected: true });
+        }
+      }
+    }
+    document.documentElement.dataset.sc1901Result = JSON.stringify({ results, rejected });
+  } catch (error) {
+    document.documentElement.dataset.sc1901Result = JSON.stringify({ error: String(error) });
+  }
+})();
+`;
+    autoApprovePermissions(context);
+    await installScriptByCode(context, extensionId, code);
+
+    const page = await context.newPage();
+    await page.goto(url, { waitUntil: "domcontentloaded" });
+    const result = page.locator("html");
+    await expect(result).toHaveAttribute("data-sc1901-result", /.+/, { timeout: 30_000 });
+
+    const expected = ["callback", "promise"].flatMap((mode) =>
+      ["no_restriction", "lax", "strict", "unspecified", "omitted"].map((sameSite) => ({
+        name: `${mode}_${sameSite}`,
+        cookies: [{ sameSite: sameSite === "omitted" ? "unspecified" : sameSite, secure: true, value: "demo" }],
+      }))
+    );
+    const rejected = ["callback", "promise"].flatMap((mode) =>
+      ["invalid", "insecure", "denied"].map((suffix) => ({ name: `${mode}_${suffix}`, rejected: true }))
+    );
+    expect(JSON.parse((await result.getAttribute("data-sc1901-result"))!)).toEqual({ results: expected, rejected });
+
+    // 直接读取浏览器 Cookie Store，确认不是 list 返回值被改写。
+    const cookies = await context.cookies([url, "https://unconnected-cookie.test/"]);
+    for (const { name } of rejected) {
+      expect(cookies.find((cookie) => cookie.name === name)).toBeUndefined();
+    }
+    for (const mode of ["callback", "promise"]) {
+      expect(cookies.find((cookie) => cookie.name === `${mode}_no_restriction`)).toMatchObject({
+        sameSite: "None",
+        secure: true,
+        value: "demo",
+      });
+    }
+    await page.close();
+  });
+
+  test("GM_xmlhttpRequest keeps same-URL anonymous cookies isolated concurrently (#1870)", async ({
+    context,
+    extensionId,
+  }) => {
+    const code = `
+// ==UserScript==
+// @name         ScriptCat #1870 concurrent cookie isolation
+// @namespace    local-sc1870
+// @version      1.0.0
+// @match        http://127.0.0.1/*
+// @grant        GM_xmlhttpRequest
+// @connect      127.0.0.1
+// ==/UserScript==
+(async () => {
+  if (location.pathname !== "/sc1870/runner") return;
+  const run = crypto.randomUUID();
+  const makeRequest = (id, value, suffix = "", redirect = "manual", anonymous = true) => new Promise((resolve, reject) => {
+    GM_xmlhttpRequest({
+      method: "GET",
+      url: location.origin + "/sc1870/echo" + suffix,
+      timeout: 10000,
+      redirect,
+      anonymous,
+      headers: { "X-SC1870-Id": id, "X-SC1870-Run": run },
+      ...(value ? { cookie: "sc1870_probe=" + value } : {}),
+      onload: response => resolve({ id, value, status: response.status, body: JSON.parse(response.responseText) }),
+      onerror: () => reject(new Error(id + ": network error")),
+      ontimeout: () => reject(new Error(id + ": timeout")),
+      onabort: () => reject(new Error(id + ": aborted")),
+    });
+  });
+  const sequential = async label => {
+    const replies = [];
+    for (const [index, value] of ["A", "B", ""].entries()) {
+      replies.push(await makeRequest(label + "-" + index, value));
+    }
+    return replies;
+  };
+  const before = await sequential("before");
+  const replies = [...before];
+  for (let burst = 0; burst < 4; burst++) {
+    replies.push(...await Promise.all([
+      ...["A", "B", ""].map((value, index) => makeRequest("burst-" + burst + "-" + index, value)),
+      // 非匿名且站点无 Cookie：请求头修改是匿名请求的子集，不能命中它们的 Cookie 修改
+      makeRequest("burst-" + burst + "-plain", "", "", "manual", false),
+      // 以同一 URL 为前缀的更长 URL：不能按子串命中上面几条规则
+      makeRequest("burst-" + burst + "-prefixed", "", "?prefixed=1", "manual", false),
+    ]));
+  }
+  const distinctStarted = performance.now();
+  const distinct = await Promise.all(["A", "B", ""].map((value, index) =>
+    makeRequest("distinct-" + index, value, "?item=" + index + "&delay=1", "follow")
+  ));
+  const distinctElapsedMs = performance.now() - distinctStarted;
+  replies.push(...distinct);
+  replies.push(...await sequential("after"));
+  const records = await fetch(location.origin + "/sc1870/records?run=" + run).then(response => response.json());
+  document.documentElement.dataset.sc1870Result = JSON.stringify({ run, replies, records, distinctElapsedMs });
+})();
+`;
+    autoApprovePermissions(context);
+    await installScriptByCode(context, extensionId, code);
+
+    const page = await context.newPage();
+    await page.goto(`${gmApiMockServer.origin}/sc1870/runner`, { waitUntil: "domcontentloaded" });
+    await expect
+      .poll(async () => page.locator("html").getAttribute("data-sc1870-result"), { timeout: 30_000 })
+      .not.toBeNull();
+    const result = await page.locator("html").getAttribute("data-sc1870-result");
+    const { run, replies, records, distinctElapsedMs } = JSON.parse(result!);
+
+    expect(replies).toHaveLength(29);
+    expect(records).toHaveLength(replies.length);
+    console.log(`[#1870] distinct default-follow burst: ${Math.round(distinctElapsedMs)} ms`);
+    for (const reply of replies) {
+      const expected = reply.value ? [reply.value] : [];
+      expect(reply.status).toBe(200);
+      expect(reply.body).toMatchObject({
+        run,
+        requestId: reply.id,
+        probeValues: expected,
+        markerLeaked: false,
+      });
+      expect(
+        records.filter(
+          (record: { requestId: string; run: string }) => record.run === run && record.requestId === reply.id
+        )
+      ).toEqual([reply.body]);
+    }
+    const [background] = context.serviceWorkers();
+    await expect
+      .poll(() =>
+        background.evaluate(async () =>
+          (await chrome.declarativeNetRequest.getSessionRules())
+            .filter((rule) => rule.id > 10_000)
+            .map((rule) => rule.id)
+        )
+      )
+      .toEqual([]);
+    await page.close();
   });
 
   test("GM_xhr tests (gm_xhr_test.js)", async ({ context, extensionId }) => {

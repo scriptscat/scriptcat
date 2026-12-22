@@ -8,6 +8,7 @@ import {
   addStyle,
   addStyleSheet,
   trimScriptInfo,
+  scheduleScriptExec,
 } from "./utils";
 import type { SCMetadata, ScriptLoadInfo, ScriptRunResource } from "@App/app/repo/scripts";
 import type { ScriptFunc } from "./types";
@@ -623,6 +624,92 @@ describe("utils", () => {
       const result = compileInjectScript(script, scriptCode);
 
       expect(result).toContain(`window['flag-with-special-chars_123']`);
+    });
+  });
+
+  describe("scheduleScriptExec", () => {
+    // @run-at 的时机由执行环境调度：随 pageLoad 下发代码的脚本没有浏览器注册的 runAt，已注册脚本的 flag 也总是在
+    // 浏览器 runAt 之后才挂上，所以这里对两类脚本都是唯一且足够的闸
+    const withReadyState = (state: DocumentReadyState, fn: () => void) => {
+      Object.defineProperty(document, "readyState", { configurable: true, get: () => state });
+      try {
+        fn();
+      } finally {
+        delete (document as unknown as Record<string, unknown>).readyState;
+      }
+    };
+
+    it("document-start 立即执行", () => {
+      const exec = vi.fn();
+      withReadyState("loading", () => scheduleScriptExec({ "run-at": ["document-start"] }, exec));
+      expect(exec).toHaveBeenCalledTimes(1);
+    });
+
+    it("context-menu 立即执行：脚本体本身已延后到菜单回调，注册要尽早", () => {
+      const exec = vi.fn();
+      withReadyState("loading", () => scheduleScriptExec({ "run-at": ["context-menu"] }, exec));
+      expect(exec).toHaveBeenCalledTimes(1);
+    });
+
+    it("document-body 在 body 已存在时直接执行", () => {
+      const exec = vi.fn();
+      withReadyState("loading", () => scheduleScriptExec({ "run-at": ["document-body"] }, exec));
+      expect(exec).toHaveBeenCalledTimes(1);
+    });
+
+    it("document-end 等到 DOMContentLoaded 才执行", () => {
+      const exec = vi.fn();
+      withReadyState("loading", () => scheduleScriptExec({ "run-at": ["document-end"] }, exec));
+      expect(exec).not.toHaveBeenCalled();
+
+      document.dispatchEvent(new Event("DOMContentLoaded"));
+      expect(exec).toHaveBeenCalledTimes(1);
+    });
+
+    it("document-end 在 DOM 已就绪时直接执行", () => {
+      const exec = vi.fn();
+      withReadyState("interactive", () => scheduleScriptExec({ "run-at": ["document-end"] }, exec));
+      expect(exec).toHaveBeenCalledTimes(1);
+    });
+
+    // 让出一个宏任务，不是为了等待时间流逝，而是排在被调度的回调之后观察它
+    const nextMacrotask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    it("document-idle 在 DOM 就绪后让出一个宏任务再执行，不等 load", async () => {
+      const exec = vi.fn();
+      withReadyState("loading", () => scheduleScriptExec({ "run-at": ["document-idle"] }, exec));
+      expect(exec).not.toHaveBeenCalled();
+
+      document.dispatchEvent(new Event("DOMContentLoaded"));
+      expect(exec).not.toHaveBeenCalled();
+
+      await nextMacrotask();
+      expect(exec).toHaveBeenCalledTimes(1);
+    });
+
+    // 没写 @run-at 时浏览器默认就是 document_idle，调度侧必须对齐
+    it("没写 @run-at 时按 document-idle 调度", async () => {
+      const exec = vi.fn();
+      withReadyState("loading", () => scheduleScriptExec({}, exec));
+      expect(exec).not.toHaveBeenCalled();
+
+      document.dispatchEvent(new Event("DOMContentLoaded"));
+      await nextMacrotask();
+      expect(exec).toHaveBeenCalledTimes(1);
+    });
+
+    it("document-idle 在整页已加载完时直接执行", () => {
+      const exec = vi.fn();
+      withReadyState("complete", () => scheduleScriptExec({ "run-at": ["document-idle"] }, exec));
+      expect(exec).toHaveBeenCalledTimes(1);
+    });
+
+    it("脚本抛错不会打断调度方", () => {
+      const exec = vi.fn(() => {
+        throw new Error("boom");
+      });
+      expect(() => withReadyState("complete", () => scheduleScriptExec({}, exec))).not.toThrow();
+      expect(exec).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -382,7 +382,6 @@ describe.concurrent("UrlMatch-match4", () => {
   it.concurrent("port1", () => {
     expect(url.urlMatch("http://test.list.ggnb.top:80/search")).toEqual(["ok1", "ok2", "ok3"]);
     expect(url.urlMatch("http://test.list.ggnb.top:81/search")).toEqual(["ok2", "ok3"]);
-    // expect(url.match("http://test.list.ggnb.top/search")).toEqual(["ok1", "ok2", "ok3"]);
   });
   it.concurrent("port2", () => {
     expect(url.urlMatch("http://localhost:3000/")).toEqual(["ok4"]);

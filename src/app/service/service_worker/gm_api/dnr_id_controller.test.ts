@@ -101,17 +101,16 @@ describe("removeSessionRuleIdEntry", () => {
     const id5 = await nextSessionRuleId();
     const id6 = await nextSessionRuleId();
 
+    // 故意保留 id4 不移除，验证分配时会跳过已被占用的 nextBefore + 3
     removeSessionRuleIdEntry(id1);
     removeSessionRuleIdEntry(id5);
     removeSessionRuleIdEntry(id3);
-    // removeSessionRuleIdEntry(id4);
     removeSessionRuleIdEntry(id2);
     const nextBefore = await nextSessionRuleId(); // e.g. 10001
     removeSessionRuleIdEntry(id6);
 
     expect(await nextSessionRuleId()).toBe(nextBefore + 1); // counter 未变，正常递增
     expect(await nextSessionRuleId()).toBe(nextBefore + 2);
-    // expect(await nextSessionRuleId()).toBe(nextBefore + 3);
     expect(await nextSessionRuleId()).toBe(nextBefore + 4);
     expect(await nextSessionRuleId()).toBe(nextBefore + 5);
   });

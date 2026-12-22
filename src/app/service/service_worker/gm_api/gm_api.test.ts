@@ -166,7 +166,7 @@ describe.each(["GM_setValue", "GM_setValues"] as const)("%s 的写入来源", (a
     });
   });
 
-  // 不属于任何标签页的网页 frame（如扩展页面里内嵌的网页）收不到 tabs.sendMessage 投递，本次更新只能随应答带回；
+  // 不属于任何标签页的网页 frame（如扩展页面里内嵌的网页）收不到 Port 投递，本次更新只能随应答带回；
   // 标签页里的 frame 由投递送达，后台脚本（offscreen 扩展页）由 offscreen 投递送达，二者都不能再带，否则会处理两遍
   it.each([
     ["不属于任何标签页的网页 frame", { frameId: 0, url: "https://embedded.test/" }, true],
@@ -189,6 +189,55 @@ describe.each(["GM_setValue", "GM_setValues"] as const)("%s 的写入来源", (a
     expect(ret).toBe(carries ? update : undefined);
     vi.restoreAllMocks();
   });
+});
+
+describe("GM_cookie.set", () => {
+  it.each(["no_restriction", "lax", "strict", "unspecified", undefined] as const)(
+    "preserves sameSite=%s while mapping cookie options",
+    async (sameSite) => {
+      const set = vi.fn().mockResolvedValue(undefined);
+      const originalChrome = globalThis.chrome;
+      vi.stubGlobal("chrome", {
+        ...originalChrome,
+        cookies: {
+          ...originalChrome.cookies,
+          set,
+          getAllCookieStores: vi.fn().mockResolvedValue([{ id: "test-store", tabIds: [42] }]),
+        },
+      });
+      try {
+        const url = "https://example.com/";
+        const sender = makeSender(url);
+        sender.getExtMessageSender = () => ({ tabId: 42 });
+        const details: GMTypes.CookieDetails = {
+          name: "same-site-test",
+          value: "demo",
+          secure: true,
+          path: "/",
+          partitionKey: { topLevelSite: "https://top-level.test" },
+        };
+        if (sameSite !== undefined) details.sameSite = sameSite;
+        await GMApi.prototype.GM_cookie(
+          { params: ["set", details] } as GMApiRequest<[string, GMTypes.CookieDetails]>,
+          sender
+        );
+
+        expect(set).toHaveBeenCalledTimes(1);
+        expect(set.mock.calls[0][0]).toStrictEqual({
+          url,
+          name: "same-site-test",
+          value: "demo",
+          secure: true,
+          path: "/",
+          storeId: "test-store",
+          partitionKey: { topLevelSite: "https://top-level.test" },
+          ...(sameSite === undefined ? {} : { sameSite }),
+        });
+      } finally {
+        vi.stubGlobal("chrome", originalChrome);
+      }
+    }
+  );
 });
 
 describe.concurrent("mergeCookieHeader（GM_xmlhttpRequest 非 anonymous 的 cookie 合并）", () => {

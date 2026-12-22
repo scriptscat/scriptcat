@@ -94,7 +94,7 @@
   "check_script_code_quality": "Skriptcode-Qualität und Fehler prüfen",
   "script_run_env": {
     "title": "Laufzeitumgebung",
-    "all": "Alle Bezeichnungen",
+    "all": "Alle Tabs",
     "normal-tabs": "Normale Tabs",
     "incognito-tabs": "Inkognito-Tabs"
   },
@@ -155,6 +155,8 @@
   "trash_retention_never": "Nie",
   "trash_enabled": "Papierkorb aktivieren",
   "trash_enabled_desc": "Gelöschte Skripte wandern zuerst in den Papierkorb und können jederzeit wiederhergestellt werden. Ist die Option deaktiviert, werden Skripte sofort endgültig gelöscht.",
+  "install_complete_page": "Abschlussseite nach der Installation anzeigen",
+  "install_complete_page_desc": "Nach der Installation eines neuen Skripts öffnet der aktuelle Tab die Abschlussseite auf der ScriptCat-Dokumentationsseite mit dem gerade installierten Skript. Ist die Option deaktiviert, kehren Sie direkt zur ursprünglichen Seite zurück.",
   "trash_retention_custom": "Benutzerdefiniert",
   "trash_retention_days_unit": "Tage",
   "sync_view_logs": "Protokoll anzeigen",

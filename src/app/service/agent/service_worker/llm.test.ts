@@ -223,7 +223,7 @@ describe("callLLM 流式响应解析", () => {
     vi.useRealTimers();
   });
 
-  it("API 错误响应（HTTP 500 后重试成功）：withRetry 生效", async () => {
+  it("API 错误响应（HTTP 500 后重试成功）：LLMClient 重试生效", async () => {
     vi.useFakeTimers();
 
     const { service, mockRepo } = createTestService();
@@ -249,7 +249,7 @@ describe("callLLM 流式响应解析", () => {
 
     const chatPromise = (service as any).handleConversationChat({ conversationId: "conv-1", message: "hi" }, sender);
 
-    // 推进定时器跳过 withRetry 的退避延迟
+    // 推进定时器跳过重试退避延迟
     await vi.advanceTimersByTimeAsync(10_000);
 
     await chatPromise;

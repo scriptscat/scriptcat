@@ -12,7 +12,13 @@ import { nextTimeDisplay } from "@App/pkg/utils/cron";
 import { prettyUrl } from "@App/pkg/utils/url-utils";
 import { formatBytes } from "@App/pkg/utils/utils";
 import { i18nName, i18nDescription } from "@App/locales/locales";
-import { scriptClient, subscribeClient, agentClient, externalAccessClient } from "@App/pages/store/features/script";
+import {
+  scriptClient,
+  subscribeClient,
+  agentClient,
+  externalAccessClient,
+  installCompleteClient,
+} from "@App/pages/store/features/script";
 import type { SkillConfigField } from "@App/app/service/agent/core/types";
 import { loadHandle } from "@App/pkg/utils/filehandle-db";
 import { startFileTrack, unmountFileTrack, type FTInfo } from "@App/pkg/utils/file-tracker";
@@ -182,6 +188,32 @@ const leaveInstallPage = () => {
       window.close();
     }
   });
+};
+
+// 安装完成页在文档站上，换过去之前先确认它真的可用：网络不通时只会停在浏览器的报错页；
+// 而文档站对不存在的地址会以 200 返回「找不到页面」，状态码分辨不出来，所以要求页面带上这个标记。
+const COMPLETE_PAGE_PROBE_TIMEOUT_MS = 2000;
+const COMPLETE_PAGE_MARKER = "scriptcat-install-complete";
+const resolveInstallCompletePage = async (uuid: string): Promise<string | undefined> => {
+  const url = await installCompleteClient.prepare(uuid);
+  if (!url) return undefined;
+  try {
+    const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(COMPLETE_PAGE_PROBE_TIMEOUT_MS) });
+    return res.ok && (await res.text()).includes(COMPLETE_PAGE_MARKER) ? url : undefined;
+  } catch {
+    // 探测失败即视为不可访问，交给调用方走原来的离开方式
+    return undefined;
+  }
+};
+
+const leaveToInstallCompletePage = (uuid: string) => {
+  // 查询与停留计时同时开始；失败处理必须立即挂上，不能等停留结束，否则查询失败会先被当成未处理的 rejection
+  const completePage = resolveInstallCompletePage(uuid).catch((e) => {
+    console.error("prepare install complete page failed", e);
+    return undefined;
+  });
+  const stay = new Promise((resolve) => setTimeout(resolve, LEAVE_DELAY_MS));
+  void Promise.all([completePage, stay]).then(([url]) => (url ? window.location.replace(url) : leaveInstallPage()));
 };
 
 let keepAliveTimer: ReturnType<typeof setInterval> | undefined;
@@ -460,6 +492,10 @@ export function useInstallData(): UseInstallData {
             closing: closeAfterInstall,
           },
         });
+        if (closeAfterInstall && kind === "install") {
+          leaveToInstallCompletePage(script.uuid);
+          return;
+        }
       }
       if (closeAfterInstall) setTimeout(() => leaveInstallPage(), LEAVE_DELAY_MS);
     } catch (e) {

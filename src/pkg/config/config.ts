@@ -93,6 +93,7 @@ export type EditorPreferences = {
   fontSize: number;
   mouseWheelScrollSensitivity: number;
   smoothScrolling: boolean;
+  wordWrap: boolean;
 };
 
 export const DEFAULT_EDITOR_PREFERENCES: EditorPreferences = {
@@ -100,6 +101,7 @@ export const DEFAULT_EDITOR_PREFERENCES: EditorPreferences = {
   fontSize: 14,
   mouseWheelScrollSensitivity: 1,
   smoothScrolling: true,
+  wordWrap: false,
 };
 
 type WithAsyncValue<T> = T | { asyncValue?: () => Promise<T> };
@@ -539,12 +541,13 @@ export class SystemConfig {
     return { ...DEFAULT_EDITOR_PREFERENCES };
   }
 
-  getEditorPreferences() {
-    return this._get<EditorPreferences>("editor_preferences", this.defaultEditorPreferences());
+  async getEditorPreferences(): Promise<EditorPreferences> {
+    const stored = await this._get<Partial<EditorPreferences>>("editor_preferences", this.defaultEditorPreferences());
+    return { ...DEFAULT_EDITOR_PREFERENCES, ...stored };
   }
 
   setEditorPreferences(v: EditorPreferences | undefined) {
-    this._set("editor_preferences", v);
+    this._set("editor_preferences", v ? { ...DEFAULT_EDITOR_PREFERENCES, ...v } : undefined);
   }
 
   // 新建脚本模板：只存用户覆写过的类型，未覆写的由 resolveScriptTemplate 回落到内置默认模板（存 local，理由见 consts.ts）
@@ -586,6 +589,15 @@ export class SystemConfig {
 
   setTrashEnabled(val: boolean) {
     this._set("trash_enabled", val);
+  }
+
+  /** 安装新脚本成功后，把安装页换成文档站的安装完成页 */
+  getInstallCompletePage() {
+    return this._get<boolean>("install_complete_page", true);
+  }
+
+  setInstallCompletePage(val: boolean) {
+    this._set("install_complete_page", val);
   }
 
   /** 回收站保留天数。0 表示永不自动清理 */
@@ -665,14 +677,13 @@ export class SystemConfig {
     });
   }
 
-  async getCheckUpdate(opts?: { sanitizeHTML?: (html: string) => string }) {
-    const result = await this._get<Parameters<typeof this.setCheckUpdate>[0]>("check_update", {
+  // 存储里的 notice 必须是服务端原文：后台检查更新按原文比较判定是否为新通知，清洗只在展示时做
+  getCheckUpdate() {
+    return this._get<Parameters<typeof this.setCheckUpdate>[0]>("check_update", {
       notice: "",
       isRead: false,
       version: ExtVersion,
     });
-    if (typeof opts?.sanitizeHTML === "function") result.notice = opts.sanitizeHTML(result.notice);
-    return result;
   }
 
   setEnableScript(enable: boolean) {

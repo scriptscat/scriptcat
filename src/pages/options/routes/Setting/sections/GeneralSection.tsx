@@ -31,6 +31,7 @@ export function GeneralSection({ register }: { register: (id: string) => (el: HT
   const [language, setLanguage] = useSystemConfig("language");
   const [trashEnabled, setTrashEnabled] = useSystemConfig("trash_enabled");
   const [retention, setRetention] = useSystemConfig("trash_retention_days");
+  const [installCompletePage, setInstallCompletePage] = useSystemConfig("install_complete_page");
   const langs = Object.keys(i18n.store.data);
 
   const days = retention ?? 30;
@@ -98,6 +99,13 @@ export function GeneralSection({ register }: { register: (id: string) => (el: HT
             <SelectItem value={HELP_TRANSLATE_VALUE}>{t("settings:help_translate")}</SelectItem>
           </SelectContent>
         </Select>
+      </SettingRow>
+      <SettingRow label={t("settings:install_complete_page")} description={t("settings:install_complete_page_desc")}>
+        <Switch
+          aria-label={t("settings:install_complete_page")}
+          checked={installCompletePage ?? true}
+          onCheckedChange={(c) => setInstallCompletePage(c)}
+        />
       </SettingRow>
       <SettingRow label={t("settings:trash_enabled")} description={t("settings:trash_enabled_desc")}>
         <Switch

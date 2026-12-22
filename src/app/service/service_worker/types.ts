@@ -21,17 +21,6 @@ export interface ScriptMatchInfo extends Script {
 
 export { ScriptLoadInfo };
 
-/**
- * 用于缓存的脚本匹配信息。
- * 为了优化性能，存储时删除了 code、value 与 resource。
- */
-export type TScriptMatchInfoEntry = {
-  code: "";
-  value: Record<string, never>;
-  resource: Record<string, never>;
-  sort?: number;
-} & Omit<ScriptMatchInfo, "code" | "value" | "resource">;
-
 /** 事件触发请求 */
 export interface EmitEventRequest {
   uuid: string;
@@ -39,6 +28,30 @@ export interface EmitEventRequest {
   eventId: string;
   data?: any;
 }
+
+/** Popup 点击菜单时的 DOM 事件快照（可结构化克隆），脚本环境据此重建 MouseEvent / KeyboardEvent */
+export type MenuClickEventInit = {
+  type: string;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
+  /** 仅键盘事件 */
+  key?: string;
+  code?: string;
+  /** 仅鼠标事件 */
+  button?: number;
+  clientX?: number;
+  clientY?: number;
+  screenX?: number;
+  screenY?: number;
+};
+
+/** 「menuClick」事件的载荷：输入型菜单回调收到 inputValue，其余菜单回调收到重建的事件 */
+export type MenuClickData = {
+  inputValue?: any;
+  event?: MenuClickEventInit;
+};
 
 /** GMApi，处理脚本的 GM API 调用请求 */
 export type MessageRequest<T = any[]> = {
@@ -154,18 +167,6 @@ export type ScriptMenuItem = {
 };
 
 /**
- * 一组选单项目，对应到一个脚本 (uuid)。
- * - uuid：脚本唯一 ID。
- * - groupKey：分组键，确保 UI 显示时不重复。
- * - menus：此脚本在当前分页的所有选单项目。
- */
-export type GroupScriptMenuItem = {
-  uuid: string;
-  groupKey: string;
-  menus: ScriptMenuItem[];
-};
-
-/**
  * GM_registerMenuCommand 信息传递的呼叫参数型别：
  * [唯一键, 显示名称, options(不包含 id 属性)]
  *
@@ -190,6 +191,7 @@ export type GMUnRegisterMenuCommandParam = [TScriptMenuItemKey];
  * - file-access-denied: 本地文件页，但未开启「允许访问文件网址」
  * - userscripts-unavailable: 浏览器的 UserScripts API 不可用（未开开发者模式 / 未授权 / 版本过低）
  * - scripts-disabled: 用户关闭了全局「启用脚本」开关
+ * - site-access-denied: 浏览器收回了脚本猫对本站的访问权限（站点访问设为「点击时」或被关闭），需用户在扩展菜单中允许
  * - not-injected: 可注入但本 tab 没有 content script 报到（页面比扩展旧、被企业策略拦下等），刷新即可
  */
 export type TPopupPageStatus =
@@ -199,6 +201,7 @@ export type TPopupPageStatus =
   | "file-access-denied"
   | "userscripts-unavailable"
   | "scripts-disabled"
+  | "site-access-denied"
   | "not-injected";
 
 /** 脚本菜单的完整信息 */
@@ -212,7 +215,6 @@ export type ScriptMenu = {
   icon?: string; // 脚本图标 URL（由 getPopupData 即时附加在响应中，不写回 session 缓存）
   // 不需要完整 metadata。目前在 Popup 未使用 metadata。
   // 有需要时请把 metadata 里需要的部份抽出 (例如 @match @include @exclude)，避免 chrome.storage.session 储存量过大
-  // metadata: SCMetadata; // 脚本元数据
   runStatus?: SCRIPT_RUN_STATUS; // 脚本运行状态
   runNum: number; // 脚本运行次数
   runNumByIframe: number; // iframe运行次数
@@ -243,8 +245,8 @@ export type TBatchUpdateRecord =
       oldCode: any;
       newCode: any;
       newMeta: {
-        version: string[];
-        connect: string[];
+        version?: string[];
+        connect?: string[];
       };
       script: Script;
       codeSimilarity: number;

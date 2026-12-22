@@ -22,16 +22,7 @@ export type ValueUpdateSender = {
 /**
  * key, value, oldValue
  */
-export type ValueUpdateDataEntry = [string, any, any];
 export type ValueUpdateDataREntry = [string, REncoded, REncoded];
-
-export type ValueUpdateData = {
-  id?: string;
-  entries: ValueUpdateDataEntry[];
-  uuid: string;
-  storageName: string; // 储存name
-  sender: ValueUpdateSender;
-};
 
 export type ValueUpdateDataEncoded = {
   id?: string;

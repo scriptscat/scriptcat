@@ -113,7 +113,7 @@ type FileDigestMap = {
 
 digest 更新有两条路径，区别在于对账范围：
 
-- `updateFileDigest()`（`syncOnce` 用）重新 `fs.list()` 全量构造新 map。`syncOnce` 已逐文件对账整份云端列表，可以安全全量盖章。
+- `updateFileDigest()`（`syncOnce` 用）全量构造新 map。`syncOnce` 已逐文件对账整份云端列表，可以安全全量盖章。本轮在开头列目录之后写过云端（push、删除、写状态文件）时重新 `fs.list()` 取写入后的 digest；没写过则直接用本轮开头的列表——既省一次整份列目录的下载，也避免把列目录之后他端写入、本轮并未处理的文件盖章成已同步。是否写过由 `syncOnceInternal()` 中的 `cloudWritten` 在各写入点登记（push 统一经 `pushTask()`），新增写云端的路径须同样登记，漏登记会让下一轮把本机的写入当成他端改动。
 - `updateFileDigestForUuids()`（`scriptInstall` / `scriptsDelete` 队列用）只更新本次涉及 uuid 的文件。队列路径没有对账整份云端列表，若也全量盖章，会把他端已更新、本机尚未 pull 的文件误标成已同步，导致下一轮 `syncOnce` 早退漏 pull。
 
 两条路径都遵守同一套规则：云端仍在则记录 `fs.list()` 返回的原生 digest；刚 push 但 provider list 暂时不可见时才用 `pushScript()` 返回的本地 md5 兜底；云端已删除则移除记录；失败文件保留旧 digest，不写入“看起来成功”的新值。
@@ -123,6 +123,7 @@ digest 更新有两条路径，区别在于对账范围：
 另有一份独立的 `sync_content_md5`（同存 `ChromeStorage("sync")`，格式同 `FileDigestMap`）记录本机每次成功推送**或拉取**的内容 md5，即"上次同步成功时的本地内容基线"。它用于云端变化时判断本地内容是否也发生变化：
 
 - **方向判定（L4 修复）**：云端 digest 相对 `file_digest` 已变时，用本地当前内容 md5 与基线比较判断"本地是否也改过"，取代跨时钟域的墙钟比较（本地毫秒 updatetime vs 服务端整秒 mtime 在同一秒内会误判方向，导致 push 覆盖较新的云端内容）。
+- **补偿 push 确认（#1863、#1882）**：云端未变但本地更新时间更晚时，用本地 `.user.js` / `.meta.json` 内容 md5 与基线比较确认本地是否真改过，内容一致不 push。
 
 它与 `file_digest` 用途不同：`file_digest` 存 provider 原生 digest 检测云端变化，`sync_content_md5` 存本地内容 md5 检测本地变化，二者不可混用。
 
@@ -169,13 +170,13 @@ type PendingSyncOp = { op: "delete"; syncDelete: boolean } | { op: "push" };
 1. 调用 `fs.list()` 获取云端目录。
 2. 按文件名把 `<uuid>.user.js` 和 `<uuid>.meta.json` 组装成 `uuidMap`。
 3. 读取本地脚本列表，生成 `scriptMap`。
-4. 尝试读取 `scriptcat-sync.json`，失败时允许脚本同步继续，但本轮跳过 status 写回。
+4. 尝试读取 `scriptcat-sync.json`，失败时允许脚本同步继续，但本轮跳过 status 写回。列表中它的 digest 与本地缓存（`scriptcat_sync_status_cache`，记录上次下载内容及下载前列表里的 digest）一致时不下载，直接用缓存；digest 为空的后端不写缓存，每轮都下载。
 5. 对每个云端 uuid 和本地脚本做决策。
 6. 用 `Promise.allSettled()` 等待所有文件任务，保持 per-file best-effort。
 7. 收集成功任务返回的 digest patch。
 8. 对失败任务记录 `failedSyncUuids` 和 `preserveDigestFiles`；push 部分失败时（`PushScriptPartialError`），已成功写入云端的文件不保留旧 digest，让下一轮只重试真正失败的文件。
-9. 如果启用 `syncStatus`，合并本地状态、初始云端状态、写回前重新读取的最新云端状态。
-10. 调用 `updateFileDigest()`，成功文件推进 digest，失败文件保留旧 digest。
+9. 如果启用 `syncStatus`，合并本地状态、初始云端状态；有要写回的变化时才重新读取最新云端状态再合并写回。
+10. 调用 `updateFileDigest()`，成功文件推进 digest，失败文件保留旧 digest；本轮没写过云端时不再重新列目录。
 
 ### 决策规则
 
@@ -184,7 +185,9 @@ type PendingSyncOp = { op: "delete"; syncDelete: boolean } | { op: "push" };
 - 云端缺 `.meta.json`（上一轮分片上传残留）：push 本地脚本补齐 meta。
 - 云端 digest 与 `file_digest` 一致（云端自上次同步未变）：
   - 本地更新时间不比云端新（整秒对齐比较）：再联合检查 `.meta.json` digest——`.user.js` 未变不代表 meta 未变。meta digest 与记录一致才跳过；不一致（他端只改了 meta 字段）则读取云端 meta 并采用其 `origin`/`downloadUrl`/`checkUpdateUrl`（tombstone + `.user.js` 仍在视为他端部分推送残留，等对端补完再判），采用成功后推进内容基线。若直接跳过，收尾的全量盖章会把未处理的 meta 标成已同步，之后永不再处理。meta 无 digest 记录（从未成功同步）时不判定，交由收尾盖章建立基线。
-  - 本地更新时间更晚：补偿 push——云端 digest 检测不到本地编辑，队列 push 失败后也靠这里兜底。这里仍是跨时钟域比较（本地是客户端毫秒时钟，云端 mtime 在 WebDAV 等服务端仅整秒精度），比较前两侧都截断到整秒：同秒内的毫秒余数不触发补偿，避免每次编辑上云后（服务端写入时间与编辑同秒）多一轮冗余覆盖 push。
+  - 本地更新时间更晚：候选补偿 push——云端 digest 检测不到本地编辑，队列 push 失败后也靠这里兜底。时间比较是跨时钟域的（本地是客户端毫秒时钟，云端 mtime 在 WebDAV 等服务端仅整秒精度），比较前两侧都截断到整秒：同秒内的毫秒余数不触发补偿，避免每次编辑上云后（服务端写入时间与编辑同秒）多一轮冗余覆盖 push。
+    时间更晚只作预筛，不是本地改过的证据（重新导入同一份脚本、启用/禁用脚本——包括同步时从 `scriptcat-sync.json` 拉取他端的启用状态——都会刷新 `updatetime`），push 前由 `matchSyncedContent()` 按内容确认：本地 `.user.js` 与 `.meta.json`（与 push 同一份 `buildSyncMetaJson()` 拼法）的 md5 都与云端内容一致则不 push，只返回 md5 推进基线。某文件云端 digest 与记录一致且有基线时，以基线代表云端内容、不访问云端；无基线或该文件 digest 已变（`.user.js` 未变时 meta 仍可能被他端改过）则读取云端内容比对。任一不一致才 push。
+    不能只凭时间 push：坚果云等后端对内容相同的 PUT 返回成功但不推进 mtime/etag，云端 mtime 永远追不上本地 `updatetime`，每轮同步都会重推同一批脚本且不报任何错误。
 - 云端 digest 与 `file_digest` 不一致（云端自上次同步已变，或本机无记录），由 `decideDirectionOnRemoteChange()` 决定方向。**不比较本地毫秒时钟与服务端整秒 mtime**（对端更新落在同一秒内时"本地时间戳更大"是误报，会 push 覆盖较新的云端内容，即 L4 同秒竞态）：
   - 本地内容 md5 == `sync_content_md5` 基线（本地未改）：pull。
   - 本地内容已改，但与云端当前内容一致（两台设备做了同样编辑，或本机记账失败后云端实为本机所写）：直接采用云端 digest 收敛基线，不产生写操作（adopt）。
@@ -273,7 +276,11 @@ type PendingSyncOp = { op: "delete"; syncDelete: boolean } | { op: "push" };
 3. 本地状态更新时间更新时，候选写回本地 status。
 4. 云端状态更新时，应用云端 enable/sort 到本地。
 5. orphan uuid 的云端 status 保留。
-6. 写回前重新读取最新 `scriptcat-sync.json`，再用 `mergeScriptcatSyncStatus()` 合并，减少覆盖其他设备更新的概率。
+6. 先把本地候选与本轮开头读到（或缓存）的云端 status 合并；与它逐字段一致（`version` 从不读取，不参与比较）说明本轮没有要改的状态，既不重新读取也不写回：状态文件在每轮同步都会走到这里，无变化也整份上传/下载会在按流量计费的后端（坚果云）上持续消耗配额（#1882）。
+7. 有变化时写回前重新读取最新 `scriptcat-sync.json`，再用 `mergeScriptcatSyncStatus()` 合并，减少覆盖其他设备更新的概率；合并结果与最新云端一致时同样不写回。
+8. 写回前作废 `scriptcat_sync_status_cache`：本机写入后 digest 未必变化（只按大小 + 秒级 mtime 生成 etag 的服务端），写入失败时云端内容也不确定，下一轮须重新下载。
+
+状态缓存与 `file_digest` 一样以 digest 判断云端是否变化，承担同一个前提：内容变化必然改变 digest。只按大小 + 秒级 mtime 生成 etag 的 WebDAV 服务端（如 nginx）上，他端在同一秒内写入同样大小的内容不会被察觉，直到状态文件下一次变化；写回前的重新读取不受缓存影响，不会因此覆盖他端状态。
 
 如果初始读取 `scriptcat-sync.json` 失败，本轮不会写回 status 文件。
 
@@ -467,5 +474,8 @@ this.logger.warn("sync overwrite", { action: "overwrite", direction, uuid, name 
 17. 拖动排序不得修改脚本内容 `updatetime`，只为位置变化的脚本登记统一且单调推进的
     `sortUpdatetime`；下一轮同步应让较新的本地排序覆盖旧云端排序，同时保留较新的启用状态。
 18. 排序 pending 在 Service Worker 重启后仍应存在；状态文件写入失败或某个 pending 尚未写入时不得误清。
+19. 云端未变、本地 `updatetime` 更晚但内容（含 meta）与云端一致时，在「内容相同的 PUT 不推进 mtime/etag」的后端上多轮同步不产生写操作；无基线时首轮读取云端比对并建立基线，之后不再读取；代码或 meta 真改过（含云端 meta 被他端改过）时仍补偿 push 并收敛。
+20. 启用状态、排序都无变化的轮次不写 `scriptcat-sync.json`；任一脚本 status 有变化时照常写回。
+21. 没写过云端的轮次只列一次目录；状态文件 digest 未变时不下载，digest 为空时每轮下载；本机写入状态文件后下一轮重新下载；缓存命中但本地状态有变化时写回前仍重新读取并合并他端状态。
 
 真实 provider 验证仍需要账号和夹具。不能把 unit test 或 mock response 结果宣称为真实云端验证。
