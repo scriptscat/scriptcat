@@ -12,7 +12,9 @@ carries over; the differences below are the ones that break scripts.
 **Authority.** The API surface is `scriptcat.d.ts` — in this repository `src/types/scriptcat.d.ts`, otherwise
 <https://raw.githubusercontent.com/scriptscat/scriptcat/main/src/types/scriptcat.d.ts>. Working examples live in
 <https://github.com/scriptscat/scriptcat/tree/main/example>. The developer docs at <https://docs.scriptcat.org/docs/dev/>
-can lag behind the types; when they disagree, trust the types.
+can lag behind the types; when they disagree, trust the types — except
+the `ConfigType` there, which lists `time` and omits `switch` ([references/userconfig.md](references/userconfig.md) has
+the real list).
 
 ## 1. Pick the script type
 
@@ -28,7 +30,7 @@ script do the DOM work, or fetch data with `GM_xmlhttpRequest` instead of scrapi
 
 ## 2. Start from the right skeleton
 
-These match the templates ScriptCat's own "new script" uses.
+These follow the templates ScriptCat's own "new script" uses; the page script body is `async` so that `await` works.
 
 ```js
 // ==UserScript==
@@ -42,7 +44,7 @@ These match the templates ScriptCat's own "new script" uses.
 // @noframes
 // ==/UserScript==
 
-(function () {
+(async function () {
   "use strict";
   // ...
 })();
@@ -96,17 +98,18 @@ is legal there.
   covers subdomains of the page's host; requests to exactly the page's host need nothing). For a host that is not
   covered, `GM_xmlhttpRequest` is **refused** ("This domain is not a part of the @connect list") as soon as the
   script has any `@connect` line, unless the user allowed that host before; only a script with no `@connect` at
-  all asks the user instead. `GM_download` in native mode always asks, and `GM_cookie` throws for a host outside
-  `@connect`.
+  all asks the user instead. `GM_download` and `GM_cookie` follow slightly different rules
+  ([references/api.md](references/api.md#network-and-files)).
 
 **Page timing and SPAs**
 
 - `@run-at`: `document-start` (as early as possible), `document-end` (DOM parsed), `document-idle` (the
-  default; everything loaded), `document-body` (wait until `<body>` exists), `context-menu` (run when the user
+  default; the browser's `document_idle`, so late content may still be missing), `context-menu` (run when the user
   picks the script from the page's right-click menu). Only the first value counts, and an unknown value silently
-  falls back to the default.
+  falls back to the default. `document-body` is accepted but currently injected at `document-idle`; to act as soon as
+  `<body>` exists, use `document-start` and wait for it.
 - Add `@early-start` together with `document-start` when the script must beat the page's own scripts, and wait
-  for `CAT_scriptLoaded()` before relying on the full API.
+  for `CAT_scriptLoaded()` (it needs its own `@grant`) before relying on the full API.
 - Single-page apps change the URL without reloading, so a page script runs once and then misses later views.
   Listen with `@grant window.onurlchange` and `window.addEventListener("urlchange", e => …)`, and use a
   `MutationObserver` for content that renders late. Never assume an element exists at injection time — wait
@@ -134,21 +137,15 @@ is legal there.
   (and any top-level `await`) finishes — pending callbacks and timers do not keep the run open.
 - `resolve(value)` is logged as success, `reject(err)` as an error; the script list then shows the run status
   as error, and the message is in the log.
-- To retry, `reject(new CATRetryError("reason", seconds))` (or a `Date`). `CATRetryError` is undefined under
-  `@grant none`; it exists with any other grant or with no `@grant` line. The retry queue is checked every 5
-  seconds, so a retry fires up to 5 seconds late; keep run time plus retry delay shorter than the cron interval
-  so runs do not overlap.
-- Write exactly one `@crontab` line. Every line is scheduled at runtime, but installation validates and the script
-  list shows only the first, and one invalid extra line stops all of the script's jobs. Use 5 fields (`min hour
-  day month weekday`); a 6-field form with seconds exists but is not recommended. The `once` extension limits a
-  field's period to one run, counted when the run **starts** — a failed run uses up the period too, so retry
-  failures with `CATRetryError`: `* * once * *` = at most once a day, `* once * * *` = at most once an hour,
-  `* once(9-17) * * *` = once in each hour from 9 to 17. Full cron and `once` rules:
-  [references/background.md](references/background.md).
-- Log with `GM_log(message, "debug" | "info" | "warn" | "error")`: it lands in ScriptCat's log, the only place
-  a background script's output shows up — ScriptCat's Logs page (filter by the script's `name` or `uuid`), or
-  `sctl logs`. The script list shows only the run status (running / error / stopped) and a scheduled script's
-  next run time. Release builds do not store `debug`, so log anything someone must read at `info` or above.
+- A newly installed background or scheduled script is **disabled** by default, unlike a page script. The user turns it
+  on with the switch on the install page or later in the script list (or `sctl enable <uuid>`).
+- To retry, `reject(new CATRetryError("reason", seconds))` — not under `@grant none`, and with run time plus delay
+  shorter than the cron interval ([references/background.md](references/background.md#retry)).
+- Write exactly one `@crontab` line, with 5 fields (`min hour day month weekday`). The `once` extension limits a field's
+  period to one run, counted when the run **starts**: `* * once * *` = at most once a day, `* once * * *` = at most
+  once an hour. Full rules: [references/background.md](references/background.md#cron-expressions).
+- Log with `GM_log(message, "info" | "warn" | "error")`. It lands on ScriptCat's Logs page (or `sctl logs`), the only
+  place a background script's output shows up; release builds do not store `debug`.
 
 **User configuration**
 
@@ -188,8 +185,8 @@ It is a static check — it cannot tell whether the script does what the user as
   too — read it first if it is installed.
 - **No sctl:** save the code as `<name>.user.js` and tell the user to install it — drag the file onto the
   ScriptCat dashboard, or create a new script in ScriptCat and paste the code. Say which page to open (page
-  script) or where to look (background: the run status in the script list, and the script's output on
-  ScriptCat's Logs page).
+  script) or where to look (background: that the script must be switched on, the run status in the script list, and
+  the script's output on ScriptCat's Logs page).
 
 Whichever path you take, report what you actually observed: "installed and the button appears on
 example.com" is a result; "should work" is not.
