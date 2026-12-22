@@ -108,8 +108,8 @@ await chrome.runtime.sendMessage({
 From a session the same call is one command, since `eval` already runs on an extension page:
 
 ```bash
-node e2e/drive.mjs open options
-node e2e/drive.mjs eval "const [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true}); if (!tab?.id || !tab.url) throw new Error('no active tab'); const r = await chrome.runtime.sendMessage({action:'serviceWorker/popup/getPopupData', data:{tabId:tab.id, url:tab.url}}); return r.data.scriptList"
+node e2e/drive.mjs open options   # becomes the active tab, so look the target page up by URL
+node e2e/drive.mjs eval "const [tab] = await chrome.tabs.query({url:'<target page match pattern>'}); if (!tab?.id || !tab.url) throw new Error('target tab not found'); const r = await chrome.runtime.sendMessage({action:'serviceWorker/popup/getPopupData', data:{tabId:tab.id, url:tab.url}}); return r.data.scriptList"
 ```
 
 This drives the real SW → content → sandbox → callback path, behaviourally identical to the popup button, which discards

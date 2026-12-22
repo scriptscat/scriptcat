@@ -76,6 +76,7 @@ type ScriptcatSync = {
         enable: boolean;
         sort: number;
         updatetime: number;
+        sortUpdatetime?: number; // 排序时钟，见「status 合并」
       } | undefined;
     };
   };
@@ -156,6 +157,7 @@ type PendingSyncOp = { op: "delete"; syncDelete: boolean } | { op: "push" };
 - 定时同步，Chrome alarm 名称为 `cloudSync`，周期为 30 分钟。启用后闹钟是唯一的周期性入口：SW 冷启动只确保闹钟存在，不触发同步（否则同步频率会退化成 SW 冷启动频率，见 #1670）。
 - 非 sync 来源安装脚本后的 `scriptInstall()`。push 失败时按 `PushScriptPartialError` 只保留失败文件的旧 digest，已成功文件推进到云端最新值；部分成功还会登记 `pending_sync_ops` 的 push 意图（见上）。
 - 非 sync 来源删除脚本后的 `scriptsDelete()`。执行前写前登记删除意图，成功后清除。
+- 本地排序变化后的 `scriptsSorted()`，写入 `pending_sort_status`。
 - `ScriptService` 的本地排序写入：`sortScript()`、`pinToTop()`，以及 `getAllScripts()` 发现 `sort` 不连续时入队的归一化写入。
 
 串行队列很重要：安装、删除和定时同步都可能写同一批云端文件，如果并发执行，会扩大覆盖和 digest 污染风险。
@@ -231,7 +233,7 @@ type PendingSyncOp = { op: "delete"; syncDelete: boolean } | { op: "push" };
 `modifiedDate` 使用 `script.updatetime || script.createtime || Date.now()`。
 写入使用 provider 的普通覆盖语义，不附加条件请求参数。
 
-`pushScript()` 成功后返回本地计算的 md5 patch，仅用于 provider list 暂时看不到刚上传文件时兜底。它不能覆盖 provider 已返回的原生 digest。
+`pushScript()` 成功后返回本地计算的 md5 patch，用途有两个：写入 `sync_content_md5` 内容基线；provider list 暂时看不到刚上传文件时为 `file_digest` 兜底。它不能覆盖 provider 已返回的原生 digest。
 
 ### `pullScript()`
 
@@ -255,7 +257,7 @@ type PendingSyncOp = { op: "delete"; syncDelete: boolean } | { op: "push" };
 - 如果 `syncDelete` 为 true，写 tombstone meta。
 - 如果 `syncDelete` 为 false，删除 `<uuid>.meta.json`。
 
-两步删除对 typed `notFound` 幂等：目标文件已不存在即视为达成目的（部分 provider 如 Google Drive 对缺失文件抛 notFound，重放半途失败的删除不能被它中断）。其余失败会向上抛出。`scriptsDelete()` 必须逐条 catch，保证批量删除中一个 uuid 失败不影响后续 uuid；未完成的 uuid 依赖 `pending_sync_ops` 登记由下一轮重放。
+两步删除对 typed `notFound` 幂等：目标文件已不存在即视为达成目的（百度等 provider 对缺失文件抛 notFound，重放半途失败的删除不能被它中断）。其余失败会向上抛出。`scriptsDelete()` 必须逐条 catch，保证批量删除中一个 uuid 失败不影响后续 uuid；未完成的 uuid 依赖 `pending_sync_ops` 登记由下一轮重放。
 
 ## status 合并
 
@@ -290,11 +292,13 @@ provider 应尽量抛 `FileSystemError`。同步层用 `classifySyncError()` 映
 
 | 条件 | `SyncErrorKind` | 语义 |
 | --- | --- | --- |
-| `FileSystemError.conflict` | `conflict` | provider 报告文件冲突 |
+| `FileSystemError.conflict` 或 `SyncBothChangedConflictError` | `conflict` | provider 报告文件冲突，或本地与云端都改过 |
 | `FileSystemError.rateLimit` 或 `retryable` | `transient` | 429、瞬时 5xx（500/502/503/504）等可重试错误 |
 | `FileSystemError.notFound` | `stale_snapshot` | list 到操作之间远端消失或缓存过期 |
 | `FileSystemError.auth` 或 `WarpTokenError` | `fatal` | 授权失败 |
 | 其他 | `fatal` | 未分类错误 |
+
+`PushScriptPartialError` 按其 `originalError` 分类。
 
 错误分类主要用于日志、保留 digest、后续 retry 策略和 review 判断。它不是用户可见错误协议。
 
@@ -307,7 +311,7 @@ provider 应尽量抛 `FileSystemError`。同步层用 `classifySyncError()` 映
 
 原因：写入和删除不是安全幂等操作。重复执行可能创建重复文件、覆盖并发更新或误删。
 
-typed `retryable` 只覆盖瞬时 5xx（500/502/503/504）。501、505、507 等属于永久失败，不标记可重试，避免 limiter 空转退避。
+typed `retryable` 只覆盖限流（429）与瞬时 5xx（500/502/503/504）。501、505、507 等属于永久失败，不标记可重试，避免 limiter 空转退避。
 
 ## provider 差异
 
@@ -359,7 +363,7 @@ Google Drive 维护时注意：
 
 Dropbox 维护时注意：
 
-- digest 来自 `content_hash`，必须当作 opaque provider digest。
+- digest 来自 `content_hash`，必须当作 opaque provider digest，不能当 rev 用。
 - 写入是 `exists()` 后 overwrite 或 add，存在 TOCTOU。
 - request 层已解析 `error_summary` 和 structured `path_lookup` / `path`。
 - 只有 `path/conflict` / `path_write/conflict` 判 conflict；其余 409（无写权限、空间不足等）保留原错误语义，不能被 createDir 当"目录已存在"吞掉。
@@ -401,7 +405,7 @@ type CloudSyncState = {
 
 - 开始置 `syncing:true`，结束写 `counts`/`lastSyncAt`，异常写 `error`。注意：读旧值与写 `syncing` **不能** await 在 `syncOnceInternal` 之前，否则存储 I/O 会推迟内部起始，打乱测试的微任务门控。
 - 设置页「脚本同步」卡片顶部状态条（`SyncSection.tsx` + `syncStatus.ts`）读取并订阅 `chrome.storage.onChanged` 实时展示四态：正常 / 同步中 / 冲突（琥珀警示，已暂停需处理）/ 失败。覆盖（overwrite）不进入警示，属信息级：它是已发生、无需用户处理的事件，仅在「正常」态以中性信息行「N 个脚本被覆盖，可查看日志」+ 日志深链呈现（`sync_state_overwrite_info`）。单文件 best-effort 失败通过 `counts.failed` 显示为失败，不能回落成“同步正常”。
-- 状态条只在**已保存且启用**同步时展示（`SyncSection.tsx` 用 `savedEnable` 门控，非未保存草稿 `draft.enable`）：仅勾选「启用脚本同步至」但尚未保存不会立刻出现「同步正常」。
+- 状态条只在 `config.enable` 为真时展示。勾选「启用脚本同步至」会先校验账号，通过后才写入启用状态；启用期间修改连接信息会自动停用，需重新启用。
 - `立即同步` 按钮经 `SynchronizeClient.cloudSyncOnce()` → SW `group.on("cloudSyncOnce")` → 用**已保存**配置跑一次 `syncOnce`（未启用则不触发）。构建文件系统失败发生在 `syncOnce()` 之前，因此 `cloudSyncOnce()` 会单独写入 `error` 状态并向 UI 抛出，由设置页显示 toast。
 
 ### 覆盖日志（`action` 标签）
@@ -424,30 +428,8 @@ this.logger.warn("sync overwrite", { action: "overwrite", direction, uuid, name 
 
 ### 边界
 
-- 日志目前没有自动清理机制（`LogCleanCycle` 设置与 `LoggerDAO.deleteBefore` 接口存在，但没有调用点执行清理），覆盖日志可长期回溯。
+- 覆盖日志与其他日志一样按用户设置的保留天数清理（`cleanupLogs` 闹钟每 12 小时执行，设为 0 则不清理），过期后无法回溯。
 - `overwrite` 只覆盖「无基线兜底」这一**可检测**的静默覆盖；纯 TOCTOU last-writer-wins（见上文 push 一节）客户端无法察觉，不在本轮可见性范围内。
-
-## 生产兼容要求
-
-改同步逻辑前必须检查：
-
-1. 旧云端目录只有 `.user.js` 和 `.meta.json` 时能否继续同步。
-2. 旧 `file_digest` 只有 string digest 时能否继续比较。
-3. 旧 `scriptcat-sync.json` 缺字段时是否会崩溃。
-4. 损坏 `scriptcat-sync.json` 是否会被本轮覆盖。
-5. orphan `.user.js` 是否仍被跳过而不是删除。
-6. 单文件失败是否只保留该文件旧 digest。
-7. provider 原生 digest 是否被本地 md5 覆盖。
-
-## 不要做的事
-
-- 不要把整个 sync round 改成 all-or-nothing。
-- 不要在 `pullScript()` 或 `deleteCloudScript()` 内 catch 后吞掉真实失败。
-- 不要让失败文件推进 digest。
-- 不要在无法读取远端 `scriptcat-sync.json` 时覆盖写回。
-- 不要把 Dropbox `content_hash` 当 rev。
-- 不要新增 `tombstone_digest`，除非同时定义 GC 和兼容策略。
-- 不要对普通无条件写入开启 transient retry。
 
 ## 测试重点
 

@@ -13,16 +13,6 @@ Geprüfte Verwendungsquellen: `src/locales/de-DE/*.json`, `docs/architecture.md`
 5. Verändere keine Placeholder, HTML/React-Tags, i18next-Interpolation, URLs oder Metadaten-Bezeichner im Rahmen einer sprachlichen Überarbeitung.
 6. Die unten genannten Keys dokumentieren die derzeitige Verwendung oder bekannte Prüfpunkte; dieselben Regeln gelten für neue Texte mit derselben Bedeutung.
 
-## Kategorien
-
-| Kategorie | Verwendung |
-| --- | --- |
-| **A. Produkt- und Funktionsbegriffe** | Namen für ScriptCat-Funktionen und Skripttypen. |
-| **B. UI-Aktionen und Zustände** | Bevorzugte Formulierungen für Bedienelemente und Statusmeldungen. |
-| **C. Kontextabhängige Begriffe** | Begriffe, deren beste Formulierung vom konkreten UI-Kontext abhängt. |
-| **D. Technische Begriffe beibehalten** | Bezeichner und Fachbegriffe, deren technische Bedeutung erhalten bleiben muss. |
-| **E. Spätere Prüfpunkte** | Bestehende Texte, die in einer gesonderten Überarbeitung geprüft werden sollten. |
-
 ## A. Produkt- und Funktionsbegriffe
 
 | Konzept | Bevorzugte Formulierung | Aktuelle Beispiel-Keys | Hinweise |
@@ -52,7 +42,7 @@ Geprüfte Verwendungsquellen: `src/locales/de-DE/*.json`, `docs/architecture.md`
 | permission | `Berechtigung` | `permission`, `request_permission` | Für Zugriffsrechte und Abfragen. |
 | connect / sync | `Verbinden` / `Synchronisieren` | `connect`, `script_sync` | Verbindung und Datensynchronisation getrennt halten. |
 | directory | `Verzeichnis` | `open_directory`, `open_backup_dir` | Für Dateisystemfunktionen des Tools. |
-| browser tab | `Tab` | `close_current_tab`, `close_other_tabs` | Browser-Tabs nicht als `Bezeichnungen` benennen. |
+| browser tab | `Tab` | `close_current_tab`, `close_other_tabs`, `script_run_env.all` | Auch in der Laufzeitumgebung: `Alle Tabs`, `Normale Tabs`, `Inkognito-Tabs`. |
 
 ## C. Kontextabhängige Begriffe
 
@@ -62,7 +52,7 @@ Geprüfte Verwendungsquellen: `src/locales/de-DE/*.json`, `docs/architecture.md`
 | panel / console | `Panel` / `Konsole` | Bedienoberfläche als `Panel`, Entwicklerausgabe als `Konsole` benennen. | `scheduled_script_description_title`, `build_success_message` |
 | source | `Quelle`, `Installationsquelle`, `Abonnementquelle` | Benennen, was die Quelle liefert. | `source`, `importpage.col_source`, `source_subscribe_link` |
 | storage | `Speicher`, `Speicherplatz`, `Speicher-API` | Nach Datenablage, zugewiesenem Speicherplatz oder API unterscheiden. | `script_storage`, `script_operation_description`, `storage_api` |
-| sync deletion | `Löschstatus synchronisieren` / `Löschungen synchronisieren` | Erst nach Bestätigung des tatsächlichen Verhaltens vereinheitlichen. | `sync_delete`, `sync_delete_desc`, `notification.script_sync_delete` |
+| sync deletion | `Synchronisiertes Löschen` / `Skript-Löschsynchronisation` | Aktuelle Bezeichnung der Einstellung bzw. der Benachrichtigung; das Verhalten erklärt der Beschreibungstext. | `sync_delete`, `sync_delete_desc`, `notification.script_sync_delete` |
 
 ## D. Technische Begriffe beibehalten
 
@@ -81,16 +71,4 @@ Die folgenden Einträge beschreiben bereits vorhandene Auffälligkeiten. Dieses 
 
 | Thema | Aktueller Stand | Empfohlene Richtung | Aktuelle Beispiel-Keys |
 | --- | --- | --- | --- |
-| browser tabs | Die Ausführungsumgebung enthält `Alle Bezeichnungen`, während Schließen-Aktionen `Tab` verwenden. | Falls die Felder der Laufzeitumgebung Browser-Tabs bezeichnen, durchgängig `Alle Tabs`, `Normale Tabs`, `Inkognito-Tabs` verwenden. | `script_run_env.all`, `close_current_tab` |
 | documentation link locale | Deutsche UI-Texte verweisen teilweise auf `/en/`-Dokumentation. | Nur ändern, wenn ein entsprechendes deutsches Ziel verfügbar ist. | `script_list_content`, `develop_mode_guide` |
-
-## Checkliste für AI und Mitwirkende
-
-Beim Hinzufügen oder Bearbeiten deutscher Texte:
-
-1. Prüfe, dass das Ziel-Locale `de-DE` ist, und lies diese Richtlinie sowie benachbarte bestehende Strings.
-2. Bewahre die Unterscheidung der Skripttypen und verwende für gleiche Funktionen dieselben Produktbegriffe.
-3. Prüfe bei kontextabhängigen Begriffen die tatsächliche Funktion und den UI-Ort vor einer Änderung.
-4. Erhalte technische Begriffe, Placeholder, Tags, Interpolation, URLs und Metadaten-Bezeichner.
-5. Behandle Prüfpunkte als gesonderte Überarbeitung und nicht als Aufforderung zu globalem Ersetzen.
-6. Suche vor der Auslieferung in neuem oder geändertem Text nach inkonsistenten Skripttypen, Tab-Bezeichnungen und veränderten Identifikatoren.

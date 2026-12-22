@@ -114,8 +114,9 @@ Prefix your own classes (`my-script-…`) so they do not collide with the site's
 
 ## Localise the script's own text
 
-No grant: `GM_info.userLanguage` is ScriptCat's interface language, e.g. `"zh-CN"`. It can be empty (in an
-`@early-start` script, read it after `await CAT_scriptLoaded()`), so fall back to the browser's language.
+`GM_info` needs no grant: `GM_info.userLanguage` is ScriptCat's interface language, e.g. `"zh-CN"`. It can be empty,
+so fall back to the browser's language. In an `@early-start` script, read it after `await CAT_scriptLoaded()`, which
+needs `@grant CAT_scriptLoaded`.
 
 ```js
 const MESSAGES = {

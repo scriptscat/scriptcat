@@ -13,16 +13,6 @@ Nguồn sử dụng đã kiểm tra: `src/locales/vi-VN/*.json`, `docs/architect
 5. Không thay đổi placeholder, thẻ HTML/React, nội suy i18next, URL hoặc định danh metadata trong một lần chỉnh sửa câu chữ.
 6. Các key liệt kê dưới đây ghi lại cách dùng hiện tại hoặc điểm cần rà soát; quy tắc tương tự áp dụng cho chuỗi mới cùng ý nghĩa.
 
-## Phân loại
-
-| Nhóm | Cách dùng |
-| --- | --- |
-| **A. Thuật ngữ sản phẩm và tính năng** | Tên các khả năng của ScriptCat và các loại script. |
-| **B. Thao tác và trạng thái giao diện** | Cách viết ưu tiên cho nút, nhãn và thông báo. |
-| **C. Thuật ngữ phụ thuộc ngữ cảnh** | Từ cần kiểm tra tính năng trước khi chọn cách dịch. |
-| **D. Thuật ngữ kỹ thuật cần giữ** | Thuật ngữ và định danh phải giữ đúng ý nghĩa kỹ thuật. |
-| **E. Điểm cần rà soát sau** | Chuỗi hiện tại có sự không thống nhất hoặc cần xác nhận ngữ cảnh. |
-
 ## A. Thuật ngữ sản phẩm và tính năng
 
 | Khái niệm | Cách viết ưu tiên | Key ví dụ hiện tại | Ghi chú |
@@ -85,14 +75,3 @@ Các mục dưới đây ghi nhận vấn đề đã tồn tại. Việc tạo h
 | scheduled script naming | Loại sản phẩm là `script hẹn giờ` nhưng một thông báo dùng `script crontab`. | Dùng `script hẹn giờ` cho cùng loại sản phẩm; chỉ nhắc `cron` khi nói đến biểu thức lịch chạy. | `scheduled_script`, `only_background_scheduled_can_run`, `cron_invalid_expr` |
 | identifier and brand capitalization | Có các dạng `scriptcat`, `eslint`, `vscode`, `api`, `Url` trong văn bản hiện tại. | Trong chỉnh sửa có phạm vi rõ ràng, giữ `ScriptCat`, `ESLint`, `VSCode`, `API`, `URL`. | `script_list_content`, `api_docs`, `enable_eslint`, `vscode_url` |
 | documentation link locale | Một số chuỗi tiếng Việt liên kết đến tài liệu `/en/`. | Chỉ đổi khi đã xác nhận có trang tiếng Việt tương ứng. | `script_list_content`, `develop_mode_guide` |
-
-## Danh sách kiểm tra cho AI và người đóng góp
-
-Khi thêm hoặc sửa nội dung tiếng Việt:
-
-1. Xác nhận locale đích là `vi-VN`, rồi đọc hướng dẫn này và các chuỗi giao diện lân cận.
-2. Giữ riêng các loại script và dùng cùng thuật ngữ cho cùng một tính năng.
-3. Với thuật ngữ phụ thuộc ngữ cảnh, kiểm tra hành vi thực tế và vị trí giao diện trước khi sửa.
-4. Giữ nguyên thuật ngữ kỹ thuật, placeholder, thẻ, nội suy, URL và định danh metadata.
-5. Không biến các điểm cần rà soát thành thay thế hàng loạt khi chưa kiểm tra phạm vi ảnh hưởng.
-6. Trước khi bàn giao, tìm trong nội dung mới hoặc đã sửa để kiểm tra việc trộn `script`/`tập lệnh`, tên script hẹn giờ và các định danh bị thay đổi.

@@ -20,7 +20,7 @@ We welcome you to propose new feature suggestions in Issues. To help us better u
 
 ## Pull Request
 
-ScriptCat uses [pnpm](https://pnpm.io/) to manage project dependencies. If you already have npm installed, the following commands can help you quickly set up the development environment:
+ScriptCat uses [pnpm](https://pnpm.io/) to manage project dependencies. [Install pnpm](https://pnpm.io/installation) if you do not have it yet, then set up the development environment:
 
 ```bash
 # Install node.js dependencies

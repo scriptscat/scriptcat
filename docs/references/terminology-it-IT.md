@@ -17,16 +17,6 @@ Fonti d'uso esaminate: `src/locales/it-IT/*.json`, `src/pkg/utils/monaco-editor/
 9. Preserva nomi tecnici e di prodotto riconoscibili: `ScriptCat`, `ESLint`, `VSCode`, `Cookie`, `GM API`, `OPFS`, `MCP`, `SKILL.md`, `SkillScript`, `Storage API`.
 10. Le chiavi citate sotto documentano l'uso attuale o punti noti di revisione; le stesse regole valgono per le nuove stringhe con lo stesso significato.
 
-## Categorie
-
-| Categoria | Uso |
-| --- | --- |
-| **A. Termini di prodotto e funzionalità** | Nomi che identificano funzionalità, entità e tipi di script di ScriptCat. |
-| **B. Azioni e stati dell'interfaccia** | Forme preferite per pulsanti, menu, etichette e messaggi di stato. |
-| **C. Termini dipendenti dal contesto** | Parole la cui traduzione dipende dalla funzione o dal punto dell'interfaccia. |
-| **D. Termini tecnici da preservare** | Termini e identificatori che devono mantenere il significato tecnico. |
-| **E. Punti di revisione** | Incoerenze che richiedono una revisione mirata, non una sostituzione automatica. |
-
 ## A. Termini di prodotto e funzionalità
 
 | Concetto | Forma preferita | Esempi di chiavi | Note |
@@ -82,7 +72,7 @@ Fonti d'uso esaminate: `src/locales/it-IT/*.json`, `src/pkg/utils/monaco-editor/
 | Archiviazione | `Archiviazione`, `Spazio di archiviazione`, `Storage API` | Distingui dati archiviati, spazio concesso e nome tecnico dell'API. | `storage`, `script_operation_description`, `storage_api` |
 | Pannello / console | `pannello` / `console` | `pannello` per i controlli di ScriptCat; `console` per gli strumenti per sviluppatori. | `background_script_description`, `build_success_message` |
 | Permesso / autorizzazione | `Permesso`, `Consenti`, `Nega`, `Autorizzazione` | `Permesso` è la capacità; `Consenti` / `Nega` sono le decisioni; `Autorizzazione` è l'accesso concesso e la sua durata. | `permission`, `allow_action`, `auth_duration` |
-| Corrispondenza / esclusione | `Corrispondenza (@match)` / `Esclusione (@exclude)` | Lascia visibili gli identificatori di metadati. | `website_match`, `website_exclude`, `add_match` |
+| Corrispondenza / esclusione | `Siti corrispondenti (@match)` / `Siti esclusi (@exclude)` | Lascia visibili gli identificatori di metadati. | `website_match`, `website_exclude`, `add_match` |
 | Cross-origin | `cross-origin`, `CORS` | Termine tecnico diffuso in italiano; non usare `origine incrociata`. | `permission_cors`, `perm_connect_label` |
 | Ora / momento | `Ora`, `Momento di esecuzione`, `Durata` | `Ora` per un istante; `Durata` per un intervallo. | `time`, `run_at`, `tasks_run_duration` |
 | Lista di blocco | `Lista di blocco`, `Pagine bloccate` | Evita `blacklist` / `lista nera` nei nuovi testi. La chiave tecnica resta `blacklist_*`. | `blacklist_pages`, `page_in_blacklist` |
@@ -137,26 +127,3 @@ Fonti d'uso esaminate: `src/locales/it-IT/*.json`, `src/pkg/utils/monaco-editor/
 | `Cestino` | `Spazzatura` |
 | `In tempo reale` | `Live`, `Dal vivo` |
 | Maiuscola solo a inizio frase | Maiuscole su ogni parola |
-
-## Checklist per IA e collaboratori
-
-Quando aggiungi o modifichi testi `it-IT`:
-
-1. Conferma che la lingua di destinazione è `it-IT` e leggi questo documento e `docs/translation.md`.
-2. Confronta la stringa con `en-US` e, se il senso è ambiguo, con `zh-CN`; in caso di divergenza verifica il comportamento dell'interfaccia.
-3. Mantieni distinti i tipi di script e riusa i termini di prodotto definiti qui.
-4. Distingui azione, oggetto e stato (`Sottoscrivi` / `Sottoscrizione`; `Salva` / `Salvato`).
-5. Usa l'imperativo per i comandi, il tu per rivolgerti all'utente e la maiuscola solo a inizio frase.
-6. Preserva segnaposto, tag, interpolazioni, URL, nomi tecnici e identificatori di metadati.
-7. Verifica l'accordo di genere e numero nei testi con contatori.
-8. Prova i testi spezzati e quelli lunghi nell'interfaccia reale.
-9. Prima della consegna cerca nel contenuto modificato:
-   - `Scriptcat`
-   - `Abbonamento`, `Iscrizione`
-   - `Abilità` riferito alle Skill
-   - `blacklist`, `lista nera`
-   - `tocca`, `clicca`
-   - `fallito`
-   - maiuscole su ogni parola
-   - identificatori o URL modificati
-10. Esegui `pnpm run check:i18n` e verifica che non ci siano chiavi mancanti o in eccesso.

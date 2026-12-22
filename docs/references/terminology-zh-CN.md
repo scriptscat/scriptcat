@@ -4,27 +4,17 @@
 
 用例参考来源：`src/locales/zh-CN/*.json`、`docs/README_zh-CN.md`、`docs/architecture.md`
 
-作者确认参考：[PR #1421 讨论](https://github.com/scriptscat/scriptcat/pull/1421)。其中 CodFrm 明确确认了 `同步删除`、`同步脚本删除`、`查询`，并建议将存储权限标题写为 `脚本正在尝试访问存储空间`。[PR #1622 讨论](https://github.com/scriptscat/scriptcat/pull/1622#issuecomment-5020839591) 中 CodFrm 明确了回收站脚本还原统一使用 `还原`，`恢复` 保留给数据损坏/备份找回的语境。
+作者确认参考：CodFrm 在 [PR #1421 讨论](https://github.com/scriptscat/scriptcat/pull/1421) 中明确日志使用 `查询`；在 [PR #1622 讨论](https://github.com/scriptscat/scriptcat/pull/1622#issuecomment-5020839591) 中明确回收站脚本还原统一使用 `还原`，`恢复` 保留给数据损坏/备份找回的语境。
 
 ## 使用原则
 
 1. 优先使用简体中文软件界面中常见且清晰的表达，例如 `设置`、`保存`、`加载`、`目录`、`连接`、`扩展`。
 2. 保持产品类型信息：`普通脚本`、`页面脚本`、`后台脚本`、`定时脚本` 表示不同的界面或运行概念，不应仅为了语言统一而互相替换。
 3. 不对单字或词组进行机械式全局替换；先确认英文概念、功能行为、显示位置及相邻文案。
-4. 技术词应保持开发者可识别的含义，例如 `表达式`、`正则表达式`、`监听文件`、`存储 API`。
+4. 技术词应保持开发者可识别的含义，例如 `表达式`、`正则表达式`、`监听文件`、`Storage API`。
 5. placeholder、HTML/React 标签、i18next 插值、URL，以及 `@match`、`@exclude`、`@grant`、`@connect` 等代码标识符不得因文案整理而改变。
 6. 表中列出的 key 是当前用例或待审查现状；相同含义的新文案应遵循相同原则。
 7. 当前翻译存在不一致时，本规范可指出建议方向，但不表示应在缺少界面确认的情况下批量修改现有字符串。
-
-## 分类说明
-
-| 分类 | 用法 |
-| --- | --- |
-| **A. 产品与功能标准术语** | 同一产品概念应优先复用的名称。 |
-| **B. 界面操作与状态标准表达** | 按钮、菜单、字段和状态文案中可直接沿用的表达。 |
-| **C. 需结合语境判断的词汇** | 不同功能场景可能需要不同词语，不作自动替换。 |
-| **D. 固定保留的技术词** | 为保持技术含义和已有产品约定，不应随意改写。 |
-| **E. 后续审查项目** | 当前文件已有混用或表达需要产品语境确认，本次规范不直接修改原翻译。 |
 
 ## A. 产品与功能标准术语
 
@@ -39,7 +29,7 @@
 | scheduled script | `定时脚本` | `create_scheduled_script`, `scheduled_script`, `scheduled_script_description_title` | 表示按计划执行的脚本类型。 |
 | ScriptCat script-browsing destination | `脚本站` / `脚本市场` | `script_gallery`, `script_list_title`, `script_list_content`, README | README 将指向 `https://scriptcat.org/search` 的入口称为 `脚本站`；引导界面的脚本发现与安装区域使用 `脚本市场`。按显示位置沿用名称，不自动互换。 |
 | script synchronization | `脚本同步` | `script_sync`, `setting_sync_title`, `sync_status` | 与同步相关的功能名称沿用现行产品用语。 |
-| deletion synchronization | `同步删除` / `同步脚本删除` | `sync_delete`, `notification.script_sync_delete`, `setting_sync_content` | CodFrm 在 PR #1421 中明确选择此写法；具体行为由右侧帮助说明解释，不在标签中扩写为 `删除状态`。 |
+| deletion synchronization | `同步删除`（设置标签）/ `脚本删除同步`（通知标题） | `sync_delete`, `notification.script_sync_delete`, `setting_sync_content` | 标签保持短写，具体行为由旁侧说明解释。 |
 | script subscription | `订阅` / `脚本订阅` | `subscribe`, `subscribe_url`, `importpage.count_subscribes` | 对象为订阅，不使用英文式动词名词混写。 |
 
 ## B. 界面操作与状态标准表达
@@ -66,7 +56,7 @@
 | 概念 | 可用表达 | 判断标准 | 当前用例 key |
 | --- | --- | --- | --- |
 | local / cloud | `本地` / `云端` | 保存位置、导入来源与同步目的地使用现行成对表达。 | `local`, `source_local_script`, `tools_backup_content` |
-| storage | `存储` / `储存` / `存储空间` | 当前权限标题和脚本数据文案使用 `储存` / `储存空间`，API 标签保留英文 `Storage API`；统一用词前需按 UI 语境单独审查。 | `storage_api`, `script_operation_title`, `script_storage`, `storage_error` |
+| storage | `储存` / `储存空间`；`存储`；`Storage API` | 脚本数据、权限标题与迁移文案使用 `储存` / `储存空间`；回收站清除说明与 Agent 文件系统使用 `存储`；API 标签保留英文。新文案沿用所在页面的写法。 | `script_storage`, `storage_error`, `script_operation_title`, `migration_confirm_message`, `storage_api` |
 | panel / console | `面板` / `控制台` | 操作面板使用 `面板`；开发者工具输出位置使用 `控制台`。 | `background_script_description`, `build_success_message` |
 | source | `来源` / `安装来源` / `订阅源` | 依据是一般来源、安装出处还是提供订阅内容的源来选择。 | `source`, `importpage.col_source`, `source_subscribe_link` |
 | permission / authorization | `权限` / `授权` | 能力类别与请求使用 `权限`；给予脚本访问权或已授权项使用 `授权`。 | `permission`, `request_permission`, `permission_management`, `confirm_delete_permission` |
@@ -82,7 +72,7 @@
 | regular expression | `正则表达式`；紧凑提示可写 `正则` | `search_regex` | 简体中文开发语境中的通用写法。 |
 | watch file changes | `监听文件` / `停止监听` | `watch_file_description`, `watch_file`, `stop_watch_file` | 表达持续监听变化并触发更新的功能含义。 |
 | metadata declaration | `声明` | `error_metadata_line_duplicated` | 对应 metadata declaration 的技术含义。 |
-| storage API | `存储 API` | `storage_api` | API 名称应与开发文档和平台术语保持一致。 |
+| storage API | `Storage API` | `storage_api` | 界面保留英文名称。 |
 | ESLint / VSCode / Cookie / API | 保留原英文名称 | `enable_eslint`, `vscode_url`, `permission_cookie`, `storage_api` | 产品名与 API/平台名称不翻译。 |
 
 ## E. 后续审查项目
@@ -91,7 +81,6 @@
 
 | 对象 | 当前情况 | 建议方向 | 当前用例 key |
 | --- | --- | --- | --- |
-| `存储` / `储存` | 脚本数据、权限标题和迁移文案均使用 `储存` / `储存空间`，API 标签为英文 `Storage API`。 | 面向简体中文用户的新普通 storage 文案优先使用 `存储`；既有内容是否统一需单独确认。 | `storage_api`, `script_operation_title`, `script_storage`, `storage_error`, `migration_confirm_message` |
 | browser tabs | 关闭操作使用 `标签页`，运行环境使用 `标签`。 | 若运行环境字段表示浏览器 tab，应改用 `所有标签页`、`普通标签页`、`隐身标签页`。 | `close_current_tab`, `script_run_env.all`, `script_run_env.normal-tabs`, `script_run_env.incognito-tabs` |
 | script type boundaries | 界面同时存在 `普通脚本` 与一般称呼 `用户脚本`。 | 新文案不要把普通脚本、后台脚本和定时脚本合并为同一分类。 | `create_user_script`, `script_list.sidebar.normal_script`, `script_list_content` |
 | UI spacing around Latin identifiers | 部分字符串写成 `API文档`、`ESLint规则`、`Cookie域`、`@connect标签`。 | 新增文案优先在中文与英文/标识符之间保留空格，既有内容应在单独审查中统一。 | `api_docs`, `eslint_rules`, `cookie_domain`, `confirm_operation_description` |
@@ -120,15 +109,3 @@
 | `鼠标` | `滑鼠` |
 | `标签页`（浏览器 tab） | `分頁` |
 | `正则表达式` | `正規表達式` |
-
-## AI 与贡献者检查清单
-
-修改包含简体中文的文件时：
-
-1. 确认目标 locale 是 `zh-CN`，不要从 `zh-TW` 规则机械转换词汇。
-2. 同一功能优先沿用“产品与功能标准术语”和“界面操作与状态标准表达”。
-3. 对“需结合语境判断的词汇”检查实际 UI 行为、英文概念和相邻文案后再选择写法。
-4. 对“固定保留的技术词”保留指定用语和代码标识符。
-5. 对“后续审查项目”仅在能够确认产品含义及影响范围时实施统一。
-6. 保持 placeholder、HTML/React 标记、i18next 插值、URL 及 metadata 标识符原样可用。
-7. 交付前搜索本次新增或修改的简体中文，确认未引入其他 locale 的专属用词或脚本类型混淆。
