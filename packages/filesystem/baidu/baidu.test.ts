@@ -188,4 +188,39 @@ describe("BaiduFileSystem", () => {
 
     await expect(reader.read("string")).rejects.toSatisfy(isNotFoundError);
   });
+
+  describe("下载文件内容时 dlink 返回 HTTP 错误", () => {
+    const readWithDlinkResponse = async (response: Response) => {
+      const fs = new BaiduFileSystem("/apps", "token");
+      vi.spyOn(fs, "request").mockResolvedValue({ errno: 0, list: [{ dlink: "https://d.pcs.baidu.com/file?x=1" }] });
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+      const reader = await fs.open({
+        name: "file.user.js",
+        path: "/apps",
+        size: 0,
+        digest: "",
+        createtime: 0,
+        updatetime: 0,
+        fsid: 1,
+      });
+      return reader.read("string");
+    };
+
+    it.each([
+      [429, { rateLimit: true, retryable: true }],
+      [500, { rateLimit: false, retryable: true }],
+      [403, { rateLimit: false, retryable: false }],
+      [404, { notFound: true, retryable: false }],
+    ])("HTTP %i 应抛出 typed 错误，不能把错误页当成文件内容", async (status, expected) => {
+      await expect(readWithDlinkResponse(new Response("<html>error</html>", { status }))).rejects.toMatchObject({
+        provider: "baidu",
+        status,
+        ...expected,
+      });
+    });
+
+    it("2xx 时返回文件内容", async () => {
+      await expect(readWithDlinkResponse(new Response("content", { status: 200 }))).resolves.toBe("content");
+    });
+  });
 });

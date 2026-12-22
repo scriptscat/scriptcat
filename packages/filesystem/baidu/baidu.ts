@@ -57,6 +57,14 @@ export default class BaiduFileSystem implements FileSystem {
     }
   }
 
+  async createResponseError(response: Response) {
+    // 失败响应可能没有 JSON body，容忍解析失败以保留 HTTP 状态分类
+    const data = await response.json().catch(() => ({
+      errmsg: response.statusText || `HTTP ${response.status}`,
+    }));
+    return createBaiduFileSystemError({ ...data, httpStatus: response.status });
+  }
+
   async request(url: string, config?: RequestInit) {
     config = config || {};
     const headers = <Headers>config.headers || new Headers();
@@ -65,11 +73,7 @@ export default class BaiduFileSystem implements FileSystem {
     config.credentials = "omit";
     const parseResponse = async (response: Response) => {
       if (!response.ok) {
-        // 失败响应可能没有 JSON body，容忍解析失败以保留 HTTP 状态分类
-        const data = await response.json().catch(() => ({
-          errmsg: response.statusText || `HTTP ${response.status}`,
-        }));
-        throw createBaiduFileSystemError({ ...data, httpStatus: response.status });
+        throw await this.createResponseError(response);
       }
       // 2xx 非 JSON（如代理返回的 HTML 页）必须报错，否则 list 会被判空导致全量覆盖云端
       return response.json();
