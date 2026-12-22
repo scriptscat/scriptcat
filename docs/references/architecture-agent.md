@@ -23,7 +23,8 @@ uniformly:
 | `AgentModelService` | `model_service.ts` | Model config CRUD and default/summary-model selection, backed by `AgentModelRepo`. |
 | `MCPService` | `mcp.ts` | Manages `MCPClient` connections per configured server and registers/unregisters their tools on the shared `ToolRegistry`. |
 | `BackgroundSessionManager` | `background_session_manager.ts` | Tracks running background conversations (streaming state, listeners, pending `ask_user` prompts) so a UI can reattach to an in-flight session. |
-| `SubAgentService` | `sub_agent_service.ts` | Runs a sub-agent conversation through the shared tool loop with a type-scoped tool exclusion list. |
+| `LLMClient` | `llm_client.ts` | Sends the provider request, retries transient failures and parses the stream. |
+| `SubAgentService` | `sub_agent_service.ts` | Runs a sub-agent conversation through the shared tool loop with a type-scoped tool set. |
 | `CompactService` | `compact_service.ts` | Summarizes/compacts long conversation history via a dedicated compact prompt. |
 | `AgentDomService` | `dom.ts` (+ `dom_cdp.ts` helpers) | Page automation — see below for the default-vs-trusted split. |
 | `AgentOPFSService` | `opfs_service.ts` | Serves `CAT.agent.opfs` requests from both content scripts (no Blob support) and offscreen (Blob support), dispatched on whether the caller has a `sender`. |
@@ -63,12 +64,11 @@ session ends — no explicit `unregister` loop is required.
 conversation turn: call the model, execute any tool calls the model requested, feed results back, and repeat
 until the model stops calling tools (or the user stops it via Loop Guard / cancellation). It depends on injected `callLLM` and
 `autoCompact` functions (rather than importing a concrete client) so tests can substitute spies.
-[`retry_utils.ts`](../../src/app/service/agent/service_worker/retry_utils.ts)'s `isRetryableError` matches an
-error message containing `429`, a `5xx` code, or a network-ish signal (`network`/`fetch`/`ECONNRESET`), then
-excludes it if the message also matches `400`, `401`, `403`, or `404` — those four codes specifically, not
-every 4xx. `withRetry` then applies exponential backoff, aborting immediately if the caller's `AbortSignal`
-fires. Context-window overflow triggers auto-compaction
-(`compact_service.ts` / `core/compact_prompt.ts`) before the loop continues. Provider-specific request/response
+Retries live in [`LLMClient`](../../src/app/service/agent/service_worker/llm_client.ts): up to five, at fixed
+10/10/20/20/30-second delays, aborting as soon as the caller's `AbortSignal` fires. An `API error: 4xx` other than
+408, 425 and 429 is not retried. `retry_utils.ts` only classifies an error into an error code. When a response
+reports usage at 80% or more of the model's context window, the loop auto-compacts
+(`compact_service.ts` / `core/compact_prompt.ts`) before it continues. Provider-specific request/response
 shaping lives under `core/providers/` (`anthropic.ts`, `openai.ts`, `registry.ts`), keeping the orchestrator
 provider-agnostic.
 
@@ -78,9 +78,8 @@ provider-agnostic.
   calls so far, pending `ask_user` state, abort controller) alive independent of whether a UI is currently
   listening, so a popup/options page can attach, detach, and reattach to the same in-flight run.
 - **Sub-agent** — `SubAgentService` runs a nested conversation through the same `callLLMWithToolLoop` contract
-  as the top-level chat, but resolves an exclusion list via `resolveSubAgentType`/`getExcludeToolsForType`
-  (`core/sub_agent_types.ts`) so a sub-agent type doesn't get tools it shouldn't (e.g. spawning further
-  sub-agents).
+  as the top-level chat, but limits its tools by type (`core/sub_agent_types.ts`): `allowedTools` is an allowlist
+  and takes precedence, otherwise `excludeTools` applies. No built-in type can spawn further sub-agents.
 - **Scheduled task** — `AgentTaskService` persists `AgentTask` definitions (`AgentTaskRepo`) and run records
   (`AgentTaskRunRepo`), computing next-fire times via `core/task_scheduler.ts` and `pkg/utils/cron`; the
   service worker's `chrome.alarms` handler (`agentTaskScheduler`, wired in
@@ -89,14 +88,9 @@ provider-agnostic.
 
 ## Storage backends
 
-The Agent subsystem does not use one persistence pattern; pick by data shape, matching
-[`architecture-data.md`](./architecture-data.md):
-
-- `Repo<T>` (`chrome.storage.local`) — `AgentModelRepo` (small config objects), `AgentTaskRepo` (task
-  definitions).
-- `OPFSRepo` (Origin Private File System) — `AgentChatRepo` (conversation history, can grow large and holds
-  attachments), `AgentTaskRunRepo` (task run history), `SkillRepo` (skill `.md`/script bundles).
-- `MCPServerRepo` (`Repo<T>`) — MCP server configs.
+Agent data uses both `Repo<T>` (small config and definitions) and `OPFSRepo` (conversations, attachments, run
+history, skill bundles). The per-entity list is in
+[`architecture-data.md`](./architecture-data.md#repository-inventory).
 
 ## Page / offscreen / sandbox delegation and permission boundaries
 
@@ -122,9 +116,8 @@ The Agent subsystem does not use one persistence pattern; pick by data shape, ma
   - **Tab monitoring** (`startMonitor`/`stopMonitor`/`peekMonitor`) is unconditionally CDP-based — there is no
     non-CDP path for it at all.
 
-  CDP attaches the debugger to a tab and carries the extra permission/user-visible-banner implications that
-  come with `chrome.debugger`; how often that applies depends on which action you're looking at, not a single
-  binary "default vs. trusted mode" switch.
+  CDP attaches the debugger to a tab, which carries the extra permission and user-visible banner of
+  `chrome.debugger`.
 - **OPFS access** is dispatched by caller: `AgentOPFSService.handleOPFSApi` checks whether the request has a
   `sender` (content script, no Blob support) or came over `postMessage` (offscreen, Blob support) and adjusts
   behavior accordingly, rather than assuming one execution context.
@@ -149,6 +142,6 @@ co-located `*.test.ts` convention. Vitest conventions generally:
   session-scoped tools on the global `ToolRegistry` — use `SessionToolRegistry` so sessions can't clobber each
   other.
 - **New MCP-backed tool** — goes through `MCPService`, not manual registration; it already handles connecting,
-  naming (`mcp_<server>_<tool>`), and cleanup.
-- **New sub-agent type** — extend `core/sub_agent_types.ts` with its exclusion list rather than special-casing
-  it in `SubAgentService`.
+  naming (`mcp_<server>_<encoded server id>_<tool>`, the id keeps same-named servers apart), and cleanup.
+- **New sub-agent type** — extend `core/sub_agent_types.ts` with its `allowedTools` or `excludeTools` rather than
+  special-casing it in `SubAgentService`.

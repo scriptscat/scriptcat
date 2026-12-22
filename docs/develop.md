@@ -16,7 +16,7 @@ pnpm run build            # production Rspack build
 pnpm run pack             # package the extension (requires dist/scriptcat.pem)
 
 pnpm test                 # all tests (Vitest)
-pnpm test -- --run path/to/file.test.ts   # single test file
+pnpm exec vitest run --no-coverage path/to/file.test.ts   # single test file
 pnpm run coverage
 pnpm run typecheck        # tsc --noEmit
 
@@ -45,7 +45,7 @@ are staged, and also runs `pnpm run test:ci` when committing on `main` or `relea
 `issues/new?...` query params keyed by **field id**, so renaming or deleting an id silently breaks every link
 using it — including links already shipped in installed builds, which keep sending the old param name.
 
-After `pnpm run dev`, load `dist/ext` as an unpacked extension. The browser hot-reloads page changes, but edits to `manifest.json`, `service_worker`, `offscreen`, or `sandbox` require reloading the extension.
+After `pnpm run dev`, load `dist/ext` as an unpacked extension. There is no hot reload: after a rebuild, refresh the page to pick up page changes. Edits to `manifest.json`, `service_worker`, `offscreen`, or `sandbox` require reloading the extension.
 
 ### External Access (`external_access/` subsystem)
 

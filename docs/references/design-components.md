@@ -26,11 +26,12 @@ The shadcn primitives live in [`src/pages/components/ui/`](../../src/pages/compo
 | `checkbox.tsx` / `switch.tsx` | Checkbox / switch |
 | `toggle.tsx` / `toggle-group.tsx` | Toggle button / toggle group (base of `SegmentedControl`) |
 | `label.tsx` | Form label |
-| `progress.tsx` | Progress bar — `default` / `top` / `indeterminate` variants |
+| `progress.tsx` | Progress bar — `default` / `top` variants, plus an `indeterminate` prop |
 | `slider.tsx` | Range slider |
 | `skeleton.tsx` | Loading-placeholder block |
 | `sonner.tsx` | Global toast container |
-| `use-hover-menu.ts` | Helper hook for hover-triggered menus |
+| `table.tsx` / `pagination.tsx` | Table / page navigation |
+| `use-hover-menu.ts` / `use-prevent-event.ts` | Helper hooks for hover-triggered menus / event prevention |
 
 > The palette is pruned to what's actually imported — unused shadcn primitives are deleted, not parked. Need
 > one back (alert / avatar / radio-group / scroll-area / separator)? Re-add it from shadcn rather than
@@ -44,6 +45,9 @@ The shadcn primitives live in [`src/pages/components/ui/`](../../src/pages/compo
 | `Surface` | `ui/surface.tsx` | Padded card surface (`padding` / `interactive` / `disabled` variants) for cards & tiles |
 | `DataPanel` (`+ Header` / `Row` / `Empty`) | `ui/data-panel.tsx` | Bordered key/value or compact-list panel |
 | `StateScreen` | `ui/state-screen.tsx` | Full-area loading / empty / error / success screen with `tone`, monospace detail box & progress slot ([state patterns](./design-patterns.md#state-patterns)) |
+| `ListRow` (`+ Leading` / `Main` / `Trailing` / `Actions`) | `ui/list-row.tsx` | Desktop list-row skeleton (geometry, hover/selected/disabled, action slot) |
+| `MobileListRow`, `MobileSwipeRow`, `MobileActionSheet`, … | `ui/mobile-list.tsx` | Mobile list rows, swipe actions, selection mode and action sheet |
+| `PairingCodeInput` | `ui/pairing-code-input.tsx` | Segmented pairing-code input |
 | `EmptyState` | `ui/empty-state.tsx` | Inline empty state (icon + title + description + action) |
 | `LoadingState` | `ui/loading-state.tsx` | Inline centered `Loader2` + label |
 | `SearchInput` | `ui/search-input.tsx` | Search box with leading icon over a muted field |

@@ -44,19 +44,9 @@ matches the boundary:
   (for example, an observer timeout, a runaway retry check, a browser event-loop yield, or a library timer). Add a
   local ESLint disable comment stating that contract. A fixed delay used merely to make a test pass is a defect.
 
-The mechanical guards `scriptcat/no-test-waitfor-interaction`, `scriptcat/no-test-waitfor-query`, and
-`scriptcat/no-test-fixed-sleep` cover reliably recognizable forms in committed page tests and E2E specs.
-`scriptcat/no-test-large-boundary-fixture` marks explicit `PAGE_SIZE + 1`/`PAGE_ROWS + 1`-style `Array.from({ length:
-... })` fixtures in page tests so their boundary is explicit. These guards do not prove mock fidelity, the sufficiency
-of a negative observation window, that a fixture is cheap, or that coverage was not weakened; those remain semantic
-review duties. The boundary guard intentionally does not inspect helper-generated arrays, other constructors, render
-order, or actual elapsed time. Do not disable a whole directory to silence them.
-
-The interaction and query guards follow actual Testing Library import bindings, including local aliases, and respect
-lexical shadowing; a same-named ordinary function or object is outside their contract. The sleep guard covers
-Playwright `waitForTimeout` and timer-backed `new Promise` forms, while finite observer timeouts remain valid only with
-a line-level disable comment that names the timeout contract. Scratch files remain excluded by the committed E2E
-configuration; inspect the effective ESLint configuration when a helper moves between tracks.
+The `scriptcat/no-test-*` lint rules ([develop.md](../develop.md#eslint-custom-rules)) catch only the recognizable
+forms. They do not prove mock fidelity, the sufficiency of a negative observation window, that a fixture is cheap, or
+that coverage was not weakened; those remain review duties. Do not disable a whole directory to silence them.
 
 ### UI and Playwright examples
 
@@ -312,7 +302,7 @@ the bracketed fields with the actual value; a checked box with no field filled i
 ## Running tests
 
 Vitest + happy-dom. Per-test budgets live in `vitest.config.ts` per project: non-UI projects (`fast`,
-`isolated`) use 340ms; the `ui` project (`src/pages/**/*.test.{ts,tsx}` — React renders, including
+`scripts`, `isolated`) use 340ms; the `ui` project (`src/pages/**/*.test.{ts,tsx}` — React renders, including
 `renderHook` tests in `.ts` files) uses 850ms because a render + interaction case genuinely costs 100–200ms
 solo under coverage and worker parallelism multiplies that (fake-timer countdown cases have been observed at
 ~630ms under full local load). Don't pass `--test-timeout` on the CLI — it would override every project's
@@ -325,7 +315,8 @@ before/after in one environment with the JSON-report method below.
 
 - Co-locate `*.test.ts`/`*.test.tsx` next to source (or place in `tests`).
 - Use `describe.concurrent()` / `it.concurrent()` where independent.
-- Single file: `pnpm test -- --run path/to/file.test.ts`.
+- Single file: `pnpm exec vitest run --no-coverage path/to/file.test.ts`. Don't use `pnpm test -- <file>`: the `--` reaches
+  Vitest and disables the filter, so the whole suite runs.
 - Playwright tests are `*.spec.ts` files in `e2e`; worker count, retries, and artifact settings come from
   [`playwright.config.ts`](../../playwright.config.ts) and the CI matrix. Run targeted tests while iterating, then
   run `pnpm run lint` plus the relevant full suite before a PR.
@@ -348,16 +339,9 @@ before/after in one environment with the JSON-report method below.
     pay for a full accessibility-tree `*ByRole` scan when the role itself is not the behavior under test.
   - Accessibility coverage must not be weakened for speed. When role/ARIA derivation is the contract, assert the
     resulting `role` / `aria-*` attribute directly (or use the semantic query in a small, focused component test).
-- Choose the narrowest async primitive that matches the production boundary:
-  - If an event handler calls the observed mock synchronously, assert immediately; `waitFor` only adds polling.
-  - For an element that appears after an effect or request, use `findBy*` instead of wrapping `screen.getBy*` in
-    `waitFor`.
-  - When a resolved Promise drives React state, locate the control first, trigger it inside one
-    `await act(async () => ...)`, then assert directly. Do not put a `findBy*` query inside `act`.
-  - Keep `waitFor` for genuinely open-ended async boundaries (deferred effects, externally controlled Promises,
-    Portal mounting). Keep its callback cheap and scoped, and combine related assertions into one polling loop.
-- Avoid real sleeps in unit tests. Use fake timers for timer behavior; a short real delay is acceptable only when
-  the delay itself is the regression guard (for example, proving a rejected load does not start a runaway loop).
+- Follow the [observation rules](#observation-rules-for-asynchronous-tests): they are also the fast choice, because
+  `waitFor` only adds polling when the result is already available. Keep its callback cheap and combine related
+  assertions into one loop. Do not put a `findBy*` query inside `act`.
 - Match test concurrency to the workload:
   - Use `describe.concurrent()` / `it.concurrent()` only when cases can make useful progress without blocking the
     same worker. Synchronous CPU-heavy work such as parsing, encoding, compression, and large fixture loops still
@@ -371,7 +355,7 @@ before/after in one environment with the JSON-report method below.
     instrumentation), give that one case an explicit per-test `{ timeout }` with a comment citing the measured
     solo cost. The global timeout stays tight for everything else.
   - A focused file run is only the first check. Re-run the exact CI combination of timeout, coverage, reporter, and
-    shard that exposed the failure, because an isolated run does not reproduce cross-file worker pressure.
+    shard that exposed the failure, with `CI=1` set — it changes the pool, isolation and worker count — because an isolated run does not reproduce cross-file worker pressure.
 - Treat performance measurements as evidence, not a one-run verdict. Run the affected file first, then the full
   TSX suite; concurrent full-suite timings are noisy, so repeat suspicious runs and compare the same command,
   reporter, files, and environment. Never raise the configured timeout to hide a slow query or wait.

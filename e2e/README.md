@@ -42,7 +42,7 @@ pnpm run dev                 # or pnpm run build — both write dist/ext
 
 Every fixture loads the **built** extension from `dist/ext` via `--disable-extensions-except` +
 `--load-extension`, so a stale build silently verifies old code. Rebuild before a run. Page-only edits under
-`src/pages/` hot-reload into an already-open page; edits to `manifest.json`, `service_worker`, `offscreen`, or
+`src/pages/` need a rebuild and a page refresh; edits to `manifest.json`, `service_worker`, `offscreen`, or
 `sandbox` need a fresh launch, which every run does anyway.
 
 ## 3. Harness chain
@@ -59,7 +59,7 @@ playwright config → fixture (launchPersistentContext, loads dist/ext)
 | Resource | Mechanism |
 | --- | --- |
 | Browser profile | ephemeral: `launchPersistentContext("")`, or a `mkdtemp` dir removed with `fs.rmSync` after each test |
-| First-use onboarding | `addInitScript` presets `localStorage.firstUse = "false"` so the welcome modal can't swallow clicks |
+| First-use onboarding | `localStorage.firstUse = "false"` is preset so the welcome modal can't swallow clicks (`addInitScript` in `fixtures.ts`; written from an extension page in the server and agent fixtures) |
 | `userScripts` permission | two-phase launch (below); the granted profile is worker-scoped and copied per test |
 | Chromium sandbox | on locally, off under `CI` (GitHub Actions runs non-root, where the sandbox only costs fork overhead) |
 | Test hostnames | `--host-resolver-rules` maps `*.test` names to `127.0.0.1` |
@@ -74,7 +74,7 @@ playwright config → fixture (launchPersistentContext, loads dist/ext)
 | [`agent-fixtures.ts`](./agent-fixtures.ts) → `test`, `makeTextSSE`, `makeToolCallSSE` | an Agent-ready profile and a routed mock LLM endpoint |
 
 [`utils.ts`](./utils.ts) carries the page openers and script installer used by every track:
-`openOptionsPage`, `openPopupPage`, `openEditorPage`, `openAgentChatPage`, `openAgentProviderPage`,
+`openOptionsPage`, `openPopupPage`, `openInstallPageInNewTab`, `openEditorPage`, `openAgentChatPage`, `openAgentProviderPage`,
 `saveCurrentEditor`, `installScriptByCode`, `runInlineTestScript`, and `autoApprovePermissions`. Save helpers
 default to the successful outcome; a test that intentionally rejects a script must pass
 `{ saveOutcome: "failure" }` so the helper waits for the matching save failure signal rather than accepting an
@@ -107,7 +107,7 @@ Mocks are local HTTP servers, not stubbed internal code paths:
 
 ### Known external dependencies
 
-Two committed specs are **not** hermetic and will fail when the public internet or a third party is down:
+Three committed specs are **not** hermetic and will fail when the public internet or a third party is down:
 
 | Spec | Reaches | Local alternative that already exists |
 | --- | --- | --- |
@@ -123,7 +123,7 @@ None are required; each one only switches on when set. `.env` is **not** loaded 
 
 | Variable | Read by | Effect |
 | --- | --- | --- |
-| `E2E_PROXY` | [`fixtures.ts`](./fixtures.ts), [`agent-fixtures.ts`](./agent-fixtures.ts) | Chromium proxy for the launched context. Falls back to `https_proxy` / `http_proxy` / `HTTPS_PROXY` / `HTTP_PROXY`. Needed for the non-hermetic specs above on a restricted network. |
+| `E2E_PROXY` | [`fixtures.ts`](./fixtures.ts), [`agent-fixtures.ts`](./agent-fixtures.ts) | Chromium proxy for the launched context. Falls back to `https_proxy` / `http_proxy` / `HTTPS_PROXY` / `HTTP_PROXY`. Needed for the two agent specs above on a restricted network; `gm-api.spec.ts` launches its own context and ignores it. |
 | `E2E_RECORD_VIDEO_DIR` | [`fixtures.ts`](./fixtures.ts) **only** | Records video into that directory. Off by default. Point it at your scenario directory, e.g. `e2e/scratch/<scenario>/videos`. `server-fixtures.ts` / `agent-fixtures.ts`, and any spec that copies a fixture inline instead of importing it, do **not** honour this. |
 | `E2E_ONEDRIVE_TOKEN_FILE` | local scratch scripts only — **not referenced by any committed file** | Path to a OneDrive token JSON for real-provider cloud-sync verification, conventionally defaulting to `~/.config/scriptcat/e2e-onedrive-token.json`. Real account, real side effects — only with authorization. Recorded here because nothing in-tree can tell you it exists. |
 | `E2E_HEADED` | `headlessArgs()` in [`launch-args.ts`](./launch-args.ts), imported by every fixture | Set to `1`, `true`, or `yes` to launch a **visible** window instead of the default `--headless=new`; unset it (or use `0`/`false`) otherwise. `session.mjs --headed` does the same for a session. |
@@ -199,12 +199,10 @@ node e2e/drive.mjs --scenario <scenario> <command> # 多会话时必须指名
 | `shot [name] [--full]` | Screenshot into `<scenario>/shots/`, numbered in capture order |
 | `eval <js>` | Run in the current page — with `return` it is a function body, otherwise an expression; `await` works in both |
 | `sw <js>` | Run **inside** the extension Service Worker |
-| `storage [key]` | Read `chrome.storage.local` from an extension page |
+| `storage [key]` | Read one `chrome.storage.local` key from an extension page; without a key, list the key names |
 | `install <file.user.js>` | Install a userscript through the Service Worker |
 | `pages` / `use <i>` / `close` | Page management; `→` marks the current page |
 | `console [n]` | Last `n` lines the session recorded, across all contexts (see below) |
-
-The current page is tracked by CDP target identity, not by index — the extension opens pages of its own, and indices shift.
 
 Clicking starts from `snapshot`, because the UI is Tailwind-classed and reading class strings tells you nothing
 about what is clickable. It prefers `data-testid`, falls back to `#id`, then to `text="…"`, and marks disabled
@@ -217,7 +215,7 @@ work in `click`/`fill`/`wait`, so `text="设置"` and CSS can be mixed freely.
 | --- | --- | --- |
 | `.session.json` | `session.mjs` | port, extension id, profile, pid — removed on `stop` |
 | `console.log` | the session, continuously | `console`, uncaught exceptions and log entries from **every** context, tagged with their origin |
-| `actions.log` | every `drive.mjs` call | the driving record, which `report.md` quotes |
+| `actions.log` | every successful `drive.mjs` command | the driving record, which `report.md` quotes; `fill` values are omitted and `eval` / `sw` scripts cut at 80 characters |
 | `daemon.log` | the daemon | launch failures; read it when `start` reports failure |
 | `shots/` | `drive.mjs shot` | screenshots |
 | `report.md` | you | the verdict — see [`../docs/references/verification-report-template.md`](../docs/references/verification-report-template.md) |
@@ -256,7 +254,7 @@ self-test's summary line survives into the log. Attachment happens before a new 
 `document-start` output is not missed. Filter with ordinary shell tools:
 
 ```bash
-node e2e/drive.mjs console 200 | grep -E "通过|失败|Passed|Failed"
+node e2e/drive.mjs console 200 | grep "\[SCTEST_RESULT\]"
 ```
 
 Note that installing a `@background` script leaves it disabled (`status: 2`); enable it before expecting output.

@@ -62,7 +62,8 @@ class ScriptService {
 
   init() {
     this.group.on("getAllScripts", this.getAllScripts.bind(this));
-    this.group.on("install", this.installScript.bind(this));
+    // IGetSender arrives as a second argument; bind() would leak it into installScript's `options`
+    this.group.on("install", (param: TScriptInstallParam) => this.installScript(param));
     this.group.on("enable", this.enableScript.bind(this));
     // … many more handlers
   }
@@ -140,12 +141,8 @@ it mirrors `ServiceWorkerManager`.
 
 ### Agent composition is different — by design
 
-The Agent subsystem's sub-services (`ChatService`, `AgentTaskService`, `SkillService`, `AgentModelService`,
-`MCPService`, … — see [`architecture-agent.md`](./architecture-agent.md)) are composed by `AgentService`
-instead of each independently owning a `Group`, and each takes only the narrower interface it actually needs
-(e.g. `AgentModelService` takes a `Group` and its own `AgentModelRepo`; `SubAgentService` takes a small
-`SubAgentOrchestrator` interface). When adding to the Agent subsystem, follow the nearest existing sub-service
-rather than a context service's constructor shape.
+`AgentService` composes the Agent sub-services, and each takes only the narrow interface it needs instead of
+owning a `Group` ([`architecture-agent.md`](./architecture-agent.md#service-worker-composition)).
 
 ## Adding a service
 

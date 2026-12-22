@@ -59,19 +59,20 @@ Three ideas explain almost everything in the codebase:
                 (chrome.runtime)        │                               │   / EventPageOffscreenManager (Firefox)
                                         ▼                               ▼
                           ┌──────────────────────┐         ┌──────────────────────────┐
-                          │     CONTENT SCRIPT    │         │     OFFSCREEN DOCUMENT    │
-                          │  bridges SW ↔ inject  │         │  DOM-capable background   │
-                          │  Server("content")    │         │  Server("offscreen")      │
+                          │       SCRIPTING       │         │     OFFSCREEN DOCUMENT    │
+                          │  extension content    │         │  DOM-capable background   │
+                          │  script, SW ↔ page    │         │  Server("offscreen")      │
+                          │  Server("scripting")  │         │                           │
                           └──────────┬───────────┘         └─────────────┬────────────┘
                        CustomEventMessage                        WindowMessage
                        (DOM CustomEvent)                         (window.postMessage)
-                                     ▼                                   ▼
-                          ┌──────────────────────┐         ┌──────────────────────────┐
-                          │     INJECT SCRIPT     │         │       SANDBOX (iframe)    │
-                          │  page realm,          │         │  with(){} script eval,    │
-                          │  unsafeWindow access  │         │  cron scheduling          │
-                          │  Server("inject")     │         │  Server("sandbox")        │
-                          └──────────────────────┘         └──────────────────────────┘
+                            ┌────────┴────────┐                          ▼
+                            ▼                 ▼            ┌──────────────────────────┐
+                   ┌────────────────┐ ┌────────────────┐   │       SANDBOX (iframe)    │
+                   │    CONTENT     │ │     INJECT     │   │  with(){} script eval,    │
+                   │  USER_SCRIPT   │ │   MAIN world   │   │  cron scheduling          │
+                   │  world         │ │                │   │  Server("sandbox")        │
+                   └────────────────┘ └────────────────┘   └──────────────────────────┘
 
          MessageQueue (pub/sub) broadcasts state changes among the contexts that instantiate it — currently
          Service Worker, Offscreen, and UI pages (see architecture-services.md for the exact list); content,
@@ -87,30 +88,34 @@ Each context is a separate bundle (see [Build pipeline & manifest](./references/
 | Context | Entry | Realm / capabilities | Bootstraps |
 |---|---|---|---|
 | **Service Worker** | [`src/service_worker.ts`](../src/service_worker.ts) | No DOM. Owns `chrome.*` privileged APIs, storage, permissions, routing. | `ExtensionMessage(true)` → `Server("serviceWorker")` + `MessageQueue` → `ServiceWorkerManager` |
-| **Content** | [`src/content.ts`](../src/content.ts) | Isolated content-script world. Bridges SW and the page. | `CustomEventMessage` channel to inject + `Server("content")` → `ScriptRuntime` |
-| **Inject** | [`src/inject.ts`](../src/inject.ts) | Page (`MAIN`) world. Has `unsafeWindow`; runs page userscripts. | `CustomEventMessage` to content + `Server("inject")` |
-| **Offscreen** | [`src/offscreen.ts`](../src/offscreen.ts) | DOM-capable background page (Blobs, clipboard, DOM scraping, local storage). | `ExtensionMessage()` + `WindowMessage(window, sandbox)` → `OffscreenManager` |
+| **Content** | [`src/content.ts`](../src/content.ts) | `USER_SCRIPT` world. Runs `@inject-into content` userscripts and creates elements for `GM_addElement`. | `CustomEventMessage` to scripting + `Server("content")` → `ScriptRuntime` |
+| **Inject** | [`src/inject.ts`](../src/inject.ts) | Page (`MAIN`) world. Has `unsafeWindow`; runs page userscripts. | `CustomEventMessage` to scripting + `Server("inject")` → `ScriptRuntime` |
+| **Offscreen** | [`src/offscreen.ts`](../src/offscreen.ts) | DOM-capable background page (Blobs, clipboard, DOM scraping, local storage). | `ServiceWorkerClientMessage()` + `WindowMessage(window, sandbox)` → `OffscreenManager` |
 | **Sandbox** | [`src/sandbox.ts`](../src/sandbox.ts) | `sandbox`ed iframe inside offscreen. Evaluates background/scheduled scripts; runs cron. | `WindowMessage(window, parent)` + `Server("sandbox")` → `SandboxManager` |
 
-There is also a sixth bundle, [`src/scripting.ts`](../src/scripting.ts), injected via `chrome.userScripts` /
-`chrome.scripting` to carry the compiled page-script payload (see [Script execution](./references/architecture-execution.md)).
+There is also a sixth bundle, [`src/scripting.ts`](../src/scripting.ts), registered with
+`chrome.scripting.registerContentScripts`. It is the page-side bundle that talks to the SW over `chrome.runtime`: content and
+inject reach the SW through it (see [Script execution](./references/architecture-execution.md)).
 
 ### Service-worker bootstrap
 
 [`src/service_worker.ts`](../src/service_worker.ts) is the canonical example of how a context wires itself up:
 
 ```ts
-const message = new ExtensionMessage(true);          // backgroundPrimary = true
-const server = new Server("serviceWorker", message); // RPC listener, action prefix "serviceWorker/"
-const messageQueue = new MessageQueue();             // pub/sub broadcast bus
+const message = new ExtensionMessage(true);        // chrome.runtime transport
+const swMessage = new ServiceWorkerMessageSend();  // postMessage transport to/from the offscreen document
+const messageQueue = new MessageQueue();           // pub/sub broadcast bus
 
-const hasOffscreenDocument = typeof chrome.offscreen?.createDocument === "function";
-if (hasOffscreenDocument) {
-  const offscreen = new ServiceWorkerMessageSend();  // Chrome: talk to the real offscreen document
-  new ServiceWorkerManager(server, messageQueue, offscreen).initManager();
-  setupOffscreenDocument();                          // chrome.offscreen.createDocument(...)
+if (typeof chrome.offscreen?.createDocument === "function") {
+  // Chrome: a real offscreen document
+  const server = new Server("serviceWorker", [message, swMessage]);
+  new ServiceWorkerManager(server, messageQueue, new ServiceWorkerMessageSend()).initManager();
+  void setupOffscreenDocument();
 } else {
-  const offscreen = new EventPageOffscreenManager(message, messageQueue); // Firefox MV3: event page IS the DOM env
+  // Firefox MV3: the event page IS the DOM environment, so offscreen → SW stays in-process
+  const offscreenToSw = new InProcessMessage();
+  const server = new Server("serviceWorker", [message, swMessage, offscreenToSw]);
+  const offscreen = new EventPageOffscreenManager(offscreenToSw, messageQueue);
   new ServiceWorkerManager(server, messageQueue, offscreen).initManager();
 }
 ```
@@ -123,8 +128,8 @@ ScriptCat needs DOM for things like `DOMParser`, Blobs, and clipboard. Chrome so
 already has DOM and plays the offscreen role directly.
 
 - **Chrome:** SW → Offscreen uses [`ServiceWorkerMessageSend`](../packages/message/window_message.ts) (it
-  finds the offscreen client via `clients.matchAll()` and `postMessage`s it); Offscreen → SW replies over
-  `ExtensionMessage` (`chrome.runtime`).
+  finds the offscreen client via `clients.matchAll()` and `postMessage`s it); Offscreen → SW uses
+  `ServiceWorkerClientMessage`, also over `postMessage`, which supports structured clone (Blobs).
 - **Firefox:** [`EventPageOffscreenManager`](../src/app/service/offscreen/event_page_manager.ts) substitutes
   for the offscreen document; its sandbox iframe is a `sandbox` manifest page, which Firefox 154+ loads as a
   cross-origin frame (`contentDocument` is `null`, `contentWindow.location` is unreadable). Only the sandbox
@@ -169,10 +174,11 @@ announce a state change.
 
 | Class | File | Connects | Underlying API |
 |---|---|---|---|
-| `ExtensionMessage` | [`extension_message.ts`](../packages/message/extension_message.ts) | SW ↔ Content / Inject / Offscreen | `chrome.runtime.sendMessage` / `onConnect` (+ `onUserScript*` on Firefox) |
-| `CustomEventMessage` | [`custom_event_message.ts`](../packages/message/custom_event_message.ts) | Content ↔ Inject | DOM `CustomEvent` dispatch (bypasses page tampering) |
+| `ExtensionMessage` | [`extension_message.ts`](../packages/message/extension_message.ts) | SW ↔ Scripting / UI pages | `chrome.runtime.sendMessage` / `onConnect` (+ `onUserScript*` on Firefox) |
+| `CustomEventMessage` | [`custom_event_message.ts`](../packages/message/custom_event_message.ts) | Scripting ↔ Content / Inject, Inject → Content | DOM `CustomEvent` dispatch (bypasses page tampering) |
 | `WindowMessage` | [`window_message.ts`](../packages/message/window_message.ts) | Offscreen ↔ Sandbox | `window.postMessage` |
 | `ServiceWorkerMessageSend` | [`window_message.ts`](../packages/message/window_message.ts) | SW → Offscreen (Chrome) | `clients.matchAll()` + `postMessage` |
+| `ServiceWorkerClientMessage` | [`window_message.ts`](../packages/message/window_message.ts) | Offscreen → SW (Chrome) | `navigator.serviceWorker` + `postMessage` |
 | `MessageQueue` | [`message_queue.ts`](../packages/message/message_queue.ts) | Broadcast among the contexts that instantiate it — SW, Offscreen, UI pages | `chrome.runtime.sendMessage` + local `EventEmitter3` |
 | `MockMessage` | [`mock_message.ts`](../packages/message/mock_message.ts) | Tests | in-memory `EventEmitter3` |
 
@@ -218,14 +224,17 @@ snapshot from overwriting the newer state.
 `subscribe(topic, fn)` registers a listener and returns an unsubscribe function. `emit` is local to the
 queue instance. `group(name)` namespaces topics and supports middleware.
 
-This is how data stays consistent without shared memory. For example, when a script is deleted the SW
-`publish`es `deleteScripts`, and `ValueService` reacts by garbage-collecting orphaned values:
+This is how data stays consistent without shared memory. Deleting a script normally moves it to the trash and
+`publish`es `trashScripts`; `deleteScripts` follows only when it is removed for good (purged, or the trash is
+disabled). `ValueService` reacts to the latter by garbage-collecting orphaned values. It must also check the
+trash, or a script waiting to be restored would lose values it shares through `@storageName`:
 
 ```ts
 this.mq.subscribe<TDeleteScript[]>("deleteScripts", async (data) => {
   for (const { storageName } of data) {
-    const stillUsed = await this.scriptDAO.find((_, s) => getStorageName(s) === storageName);
-    if (stillUsed.length === 0) await this.valueDAO.delete(storageName);
+    const matcher = (_: string, script: Script) => getStorageName(script) === storageName;
+    const [alive, trashed] = await Promise.all([this.scriptDAO.find(matcher), this.trashScriptDAO.find(matcher)]);
+    if (alive.length === 0 && trashed.length === 0) await this.valueDAO.delete(storageName);
   }
 });
 ```
@@ -250,16 +259,10 @@ mock ([`@Packages/chrome-extension-mock`](../packages/chrome-extension-mock)) is
 ## Agent Subsystem
 
 The Agent subsystem (`src/app/service/agent/`) is an AI-agent layer built **on top of** the five contexts
-above — it is not a sixth execution context. `AgentService` is assembled inside `ServiceWorkerManager`
-(`src/app/service/service_worker/index.ts`) from a set of narrower services (chat, task, skill, model, MCP,
-background session, sub-agent, compact, DOM automation, OPFS); a content-side `CAT.agent.*` API
-(`src/app/service/content/gm_api/cat_agent.ts`) exposes conversations to user scripts; offscreen and sandbox
-are used for skill-script execution the same way regular background/scheduled scripts are. The UI (chat/task
-pages) and userscript-driven conversations share the same streaming/tool-loop boundary in
-`core/tool_registry.ts` / `service_worker/tool_loop_orchestrator.ts` — there is one tool loop, not a separate
-implementation per caller. Full write-up, including the global vs. per-session tool registries, LLM
-streaming/retry/compact flow, background-session/sub-agent/scheduled-task lifecycle, storage backend choices,
-and the page/offscreen/sandbox delegation boundaries: [`references/architecture-agent.md`](./references/architecture-agent.md).
+above — it is not a sixth execution context. `AgentService` is assembled inside `ServiceWorkerManager`, and UI
+chat, scheduled tasks and userscript-driven conversations (`CAT.agent.*`) share one tool loop. Composition,
+registries, retry/compaction, storage and delegation boundaries:
+[`references/architecture-agent.md`](./references/architecture-agent.md).
 
 ---
 
@@ -275,9 +278,7 @@ Map a change onto the existing extension points instead of inventing new structu
   data-size/query/lifecycle needs — `Repo<T>`, `DAO<T>`, or `OPFSRepo` — then copy that entity's ownership
   style too; they don't all get constructed in a manager
   ([data layer § Adding an entity](./references/architecture-data.md#adding-an-entity)).
-- **A new service.** First decide what kind: a context service (owned by one of `content/`, `offscreen/`,
-  `sandbox/`, `service_worker/`), an Agent/core component, or another cross-cutting subsystem — these do
-  **not** share one constructor shape. Then copy the nearest existing service of that kind
+- **A new service.** The kinds of service do **not** share one constructor shape; decide which one you are adding
   ([service layer § Adding a service](./references/architecture-services.md#adding-a-service)).
 - **A new GM API.** Decorate the method with `@GMContext.API` on the content side, add a privileged/offscreen
   handler if needed, register the `@grant` (see [GM API system](./references/architecture-gm-api.md#adding-a-gm-api-sketch)).
@@ -294,7 +295,7 @@ premature abstraction.
   [`@Packages/chrome-extension-mock`](../packages/chrome-extension-mock) (`tests/vitest.setup.ts`). For the
   message layer, `MockMessage` and `IMessageQueue` are **not** interchangeable — see
   [architecture-services.md](./references/architecture-services.md) for which to reach for. Run one file:
-  `pnpm test -- --run path/to/file.test.ts`.
+  `pnpm exec vitest run --no-coverage path/to/file.test.ts`.
 - **TDD.** See [AGENTS.md § Engineering Principles](../AGENTS.md#engineering-principles) for the write-failing-
   test-first principle and [develop-testing.md § When TDD doesn't apply](./references/develop-testing.md#when-tdd-doesnt-apply)
   for the narrow exceptions — this section only covers architecture-specific test mechanics, not the policy
