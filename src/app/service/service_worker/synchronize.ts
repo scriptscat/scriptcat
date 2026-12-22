@@ -36,6 +36,7 @@ import ChromeStorage from "@App/pkg/config/chrome_storage";
 import { AgentModelRepo } from "@App/app/repo/agent_model";
 import { MCPServerRepo } from "@App/app/repo/mcp_server_repo";
 import { AgentTaskRepo } from "@App/app/repo/agent_task";
+import { syncAgentTaskAlarm } from "@App/app/service/agent/service_worker/task_alarm";
 import { CONFIG_BUNDLE_VERSION, toBundleConfig, type ConfigBundle } from "@App/pkg/backup/config_bundle";
 import { type ScriptService } from "./script";
 import { prepareScriptByCode } from "@App/pkg/utils/script";
@@ -276,6 +277,7 @@ export class SynchronizeService {
       ...(bundle.agent?.mcp || []).map((m) => mcpRepo.saveServer(m)),
       ...(bundle.agent?.tasks || []).map((t) => taskRepo.importTask(t)),
     ]);
+    if (bundle.agent?.tasks?.length) await syncAgentTaskAlarm(taskRepo);
     // 仅在备份带出模型选择时覆盖（部分还原未选"AI 模型"时保留本机当前默认/摘要模型）
     if (bundle.agent?.defaultModelId) await modelRepo.setDefaultModelId(bundle.agent.defaultModelId);
     if (bundle.agent?.summaryModelId) await modelRepo.setSummaryModelId(bundle.agent.summaryModelId);

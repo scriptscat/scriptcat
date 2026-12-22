@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, onTestFinished, vi } from "vitest";
 import { Repo } from "./repo";
 import { OPFSRepo } from "./opfs_repo";
 
@@ -119,6 +119,7 @@ describe("Repo", () => {
     });
 
     it("chrome.storage 读取失败时所有查询入口都应 reject", async () => {
+      await repo.save("failed", { id: "failed", name: "", value: 0 });
       const getSpy = vi.spyOn(chrome.storage.local, "get").mockImplementation((_keys?: unknown, callback?: any) => {
         const cb = typeof _keys === "function" ? _keys : callback;
         Object.defineProperty(chrome.runtime, "lastError", {
@@ -525,6 +526,183 @@ describe("Repo", () => {
       const results2 = await cachedRepo.gets(["c1"]);
       expect(results1[0]).toEqual(results2[0]);
       expect(results1[0]).not.toBe(results2[0]);
+    });
+  });
+});
+
+// 分区与条目缓存是模块级状态，每个用例用独立前缀，避免读到其它用例已加载的分区
+describe("Repo 读取范围", () => {
+  const item = (id: string, value = 1): TestItem => ({ id, name: id, value });
+  let seq = 0;
+  const uniquePrefix = () => `scope${++seq}`;
+
+  /** 记录实际从存储读出的 key；全量读取记为 "*" */
+  const spyReads = () => {
+    const read: string[] = [];
+    const get = chrome.storage.local.get.bind(chrome.storage.local) as (...args: any[]) => any;
+    vi.spyOn(chrome.storage.local, "get").mockImplementation(((...args: any[]) => {
+      const keys = args[0];
+      if (typeof keys === "string") read.push(keys);
+      else if (Array.isArray(keys)) read.push(...keys);
+      else read.push("*");
+      return get(...args);
+    }) as any);
+    return read;
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("未开启缓存的 find 只读取本类型的数据，不把其它类型读进内存", async () => {
+    const [a, b] = [uniquePrefix(), uniquePrefix()];
+    await chrome.storage.local.set({ [`${a}:1`]: item("1"), [`${a}:2`]: item("2", 5), [`${b}:1`]: item("big") });
+    const read = spyReads();
+
+    expect(await new TestRepo(a).find((_key, v) => v.value > 1)).toEqual([item("2", 5)]);
+    expect(read.sort()).toEqual([`${a}:1`, `${a}:2`]);
+  });
+
+  it("开启缓存的类型一次扫描全部装入，之后 get/find 不再访问存储", async () => {
+    const [a, b, cold] = [uniquePrefix(), uniquePrefix(), uniquePrefix()];
+    await chrome.storage.local.set({ [`${a}:1`]: item("a1"), [`${b}:1`]: item("b1"), [`${cold}:1`]: item("cold") });
+    const [repoA, repoB] = [new TestRepo(a), new TestRepo(b)];
+    repoA.enableCache();
+    repoB.enableCache();
+    const read = spyReads();
+    const getKeys = vi.spyOn(chrome.storage.local, "getKeys");
+
+    expect(await repoA.all()).toEqual([item("a1")]);
+    expect(await repoB.get("1")).toEqual(item("b1"));
+    expect(await repoB.find()).toEqual([item("b1")]);
+
+    expect(getKeys).toHaveBeenCalledTimes(1);
+    expect(read).not.toContain("*");
+    expect(read).not.toContain(`${cold}:1`);
+    expect(read.filter((key) => key === `${a}:1` || key === `${b}:1`)).toHaveLength(2);
+  });
+
+  it("同一轮里发起的多个整类读取合并成一次扫描", async () => {
+    const [cached, a, b] = [uniquePrefix(), uniquePrefix(), uniquePrefix()];
+    await chrome.storage.local.set({ [`${cached}:1`]: item("c"), [`${a}:1`]: item("a"), [`${b}:1`]: item("b") });
+    const cachedRepo = new TestRepo(cached);
+    cachedRepo.enableCache();
+    const getKeys = vi.spyOn(chrome.storage.local, "getKeys");
+
+    expect(await Promise.all([new TestRepo(a).all(), cachedRepo.get("1"), new TestRepo(b).all()])).toEqual([
+      [item("a")],
+      item("c"),
+      [item("b")],
+    ]);
+    expect(getKeys).toHaveBeenCalledTimes(1);
+
+    // 未缓存的类型每次都重新读取，不会拿到上一次扫描的结果
+    await chrome.storage.local.set({ [`${a}:2`]: item("a2") });
+    expect(await new TestRepo(a).all()).toHaveLength(2);
+  });
+
+  it("首次加载期间写入的数据不会被加载结果覆盖", async () => {
+    const a = uniquePrefix();
+    await chrome.storage.local.set({ [`${a}:1`]: item("1", 1) });
+    const repo = new TestRepo(a);
+    repo.enableCache();
+    const loading = repo.all();
+    await repo.save("1", item("1", 2));
+    await loading;
+    expect(await repo.get("1")).toEqual(item("1", 2));
+  });
+
+  it("加载失败时向调用方报错，下一次读取会重试", async () => {
+    const a = uniquePrefix();
+    await chrome.storage.local.set({ [`${a}:1`]: item("1") });
+    const repo = new TestRepo(a);
+    repo.enableCache();
+    vi.spyOn(chrome.storage.local, "getKeys").mockRejectedValueOnce(new Error("scan failed"));
+    await expect(repo.get("1")).rejects.toThrow("scan failed");
+    expect(await repo.get("1")).toEqual(item("1"));
+  });
+
+  it("浏览器没有 getKeys（Chrome < 130、Firefox < 143）时仍能按类型读取", async () => {
+    const [a, b] = [uniquePrefix(), uniquePrefix()];
+    await chrome.storage.local.set({ [`${a}:1`]: item("1"), [`${b}:1`]: item("other") });
+    const { local } = chrome.storage;
+    const getKeys = local.getKeys;
+    Object.defineProperty(local, "getKeys", { value: undefined, configurable: true });
+    onTestFinished(() => {
+      Object.defineProperty(local, "getKeys", { value: getKeys, configurable: true });
+    });
+    const cached = new TestRepo(a);
+    cached.enableCache();
+    expect(await cached.all()).toEqual([item("1")]);
+    expect(await new TestRepo(b).all()).toEqual([item("other")]);
+  });
+
+  describe("条目缓存", () => {
+    const entryRepo = (limit: number) => {
+      const repo = new TestRepo(uniquePrefix());
+      repo.enableEntryCache(limit);
+      return repo;
+    };
+
+    it("只读取用到的条目，再次读取命中缓存且返回副本", async () => {
+      const repo = entryRepo(2);
+      await chrome.storage.local.set({ [repo.getJoinedKey("1")]: item("1"), [repo.getJoinedKey("2")]: item("2") });
+      const read = spyReads();
+      const first = await repo.get("1");
+      const second = await repo.get("1");
+      expect(second).toEqual(item("1"));
+      expect(second).not.toBe(first);
+      expect(read).toEqual([repo.getJoinedKey("1")]);
+    });
+
+    it("超出上限时丢弃最久未用的条目，再读取仍得到存储中的值", async () => {
+      const repo = entryRepo(2);
+      await repo.save("1", item("1"));
+      await repo.save("2", item("2"));
+      await repo.get("1");
+      await repo.save("3", item("3"));
+      const read = spyReads();
+      expect(await repo.get("1")).toEqual(item("1"));
+      expect(await repo.get("3")).toEqual(item("3"));
+      expect(read).toEqual([]);
+      expect(await repo.get("2")).toEqual(item("2"));
+      expect(read).toEqual([repo.getJoinedKey("2")]);
+    });
+
+    it("读取未返回时发生的写入不会被旧的读取结果覆盖", async () => {
+      const repo = entryRepo(2);
+      const key = repo.getJoinedKey("1");
+      let finishRead!: () => void;
+      vi.spyOn(chrome.storage.local, "get").mockImplementationOnce(((_: string, cb: (r: any) => void) => {
+        finishRead = () => cb({ [key]: item("1", 1) });
+      }) as any);
+      const reading = repo.get("1");
+      await repo.save("1", item("1", 2));
+      finishRead();
+      await reading;
+      expect(await repo.get("1")).toEqual(item("1", 2));
+    });
+
+    it("update、delete、reload 之后读到的都是最新值", async () => {
+      const repo = entryRepo(2);
+      await repo.save("1", item("1", 1));
+      await repo.update("1", { value: 2 });
+      expect((await repo.get("1"))?.value).toBe(2);
+      await chrome.storage.local.set({ [repo.getJoinedKey("1")]: item("1", 3) });
+      expect((await repo.reload("1"))?.value).toBe(3);
+      expect((await repo.get("1"))?.value).toBe(3);
+      await repo.delete("1");
+      expect(await repo.get("1")).toBeUndefined();
+    });
+
+    it("peek 只返回已缓存的条目，不访问存储", async () => {
+      const repo = entryRepo(2);
+      await chrome.storage.local.set({ [repo.getJoinedKey("1")]: item("1") });
+      const read = spyReads();
+      expect(await repo.peek("1")).toBeUndefined();
+      expect(read).toEqual([]);
+      await repo.get("1");
+      expect(await repo.peek("1")).toEqual(item("1"));
     });
   });
 });

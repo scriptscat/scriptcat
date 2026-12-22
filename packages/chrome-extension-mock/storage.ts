@@ -167,6 +167,21 @@ class ChromeStorage<TSchema extends Schema = Schema> {
   }
 
   // ----------------
+  // getKeys()
+  // ----------------
+
+  getKeys(callback: Callback<string[]>): void;
+  getKeys(): Promise<string[]>;
+  getKeys(callback?: Callback<string[]>): void | Promise<string[]> {
+    const keys = Object.keys(this.data);
+    if (callback) {
+      callback(keys);
+      return;
+    }
+    return Promise.resolve(keys);
+  }
+
+  // ----------------
   // set()
   // ----------------
 

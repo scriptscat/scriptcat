@@ -4,6 +4,7 @@ import { vi, describe, it, expect, beforeEach } from "vitest";
 import type { Group } from "@Packages/message/server";
 import type { IMessageQueue } from "@Packages/message/message_queue";
 import { parseUrlSRI } from "./utils";
+import type { TDeleteScript } from "../queue";
 import type { Script } from "@App/app/repo/scripts";
 import { SCRIPT_RUN_STATUS_COMPLETE, SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_NORMAL } from "@App/app/repo/scripts";
 import { RESOURCE_CHUNK_BYTES, RESOURCE_LIST_PAGE_SIZE, type Resource } from "@App/app/repo/resource";
@@ -254,18 +255,13 @@ describe("ResourceService - getResource", () => {
 
   it("缓存命中且未过期时应补登记当前 uuid 的 link", async () => {
     const url = "https://example.com/shared.js";
-    const oldResource = resourceModel(url, "shared");
-    const updatedResource = {
-      ...oldResource,
-      link: { ...oldResource.link, "new-script": true },
-    };
-    vi.spyOn(service, "getResourceModel").mockResolvedValue(oldResource);
-    const resourceDAOUpdate = vi.spyOn(service.resourceDAO, "update").mockResolvedValue(updatedResource);
+    await service.resourceDAO.save(resourceModel(url, "shared"));
 
     const res = await service.getResource("new-script", url, "require");
 
-    expect(resourceDAOUpdate).toHaveBeenCalledWith(url, { link: updatedResource.link });
-    expect(res).toBe(updatedResource);
+    const link = { "old-script": true, "new-script": true };
+    expect(res).toMatchObject({ content: "shared", link });
+    expect((await service.resourceDAO.get(url))?.link).toEqual(link);
   });
 
   it("缓存中为空资源记录时应返回 undefined 且不重复更新", async () => {
@@ -743,5 +739,146 @@ describe("ResourceService - importResource", () => {
     const saved = await service.resourceDAO.get(url);
     expect(saved!.content).toBe("console.log('cached')");
     expect(saved!.link.u4).toBe(true);
+  });
+});
+
+describe("ResourceService - base64 存储", () => {
+  const url = "https://example.com/shared";
+  let service: ResourceService;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    service = new ResourceService({} as Group, {} as IMessageQueue);
+    await service.resourceDAO.delete(url);
+  });
+
+  const download = async (type: "require" | "require-css" | "resource", blob: Blob, contentType: string) => {
+    mockFetch.mockResolvedValue(mockResponse(blob, 200, contentType));
+    const u = parseUrlSRI(url);
+    await service.updateResource("script", u, type, await service.getResourceModel(u));
+    return (await service.resourceDAO.get(url))!;
+  };
+
+  /** 下载、预览和 GM_getResourceURL 最终拿到的字节 */
+  const readBytes = async () => {
+    const chunk = await service.getResourceChunk({ uuid: "script", url, offset: 0, length: RESOURCE_CHUNK_BYTES });
+    return [...atob(chunk.base64)].map((char) => char.charCodeAt(0));
+  };
+
+  it.each(["require", "require-css"] as const)("@%s 的 UTF-8 文本只保存 content，仍能还原出原始字节", async (type) => {
+    const text = "/* 你好 😀 */";
+    const saved = await download(type, textBlob(text), "text/plain; charset=utf-8");
+
+    expect(saved.content).toBe(text);
+    expect(saved.base64).toBe("");
+    expect(await readBytes()).toEqual([...new TextEncoder().encode(text)]);
+  });
+
+  it("@resource 的文本与图片都保留 base64", async () => {
+    expect((await download("resource", textBlob("hello"), "text/plain")).base64).toContain("base64,aGVsbG8=");
+
+    const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d];
+    const image = await download("resource", binaryBlob(png), "image/png");
+    expect(image.content).toBe("");
+    expect(await readBytes()).toEqual(png);
+  });
+
+  it("@require 指向二进制内容时保留 base64", async () => {
+    const bytes = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d];
+    const saved = await download("require", binaryBlob(bytes), "image/png");
+
+    expect(saved.content).toBe("");
+    expect(await readBytes()).toEqual(bytes);
+  });
+
+  it("@require 不是 UTF-8 时 content 还原不出原始字节，保留 base64", async () => {
+    // GBK 编码的 "// 你好"
+    const gbk = [0x2f, 0x2f, 0x20, 0xc4, 0xe3, 0xba, 0xc3];
+    const saved = await download("require", binaryBlob(gbk), "text/javascript; charset=gbk");
+
+    expect(saved.content).toBe("// 你好");
+    expect(await readBytes()).toEqual(gbk);
+  });
+
+  it("同一 URL 已被 @resource 使用时，@require 刷新后仍保留 base64", async () => {
+    await download("resource", textBlob("v1"), "text/plain");
+    const saved = await download("require", textBlob("v2"), "text/plain");
+
+    expect(saved.content).toBe("v2");
+    expect(saved.base64).toContain("base64,djI=");
+  });
+
+  it("同一 URL 先被 @require 保存，之后以 @resource 下载时补回 base64", async () => {
+    expect((await download("require", textBlob("v1"), "text/plain")).base64).toBe("");
+    const saved = await download("resource", textBlob("v1"), "text/plain");
+
+    expect(saved.type).toBe("resource");
+    expect(saved.base64).toContain("base64,djE=");
+  });
+
+  it("从备份导入 @require 时不保存重复的 base64，@resource 保留", async () => {
+    const backup = (target: string) => ({
+      meta: { name: "a", url: target, ts: 0, mimetype: "text/plain" },
+      source: "hello",
+      base64: "data:text/plain;base64,aGVsbG8=",
+    });
+    await service.importResource("script", backup("https://example.com/a.js"), "require");
+    await service.importResource("script", backup("https://example.com/a.txt"), "resource");
+
+    expect(await service.resourceDAO.get("https://example.com/a.js")).toMatchObject({ content: "hello", base64: "" });
+    expect((await service.resourceDAO.get("https://example.com/a.txt"))!.base64).toContain("base64,aGVsbG8=");
+  });
+});
+
+describe("ResourceService - 多个脚本共用资源", () => {
+  const seed = (service: ResourceService, url: string, link: Resource["link"]) =>
+    service.resourceDAO.save({ ...resourceModel(url, url), link });
+  const linkOf = async (service: ResourceService, url: string) => (await service.resourceDAO.get(url))?.link;
+
+  it("同时登记引用时不会互相覆盖", async () => {
+    const service = new ResourceService({} as Group, {} as IMessageQueue);
+    const url = "https://shared.example.com/concurrent.js";
+    await seed(service, url, { a: true });
+
+    await Promise.all([service.getResource("b", url, "require"), service.getResource("c", url, "require")]);
+
+    expect(await linkOf(service, url)).toEqual({ a: true, b: true, c: true });
+  });
+
+  it("重新下载期间其它脚本登记的引用会保留", async () => {
+    const service = new ResourceService({} as Group, {} as IMessageQueue);
+    const url = "https://shared.example.com/refetch.js";
+    await seed(service, url, { a: true });
+    const fetched = resourceModel(url, "new content");
+    vi.spyOn(service, "createResourceByUrlFetch").mockImplementation(async () => {
+      await service.getResource("b", url, "require");
+      return { ...fetched, link: {} };
+    });
+
+    await service.getResource("a", url, "require", true);
+
+    expect((await service.resourceDAO.get(url))?.content).toBe("new content");
+    expect(await linkOf(service, url)).toEqual({ a: true, b: true });
+  });
+
+  it("批量删除脚本只扫描一次资源，仍被引用的资源保留", async () => {
+    let onDelete!: (data: TDeleteScript[]) => Promise<void>;
+    const mq = {
+      subscribe: (topic: string, handler: typeof onDelete) => {
+        if (topic === "deleteScripts") onDelete = handler;
+      },
+    } as unknown as IMessageQueue;
+    const service = new ResourceService({ on: vi.fn() } as unknown as Group, mq);
+    service.init();
+    const [shared, orphan] = ["https://shared.example.com/keep.js", "https://shared.example.com/drop.js"];
+    await seed(service, shared, { x: true, y: true, z: true });
+    await seed(service, orphan, { x: true, y: true });
+    const find = vi.spyOn(service.resourceDAO, "find");
+
+    await onDelete([{ uuid: "x" }, { uuid: "y" }] as TDeleteScript[]);
+
+    expect(find).toHaveBeenCalledTimes(1);
+    expect(await linkOf(service, shared)).toEqual({ z: true });
+    expect(await service.resourceDAO.get(orphan)).toBeUndefined();
   });
 });

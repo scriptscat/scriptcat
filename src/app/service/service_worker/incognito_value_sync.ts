@@ -108,15 +108,16 @@ export class IncognitoValueSync {
 
   private pushChanges(
     { uuid, storageName, keys, sender }: ChangedValues,
-    before: Record<string, unknown>,
+    before: Record<string, unknown> | undefined,
     after: Record<string, unknown>
   ) {
+    // 不知道旧值时无从判断写过的 key 有没有被盖掉，全部推送。
     // 通知里的 key 不论缓存是否变化都推送：SW 刚被唤醒时缓存已是新值，而页面还是旧值，由页面自行忽略没有变化的
     const overwritten = [...(this.ownKeys.get(storageName) ?? [])].filter(
-      (key) => !isSameValue(before[key], after[key])
+      (key) => !before || !isSameValue(before[key], after[key])
     );
     const entries = [...new Set([...keys, ...overwritten])].map(
-      (key): ValueUpdateDataREntry => [key, encodeRValue(after[key]), encodeRValue(before[key])]
+      (key): ValueUpdateDataREntry => [key, encodeRValue(after[key]), encodeRValue((before ?? after)[key])]
     );
     return this.delivery.push({ uuid, storageName, entries, sender, valueUpdated: true, resync: true });
   }

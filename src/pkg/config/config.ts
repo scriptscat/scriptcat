@@ -1,11 +1,8 @@
 import ChromeStorage from "./chrome_storage";
-import { defaultConfig } from "../../../packages/eslint/linter-config";
-import { defaultConfig as editorDefaultConfig } from "@App/pkg/utils/monaco-editor/config";
 import type { FileSystemType } from "@Packages/filesystem/factory";
 import type { IMessageQueue, TKeyValue } from "@Packages/message/message_queue";
 import { matchLanguage } from "@App/locales/locales";
 import { ExtVersion } from "@App/app/const";
-import defaultTypeDefinition from "@App/template/scriptcat.d.tpl";
 import type { ScriptTemplateOverrides } from "@App/pkg/utils/script_template";
 import { BrowserType, getBrowserType, getBrowserVersion, toCamelCase } from "../utils/utils";
 import EventEmitter from "eventemitter3";
@@ -218,6 +215,14 @@ type TSetterKey<T extends SystemConfigKey = SystemConfigKey> = Extract<
   keyof SystemConfig
 >;
 
+// 编辑器相关配置的默认值体积较大(ESLint 规则、类型定义)且只有扩展页面会用到，
+// 由页面在创建 SystemConfig 时传入，避免被打包进 Service Worker
+export type EditorDefaults = {
+  eslintConfig: string;
+  editorConfig: string;
+  typeDefinition: string;
+};
+
 export class SystemConfig {
   private readonly cache = new Map<string, SystemConfigEntry>();
   private readonly storeEvents = new EventEmitter<SystemConfigKey>();
@@ -238,7 +243,10 @@ export class SystemConfig {
 
   private readonly EE: EventEmitter<SystemConfigKey> = new EventEmitter<SystemConfigKey>();
 
-  constructor(private mq: IMessageQueue) {
+  constructor(
+    private mq: IMessageQueue,
+    private readonly editorDefaults?: EditorDefaults
+  ) {
     this.mq.subscribe<TKeyValue<SystemConfigKey>>(SystemConfigChange, ({ key, value, prev }) => {
       // 更新缓存
       const entry = this.cacheEntry(key);
@@ -511,13 +519,20 @@ export class SystemConfig {
     this._set("enable_eslint", val);
   }
 
+  private getEditorDefaults(): EditorDefaults {
+    if (!this.editorDefaults) {
+      throw new Error("editor defaults are only available in extension pages");
+    }
+    return this.editorDefaults;
+  }
+
   getEslintConfig() {
-    return this._get<string>("eslint_config", defaultConfig);
+    return this._get<string>("eslint_config", this.getEditorDefaults().eslintConfig);
   }
 
   setEslintConfig(v: string) {
     if (v === "") {
-      this._set("eslint_config", defaultConfig);
+      this._set("eslint_config", this.getEditorDefaults().eslintConfig);
       return;
     }
     JSON.parse(v);
@@ -525,12 +540,12 @@ export class SystemConfig {
   }
 
   getEditorConfig() {
-    return this._get<string>("editor_config", editorDefaultConfig);
+    return this._get<string>("editor_config", this.getEditorDefaults().editorConfig);
   }
 
   setEditorConfig(v: string) {
     if (v === "") {
-      this._set("editor_config", editorDefaultConfig);
+      this._set("editor_config", this.getEditorDefaults().editorConfig);
       return;
     }
     JSON.parse(v);
@@ -561,7 +576,7 @@ export class SystemConfig {
 
   // 获取typescript类型定义
   getEditorTypeDefinition(): string {
-    return localStorage.getItem("editor_type_definition") || defaultTypeDefinition;
+    return localStorage.getItem("editor_type_definition") || this.getEditorDefaults().typeDefinition;
   }
 
   // 由于内容过大，只能存储到localStorage中

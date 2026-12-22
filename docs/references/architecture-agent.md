@@ -85,7 +85,8 @@ provider-agnostic.
   (`AgentTaskRunRepo`), computing next-fire times via `core/task_scheduler.ts` and `pkg/utils/cron`; the
   service worker's `chrome.alarms` handler (`agentTaskScheduler`, wired in
   `src/app/service/service_worker/index.ts`) calls `agent.onSchedulerTick()` to drive due tasks through the
-  same tool loop as interactive chat.
+  same tool loop as interactive chat. The alarm exists only while some task is enabled (`task_alarm.ts`), so code
+  that writes tasks outside `AgentTaskService` must call `syncAgentTaskAlarm` afterwards.
 
 ## Storage backends
 

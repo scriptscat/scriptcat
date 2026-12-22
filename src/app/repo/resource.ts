@@ -1,5 +1,5 @@
 import { type URLRuleEntry } from "@App/pkg/utils/url_matcher";
-import { deletesStorage, loadCache, Repo } from "./repo";
+import { deletesStorage, Repo } from "./repo";
 import { v5 as uuidv5 } from "uuid";
 
 export type ResourceType = "require" | "require-css" | "resource";
@@ -127,15 +127,17 @@ export class CompiledResourceDAO extends Repo<CompiledResource> {
   save(resource: CompiledResource) {
     return super._save(resource.uuid, resource);
   }
+
+  /** 删除旧 CompiledResourceNamespace 留下的数据 */
+  async deleteOutdated() {
+    const cache = await this.loadCache();
+    const current = `${this.prefix}${CompiledResourceNamespace}:`;
+    const outdated = Object.keys(cache).filter((key) => !key.startsWith(current));
+    if (!outdated.length) return;
+    await deletesStorage(outdated);
+    for (const key of outdated) delete cache[key];
+  }
 }
 
 // 清理无效的key
-export const cleanInvalidKeys = async () => {
-  loadCache().then((cache) => {
-    const invalidKeys = Object.keys(cache).filter(
-      (key) =>
-        key.startsWith("compiled_resource:") && !key.startsWith("compiled_resource:" + CompiledResourceNamespace + ":")
-    );
-    deletesStorage(invalidKeys);
-  });
-};
+export const cleanInvalidKeys = () => new CompiledResourceDAO().deleteOutdated();

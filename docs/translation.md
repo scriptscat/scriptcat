@@ -49,7 +49,8 @@
 
 - 翻译文件位于 `src/locales/<locale>/`，按命名空间（页面）拆分为多个 `*.json` 文件（如 `common.json`、`popup.json`、`script.json`），最终由 `src/locales/locales.ts` 合并导出。
 - **改进已有翻译**：直接编辑对应语言目录下相应命名空间的 `*.json` 文件。`defaultNS` 为 `common`，其它命名空间的 key 在代码中需带 `ns:` 前缀（如 `t("script:tags")`）。
-- **新增语言**：在 `src/locales/` 下新建语言代码目录（如 `fr-FR`），复制 `en-US/` 下的各命名空间 `*.json` 与 `index.ts` 作为模板翻译，并在 `src/locales/locales.ts` 中注册；同时补齐 `src/assets/_locales/<chrome-locale>/messages.json`、`docs/references/terminology-<locale>.md`（并在上表登记）以及 `src/pkg/utils/monaco-editor/langs/<locale>.ts`（在 `editorLangs` 注册），最后运行 `pnpm run check:i18n` 校验。
+- **新增语言**：在 `src/locales/` 下新建语言代码目录（如 `fr-FR`），复制 `en-US/` 下的各命名空间 `*.json` 与 `index.ts` 作为模板翻译，并在 `src/locales/locales.ts`、`background.ts`、`sandbox.ts` 中注册；同时补齐 `src/assets/_locales/<chrome-locale>/messages.json`、`docs/references/terminology-<locale>.md`（并在上表登记）以及 `src/pkg/utils/monaco-editor/langs/<locale>.ts`（在 `editorLangs` 注册），最后运行 `pnpm run check:i18n` 校验。
+- **后台与 sandbox 只打包部分文案**：扩展页面加载 `locales.ts` 中的全部命名空间；Service Worker 只加载 `background.ts` 列出的命名空间，sandbox 只加载 `sandbox.ts` 列出的 key，以减小常驻内存的脚本体积。后台代码要用新的命名空间（或 sandbox 要用新的 key）时，在对应文件里为每个语言补上。
 - **关键字冲突**：同一页面中关键字相同但翻译不同时，使用 `page.key` 的方式区分。
 - 为满足部分扩展市场要求，`chrome.i18n` 语言文件位于 `src/assets/_locales`。
 - i18n 方案的实现细节见 [`src/locales/README.md`](../src/locales/README.md)。
@@ -62,6 +63,9 @@ resources 解析对应 key 是否存在；动态/插值 key、`defaultValue` 内
 不计入检查范围。它**只**证明代码引用的 key 在 `zh-CN` 中存在，**不能**证明其他 locale 的 key 是否完整、
 译文措辞是否准确、或术语是否符合对应 `terminology-<locale>.md`——这些仍需人工或专项核对，不要把“测试通过”当成
 “翻译已核对”的证据。
+
+[`src/locales/context-resources.test.ts`](../src/locales/context-resources.test.ts) 从 `src/service_worker.ts` 与
+`src/sandbox.ts` 出发沿 import 查找 `t()` 用到的 key，核对它们在所有语言中都已打包进对应入口。
 
 ## 提取翻译提示词 / Extract-translation prompt
 

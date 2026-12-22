@@ -71,7 +71,6 @@ export class ResourceService {
     private mq: IMessageQueue
   ) {
     this.logger = LoggerCore.logger().with({ service: "resource" });
-    this.resourceDAO.enableCache();
   }
 
   public async getResource(
@@ -109,7 +108,7 @@ export class ResourceService {
 
     // TTL 命中：内容无需重新下载，但仍要登记当前脚本对该资源的引用。
     if (!oldResource.link[uuid]) {
-      const updated = await this.resourceDAO.update(u.url, { link: { ...oldResource.link, [uuid]: true } });
+      const updated = await this.linkScript(u.url, uuid);
       if (updated) {
         return updated;
       }
@@ -231,7 +230,7 @@ export class ResourceService {
               // 否则多个脚本复用同一 URL 时，删除其中一个脚本会把仍被其它脚本使用的资源一并删除。
               // 只更新 link 字段：oldResources 可能因 SRI 校验失败被改写过 content，不能整份写回。
               if (!oldResources.link[uuid]) {
-                await this.resourceDAO.update(u.url, { link: { ...oldResources.link, [uuid]: true } });
+                await this.linkScript(u.url, uuid);
               }
               return;
             }
@@ -243,6 +242,40 @@ export class ResourceService {
       if (promises?.length) return Promise.allSettled(promises);
     });
     return Promise.all(promises);
+  }
+
+  // link 是多个脚本共用的读-改-写字段，资源又不缓存、每次读写都是异步的，
+  // 所有修改都要在同一把锁里基于存储中的最新值进行，否则会互相覆盖
+  private withResourceLock<T>(task: () => Promise<T>): Promise<T> {
+    return stackAsyncTask("resource_lock", task);
+  }
+
+  private linkScript(url: string, uuid: string) {
+    return this.withResourceLock(async () => {
+      const current = await this.resourceDAO.get(url);
+      return current ? this.resourceDAO.update(url, { link: { ...current.link, [uuid]: true } }) : false;
+    });
+  }
+
+  // @require / @require-css 只用 content 执行，base64 是同一份内容的副本，保存它会让存储和内存占用翻倍以上。
+  // 资源按 URL 共用，可能还有脚本把它当 @resource 读取，所以只在 content 能逐字节还原原文件时才去掉：
+  // 二进制文件（content 为空）和非 UTF-8 文本仍保留 base64
+  private async dropRedundantBase64(resource: Resource) {
+    if (resource.type === "resource" || !resource.content || !resource.base64) return;
+    const encoded = await blobToBase64(new Blob([resource.content]));
+    const payload = (dataUri: string) => dataUri.slice(dataUri.indexOf(",") + 1);
+    if (payload(encoded) === payload(resource.base64)) {
+      resource.base64 = "";
+    }
+  }
+
+  private async saveAndLink(resource: Resource, uuid: string) {
+    await this.dropRedundantBase64(resource);
+    return this.withResourceLock(async () => {
+      const current = await this.resourceDAO.get(resource.url);
+      resource.link = { ...current?.link, [uuid]: true };
+      return this.resourceDAO.save(resource);
+    });
   }
 
   async updateResource(uuid: string, u: TUrlSRIInfo, type: ResourceType, oldResources: Resource | undefined) {
@@ -257,21 +290,21 @@ export class ResourceService {
       if (resource) {
         if (!oldResources || !oldResources.contentType) {
           // 资源不存在,保存
-          resource.link = { [uuid]: true };
           result = resource;
-          await this.resourceDAO.save(result).catch(console.warn);
+          await this.saveAndLink(result, uuid).catch(console.warn);
           this.logger.info("reload new resource success", { url: u.url });
         } else {
           result = {
             ...oldResources,
+            // 只要有脚本以 @resource 使用过，就一直按 @resource 保存
+            type: type === "resource" ? type : oldResources.type,
             base64: resource.base64,
             content: resource.content,
             contentType: resource.contentType,
             hash: resource.hash,
             updatetime: resource.updatetime,
-            link: { ...oldResources.link, [uuid]: true },
           };
-          await this.resourceDAO.save(result).catch(console.warn);
+          await this.saveAndLink(result, uuid).catch(console.warn);
           this.logger.info("reload resource success", { url: u.url });
         }
         return result;
@@ -279,7 +312,7 @@ export class ResourceService {
         // 如果有旧资源，则使用旧资源
         if (oldResources) return oldResources;
         // 资源错误时（且没有旧资源）保存一个空纪录以防止再度尝试加载
-        // this.resourceDAO.save 自身出错的话忽略
+        // 保存自身出错的话忽略
         const now = Date.now();
         result = {
           url: u.url,
@@ -298,7 +331,7 @@ export class ResourceService {
           createtime: now,
           updatetime: now,
         };
-        await this.resourceDAO.save(result).catch(console.warn);
+        await this.saveAndLink(result, uuid).catch(console.warn);
         return result; // 下载失败还是回传一下 result
       }
     } catch (e) {
@@ -451,7 +484,7 @@ export class ResourceService {
     // 下载失败时会存一条 contentType 为空的占位记录(见 updateResource)，它不是有效资源，必须用备份内容替换(#1150)
     let res = existing?.contentType ? existing : undefined;
     if (!res) {
-      // 新增资源(或替换下载失败的空记录，保留其已有的脚本关联)
+      // 新增资源(或替换下载失败的空记录，已有的脚本关联由 saveAndLink 保留)
       const blob = data.source ? new Blob([data.source]) : base64ToBlob(data.base64);
       const [hash, base64] = await Promise.all([this.calculateHash(blob), blobToBase64(blob)]);
       res = {
@@ -460,7 +493,7 @@ export class ResourceService {
         contentType: data.meta.mimetype || "",
         hash,
         base64,
-        link: { ...existing?.link },
+        link: {},
         type,
         createtime: ts ? Math.min(ts, now) : now,
         updatetime: ts ? Math.min(ts, now) : now,
@@ -468,9 +501,8 @@ export class ResourceService {
     } else {
       res.updatetime = now;
     }
-    res.link[uuid] = true;
-    // 用 save(=_save，无则创建) 而非 update(键不存在时返回 false 不落库)——否则备份中的新资源永不入库(#1150)
-    return await this.resourceDAO.save(res);
+    // 必须是无则创建的保存，而非 update(键不存在时返回 false 不落库)——否则备份中的新资源永不入库(#1150)
+    return await this.saveAndLink(res, uuid);
   }
 
   async getScriptResourcePage(script: Script, offset = 0, limit = RESOURCE_LIST_PAGE_SIZE): Promise<ResourceListPage> {
@@ -555,27 +587,19 @@ export class ResourceService {
 
     // 删除相关资源
     this.mq.subscribe<TDeleteScript[]>("deleteScripts", (data) => {
-      // 使用事务当锁，避免并发删除导致数据不一致
-      stackAsyncTask<boolean>("resource_lock", async () => {
-        for (const { uuid } of data) {
-          const resources = await this.resourceDAO.find((key, value) => {
-            return value.link[uuid];
-          });
-          for (const res of resources) {
-            // 删除link
-            delete res.link[uuid];
-          }
-          await Promise.all(
-            resources.map((res) => {
-              if (Object.keys(res.link).length > 0) {
-                return this.resourceDAO.update(res.url, res);
-              }
-              // 如果没有关联脚本了,删除资源
-              return this.resourceDAO.delete(res.url);
-            })
-          );
-        }
-        return true;
+      return this.withResourceLock(async () => {
+        const uuids = data.map(({ uuid }) => uuid);
+        // 资源不缓存，find 会读出全部资源，批量删除时只扫描一次
+        const resources = await this.resourceDAO.find((_key, value) => uuids.some((uuid) => value.link[uuid]));
+        await Promise.all(
+          resources.map(({ url, link }) => {
+            const rest = Object.fromEntries(Object.entries(link).filter(([uuid]) => !uuids.includes(uuid)));
+            // 如果没有关联脚本了,删除资源
+            return Object.keys(rest).length > 0
+              ? this.resourceDAO.update(url, { link: rest })
+              : this.resourceDAO.delete(url);
+          })
+        );
       });
     });
   }
