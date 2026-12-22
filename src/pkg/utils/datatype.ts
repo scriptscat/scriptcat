@@ -39,15 +39,18 @@ export function uint8ToBase64(uint8arr: Uint8Array<ArrayBufferLike>): string {
     // Node.js
     return Buffer.from(uint8arr).toString("base64") as string;
   } else {
-    // Fallback
+    // 旧版 Chromium 的扩展 Service Worker 栈约 500 KB，一次最多展开约 6.2 万个参数（每个 8 字节），超出会抛 RangeError。
+    // 每次只展开 3072 个（约 24 KB），给调用方留足栈空间。
+    const chunkSize = 3072;
+    // 失效视图的 length 为 0，直接展开会抛 TypeError；若走下面的归一化，越界视图会被静默编码成空数据。
+    if (uint8arr.length <= chunkSize) return btoa(String.fromCharCode(...uint8arr));
+    // subarray 会调用子类构造函数，忽略偏移参数的子类会让每块都拿到整个缓冲区，因此先归一化为原生视图。
+    uint8arr = new Uint8Array(uint8arr.buffer, uint8arr.byteOffset, uint8arr.byteLength);
     let binary = "";
-    let i = 0;
-    while (uint8arr.length - i > 65535) {
-      binary += String.fromCharCode(...uint8arr.slice(i, i + 65535));
-      i += 65535;
+    for (let i = 0; i < uint8arr.length; i += chunkSize) {
+      binary += String.fromCharCode(...uint8arr.subarray(i, i + chunkSize));
     }
-    binary += String.fromCharCode(...(i ? uint8arr.slice(i) : uint8arr));
-    return btoa(binary) as string;
+    return btoa(binary);
   }
 }
 
