@@ -21,7 +21,8 @@ export abstract class Repo<T> {
   constructor(protected prefix: string) {
     if (!prefix.endsWith(":")) this.prefix += ":";   // every key is "<prefix>:<key>"
   }
-  enableCache() { this.useCache = true; }            // load-once, serve from memory
+  enableCache() { /* ... */ }                        // whole type loaded once, served from memory
+  enableEntryCache(limit) { /* ... */ }              // only the most recently used entries
   protected joinKey(key: string) { return this.prefix + key; }
   protected _save(key, val): Promise<T> { /* cache or storage */ }
   get(key): Promise<T | undefined>;
@@ -36,12 +37,23 @@ export abstract class Repo<T> {
 Design notes:
 
 - **Key scheme:** entities are stored under `"<prefix>:<key>"` so a single `chrome.storage.local` namespace
-  holds every entity type without collisions. `find`/`all` scan the prefix.
-- **Cache:** `enableCache()` switches reads/writes to a process-local cache that mirrors storage — used for
-  hot collections (scripts) to avoid repeated async reads. A subclass that overrides `joinKey` can hash keys
-  (e.g. resources keyed by URL via a UUID-v5 namespace).
-- **Storage errors are logged, not thrown** — `chrome.runtime.lastError` is checked and reads continue, since
-  a transient storage hiccup should not crash the worker.
+  holds every entity type without collisions. `find`/`all` return everything under the prefix.
+- **Cache:** pick by size and access frequency; caches are process-local and shared by all instances of a type.
+  - `enableCache()` keeps the whole type in memory. Use it for small, constantly read types (script metadata,
+    permissions, compiled match data). The first read loads every type registered so far with a single key scan.
+  - `enableEntryCache(limit)` keeps only the most recently used entries. `ValueDAO` uses it: GM values are read and
+    rewritten constantly, but a single record can be megabytes.
+  - No cache for script code and `@require`/`@resource` content. They are read when registering or installing a
+    script, and `RuntimeService` keeps its own copy for scripts that matched a page.
+- **`find`/`all` cost:** on a type without `enableCache()` each call lists every key in `chrome.storage.local` and
+  reads the whole type, so keep them off hot paths; use `get`/`gets` with known keys. Never call
+  `chrome.storage.local.get()` without keys: it loads all code, resources and values into memory. Browsers without
+  `getKeys` (Chrome < 130, Firefox < 143) do that as a fallback and drop what they don't need.
+- A subclass that overrides `joinKey` can hash keys (e.g. resources keyed by URL via a UUID-v5 namespace).
+- **Uncached read-modify-write is asynchronous.** Serialize writers that share a field, as `ResourceService` does
+  for `Resource.link`.
+- **Storage errors reject.** `chrome.runtime.lastError` becomes a rejected promise; a failed cache load is retried on
+  the next read.
 
 ### Repository inventory
 
@@ -51,9 +63,9 @@ Names ending in `DAO` don't all share one base class — check which backend bef
 
 | Repo | File | Entity | Notes |
 |---|---|---|---|
-| `ScriptDAO` | [`scripts.ts`](../../src/app/repo/scripts.ts) | `Script` (metadata) | Cached; companion `ScriptCodeDAO` stores source separately to keep metadata reads small; dedup via `searchExistingScript` |
-| `ValueDAO` | [`value.ts`](../../src/app/repo/value.ts) | `Value` (GM storage) | Keyed by storage name (per-script or shared `@storageName`) |
-| `ResourceDAO` | [`resource.ts`](../../src/app/repo/resource.ts) | `Resource` (`@require`/`@resource`) | Overrides `joinKey` to hash URLs; `CompiledResourceDAO` caches compiled deps with a version namespace |
+| `ScriptDAO` | [`scripts.ts`](../../src/app/repo/scripts.ts) | `Script` (metadata) | Cached; companion `ScriptCodeDAO` stores source separately and is not cached; dedup via `searchExistingScript` |
+| `ValueDAO` | [`value.ts`](../../src/app/repo/value.ts) | `Value` (GM storage) | Keyed by storage name (per-script or shared `@storageName`); entry-cached |
+| `ResourceDAO` | [`resource.ts`](../../src/app/repo/resource.ts) | `Resource` (`@require`/`@resource`) | Not cached; overrides `joinKey` to hash URLs; `CompiledResourceDAO` caches compiled deps with a version namespace |
 | `PermissionDAO` | [`permission.ts`](../../src/app/repo/permission.ts) | `Permission` | Composite key `<uuid>:<permission>:<value>` |
 | `SubscribeDAO` | [`subscribe.ts`](../../src/app/repo/subscribe.ts) | `Subscribe` | Keyed by feed URL |
 | `FaviconDAO`, `LocalStorageDAO`, `ExportDAO`, `TempStorageDAO` | `src/app/repo/*.ts` | misc | Same `Repo<T>` pattern |

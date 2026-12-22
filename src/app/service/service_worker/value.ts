@@ -24,6 +24,9 @@ export type TSetValuesParams = {
   valueSender?: ValueUpdateSender;
 };
 
+// 缓存最近用到的 storageName 数量：够覆盖当前页面与后台脚本的反复读写，又不会让所有脚本的值常驻内存
+const VALUE_CACHE_LIMIT = 32;
+
 export class ValueService {
   logger: Logger;
   scriptDAO: ScriptDAO = new ScriptDAO();
@@ -37,7 +40,7 @@ export class ValueService {
     private mq: IMessageQueue
   ) {
     this.logger = LoggerCore.logger().with({ service: "value" });
-    this.valueDAO.enableCache();
+    this.valueDAO.enableEntryCache(VALUE_CACHE_LIMIT);
   }
 
   async getScriptValueDetails(script: Script) {
@@ -89,10 +92,14 @@ export class ValueService {
   /**
    * 存储被另一个 SW 修改后，在写入队列里重新读取并更新缓存，再把前后的值交付出去：
    * 排在前面的写入已经落盘，之后的写入以新值为基础，且晚于这次交付。
+   * 旧值只在仍被缓存时才知道，否则 before 为 undefined。
    */
-  reloadValues(storageName: string, deliver: (before: ValueStore, after: ValueStore) => Promise<void>): Promise<void> {
+  reloadValues(
+    storageName: string,
+    deliver: (before: ValueStore | undefined, after: ValueStore) => Promise<void>
+  ): Promise<void> {
     return stackAsyncTask(`${CACHE_KEY_SET_VALUE}${storageName}`, async () => {
-      const before = (await this.valueDAO.get(storageName))?.data ?? {};
+      const before = (await this.valueDAO.peek(storageName))?.data;
       const after = (await this.valueDAO.reload(storageName))?.data ?? {};
       await deliver(before, after);
     });

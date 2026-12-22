@@ -123,6 +123,21 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
     ]);
   });
 
+  // 缓存只保留最近用到的 storageName：旧值已被挤出时无从比较，要把写过的 key 都交给页面自行对齐
+  it("本 SW 的旧值已不在缓存时，写过的 key 仍会推送", async () => {
+    await save({ mine: "mine-new" });
+    await sync.announce({ ...update(), entries: [["mine", encodeRValue("mine-new"), R_UNDEFINED]] });
+    for (let i = 0; i < 100; i++) await value.valueDAO.get(`${storageName}-${i}`);
+
+    await peerWrite({ mine: "mine-old", theirs: 1 }, ["theirs"]);
+
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    expect(push.mock.calls[0][0].entries.map(([key, current]) => [key, current])).toEqual([
+      ["theirs", encodeRValue(1)],
+      ["mine", encodeRValue("mine-old")],
+    ]);
+  });
+
   it("处理前连续到达的多次通知合并成一次推送", async () => {
     await save({ a: 0, b: 0 });
 

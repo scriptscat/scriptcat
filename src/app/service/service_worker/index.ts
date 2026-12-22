@@ -23,6 +23,8 @@ import { FaviconDAO } from "@App/app/repo/favicon";
 import { onRegularUpdateCheckAlarm } from "./regular_updatecheck";
 import { InfoNotification, shouldAutoOpenChangelog } from "./utils";
 import { AgentService } from "@App/app/service/agent/service_worker/agent";
+import { AGENT_TASK_ALARM, syncAgentTaskAlarm } from "@App/app/service/agent/service_worker/task_alarm";
+import { AgentTaskRepo } from "@App/app/repo/agent_task";
 import { extensionEnv, getExtensionUserAgentData } from "../extension/extension_env";
 import { cleanupStaleTempStorageEntries } from "./temp";
 import RuntimeLogger from "@App/app/logger/logger";
@@ -298,7 +300,7 @@ export default class ServiceWorkerManager {
           // 检查扩展更新
           regularExtensionUpdateCheck();
           break;
-        case "agentTaskScheduler":
+        case AGENT_TASK_ALARM:
           agent.onSchedulerTick();
           break;
         case "cleanupTempStorage":
@@ -341,28 +343,8 @@ export default class ServiceWorkerManager {
       }
     });
 
-    // Agent 定时任务调度器 alarm（每分钟触发一次）
-    chrome.alarms.get("agentTaskScheduler", (alarm) => {
-      const lastError = chrome.runtime.lastError;
-      if (lastError) {
-        console.error("chrome.runtime.lastError in chrome.alarms.get:", lastError);
-      }
-      if (!alarm) {
-        chrome.alarms.create(
-          "agentTaskScheduler",
-          {
-            delayInMinutes: 1,
-            periodInMinutes: 1,
-          },
-          () => {
-            const lastError = chrome.runtime.lastError;
-            if (lastError) {
-              console.error("chrome.runtime.lastError in chrome.alarms.create:", lastError);
-            }
-          }
-        );
-      }
-    });
+    // Agent 定时任务调度器 alarm（有启用的任务时每分钟触发一次）
+    void syncAgentTaskAlarm(new AgentTaskRepo());
 
     // 云同步
     systemConfig.watch("cloud_sync", (value, previous) => {
@@ -373,7 +355,7 @@ export default class ServiceWorkerManager {
     chrome.alarms.create("cleanupTempStorage", { periodInMinutes: 30 });
 
     // 定期清理回收站中过期的脚本(30 天精度无需更细)。
-    // 必须先 get 再 create(同 checkUpdate/agentTaskScheduler):create 同名 alarm 会重置倒计时,
+    // 必须先 get 再 create(同 checkUpdate):create 同名 alarm 会重置倒计时,
     // 活跃使用时 SW 频繁冷启动,无条件 create 会让 12 小时的闹钟永远数不满、清理永远不触发。
     chrome.alarms.get("cleanupTrash", (alarm) => {
       const lastError = chrome.runtime.lastError;

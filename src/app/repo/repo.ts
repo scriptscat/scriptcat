@@ -1,82 +1,114 @@
-// 加载全局缓存
+type StorageRecord = Partial<Record<string, any>>;
 
-let loadCachePromise: Promise<Partial<Record<string, any>>> | undefined = undefined;
-let cache: Partial<Record<string, any>> | undefined = undefined;
-
-// 加载数据到缓存
-export function loadCache(): Promise<Partial<Record<string, any>>> {
-  if (cache) {
-    return Promise.resolve(cache);
-  }
-  if (!loadCachePromise) {
-    loadCachePromise = new Promise<Partial<Record<string, any>>>((resolve, reject) => {
-      chrome.storage.local.get((result: Partial<Record<string, any>> | undefined) => {
-        const lastError = chrome.runtime.lastError;
-        if (lastError) {
-          loadCachePromise = undefined;
-          reject(new Error(lastError.message || "chrome.storage.local.get failed"));
-          return;
-        }
-        cache = result || {};
-        loadCachePromise = undefined;
-        resolve(cache);
-      });
-    });
-  }
-  return loadCachePromise;
-}
-
-function saveCacheAndStorage<T>(key: string, value: T): Promise<T>;
-function saveCacheAndStorage<T>(items: Record<string, T>): Promise<void>;
-function saveCacheAndStorage<T>(keyOrItems: string | Record<string, T>, value?: T): Promise<T | void> {
-  if (typeof keyOrItems === "string") {
-    return new Promise<void>((resolve, reject) => {
-      chrome.storage.local.set({ [keyOrItems]: value }, () => {
-        const lastError = chrome.runtime.lastError;
-        if (lastError) {
-          reject(new Error(lastError.message || "chrome.storage.local.set failed"));
-          return;
-        }
-        resolve();
-      });
-    }).then(async () => {
-      (await loadCache())[keyOrItems] = value;
-      return value as T;
-    });
-  } else {
-    const items = keyOrItems;
-    return new Promise<void>((resolve, reject) => {
-      chrome.storage.local.set(items, () => {
-        const lastError = chrome.runtime.lastError;
-        if (lastError) {
-          reject(new Error(lastError.message || "chrome.storage.local.set failed"));
-          return;
-        }
-        resolve();
-      });
-    }).then(async () => {
-      Object.assign(await loadCache(), items);
-    });
-  }
-}
-
-function saveStorage<T>(key: string, value: T): Promise<T> {
+function getAllStorage(): Promise<StorageRecord> {
   return new Promise((resolve, reject) => {
-    chrome.storage.local.set(
-      {
-        [key]: value,
-      },
-      () => {
-        const lastError = chrome.runtime.lastError;
-        if (lastError) {
-          reject(new Error(lastError.message || "chrome.storage.local.set failed"));
-          return;
-        }
-        resolve(value);
+    chrome.storage.local.get((result: StorageRecord | undefined) => {
+      const lastError = chrome.runtime.lastError;
+      if (lastError) {
+        reject(new Error(lastError.message || "chrome.storage.local.get failed"));
+        return;
       }
-    );
+      resolve(result || {});
+    });
   });
 }
+
+// 按前缀读取一个或多个类型。整库读取会把脚本代码、资源和 GM 值一并反序列化进内存，因此先列出 key 再读取需要的部分
+async function readByPrefixes(prefixes: string[]): Promise<Map<string, StorageRecord>> {
+  const records = new Map<string, StorageRecord>(prefixes.map((prefix) => [prefix, {}]));
+  // getKeys 需要 Chrome 130 / Firefox 143，更低版本只能整库读取后丢弃不需要的部分
+  const all = typeof chrome.storage.local.getKeys === "function" ? undefined : await getAllStorage();
+  const prefixByKey = new Map<string, string>();
+  for (const key of all ? Object.keys(all) : await chrome.storage.local.getKeys()) {
+    const prefix = prefixes.find((prefix) => key.startsWith(prefix));
+    if (prefix !== undefined) prefixByKey.set(key, prefix);
+  }
+  const data = all ?? (await getStorageRecord([...prefixByKey.keys()]));
+  for (const [key, prefix] of prefixByKey) {
+    if (key in data) records.get(prefix)![key] = data[key];
+  }
+  return records;
+}
+
+// ---- 整类缓存：数据小、读取频繁的类型（脚本元数据、权限等），整类常驻内存 ----
+
+const typeCaches = new Map<string, Promise<StorageRecord>>();
+// 已开启缓存、尚未加载的类型
+const unloadedPrefixes = new Set<string>();
+let nextScan: { prefixes: Set<string>; result: Promise<Map<string, StorageRecord>> } | undefined;
+
+// 列出 key 的耗时随整个库的大小增长，所以同一轮里发起的整类读取合并成一次扫描，并顺带装入所有待加载的缓存。
+// 扫描在调用之后才开始，调用方在此之前完成的写入一定能读到
+function readType(prefix: string): Promise<StorageRecord> {
+  if (!nextScan) {
+    const prefixes = new Set<string>();
+    const result = Promise.resolve().then(() => {
+      nextScan = undefined;
+      const cachePrefixes = [...unloadedPrefixes];
+      unloadedPrefixes.clear();
+      const reading = readByPrefixes([...new Set([...prefixes, ...cachePrefixes])]);
+      for (const prefix of cachePrefixes) {
+        const record = reading.then((records) => records.get(prefix)!);
+        typeCaches.set(prefix, record);
+        // 错误由 result 抛给调用方，这里只负责让下一次读取重试
+        record.catch(() => typeCaches.delete(prefix));
+      }
+      return reading;
+    });
+    nextScan = { prefixes, result };
+  }
+  nextScan.prefixes.add(prefix);
+  return nextScan.result.then((records) => records.get(prefix)!);
+}
+
+function loadTypeCache(prefix: string): Promise<StorageRecord> {
+  const loaded = typeCaches.get(prefix);
+  if (loaded) return loaded;
+  unloadedPrefixes.add(prefix);
+  return readType(prefix);
+}
+
+// ---- 条目缓存：单条数据可能很大、但会被反复读写的类型（GM 值），只保留最近用到的条目 ----
+
+class EntryCache {
+  private readonly entries = new Map<string, Promise<any>>();
+
+  constructor(private readonly limit: number) {}
+
+  peek(key: string): Promise<any> | undefined {
+    return this.entries.get(key);
+  }
+
+  // 缓存的是读取的 Promise：读取期间发生的写入会替换它，迟到的旧结果不会再写回缓存
+  read(key: string): Promise<any> {
+    const cached = this.entries.get(key);
+    const value = cached ?? getStorage(key);
+    this.set(key, value);
+    if (!cached) {
+      value.catch(() => {
+        if (this.entries.get(key) === value) this.entries.delete(key);
+      });
+    }
+    return value;
+  }
+
+  set(key: string, value: Promise<any>) {
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    if (this.entries.size > this.limit) {
+      this.entries.delete(this.entries.keys().next().value!);
+    }
+  }
+
+  delete(key: string) {
+    this.entries.delete(key);
+  }
+}
+
+// 同一类型的多个 DAO 实例共用一份
+const entryCaches = new Map<string, EntryCache>();
+
+const cloneItem = <T>(item: T): T => (item ? Object.assign({}, item) : item);
 
 function saveStorageRecord(record: Partial<Record<string, any>>): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -88,15 +120,6 @@ function saveStorageRecord(record: Partial<Record<string, any>>): Promise<void> 
       }
       resolve();
     });
-  });
-}
-
-function getCache(key: string): Promise<any> {
-  return loadCache().then((cache) => {
-    if (cache[key]) {
-      return Object.assign({}, cache[key]);
-    }
-    return cache[key];
   });
 }
 
@@ -114,6 +137,7 @@ function getStorage(key: string): Promise<any> {
 }
 
 function getStorageRecord(keys: string[]): Promise<Partial<Record<string, any>>> {
+  if (!keys.length) return Promise.resolve({});
   return new Promise((resolve, reject) => {
     chrome.storage.local.get(keys, (result) => {
       const lastError = chrome.runtime.lastError;
@@ -122,25 +146,6 @@ function getStorageRecord(keys: string[]): Promise<Partial<Record<string, any>>>
         return;
       }
       resolve(result);
-    });
-  });
-}
-
-function deleteCache(key: string) {
-  return loadCache().then((cache) => {
-    delete cache[key];
-  });
-}
-
-function deleteStorage(key: string) {
-  return new Promise<void>((resolve, reject) => {
-    chrome.storage.local.remove(key, () => {
-      const lastError = chrome.runtime.lastError;
-      if (lastError) {
-        reject(new Error(lastError.message || "chrome.storage.local.remove failed"));
-        return;
-      }
-      resolve();
     });
   });
 }
@@ -159,8 +164,10 @@ export function deletesStorage(keys: string[]) {
 }
 
 export abstract class Repo<T> {
-  // 开启缓存，不重复加载数据
+  // 开启整类缓存，不重复加载数据
   useCache: boolean = false;
+
+  private entryCache?: EntryCache;
 
   constructor(protected prefix: string) {
     if (!prefix.endsWith(":")) {
@@ -168,34 +175,84 @@ export abstract class Repo<T> {
     }
   }
 
+  /** 整类数据常驻内存。只用于数据小且读取频繁的类型，代码、资源等大对象不要开启 */
   enableCache() {
     this.useCache = true;
+    if (!typeCaches.has(this.prefix)) unloadedPrefixes.add(this.prefix);
+  }
+
+  /** 只缓存最近用到的 limit 条，find 仍读取存储 */
+  enableEntryCache(limit: number) {
+    let entryCache = entryCaches.get(this.prefix);
+    if (!entryCache) {
+      entryCache = new EntryCache(limit);
+      entryCaches.set(this.prefix, entryCache);
+    }
+    this.entryCache = entryCache;
   }
 
   protected joinKey(key: string) {
     return this.prefix + key;
   }
 
-  protected async _save(key: string, val: T): Promise<T> {
-    key = this.joinKey(key);
-    if (this.useCache) {
-      return saveCacheAndStorage(key, val);
-    }
-    return saveStorage(key, val);
+  protected loadCache(): Promise<StorageRecord> {
+    return loadTypeCache(this.prefix);
   }
 
-  public get(key: string): Promise<T | undefined> {
-    key = this.joinKey(key);
-    if (this.useCache) {
-      return getCache(key);
+  // 返回的条目可能就是缓存里的对象，交给调用方前需要复制
+  private async readRecord(joinedKeys: string[]): Promise<StorageRecord> {
+    if (this.useCache) return this.loadCache();
+    const { entryCache } = this;
+    if (entryCache) {
+      return Object.fromEntries(
+        await Promise.all(joinedKeys.map(async (key) => [key, await entryCache.read(key)] as const))
+      );
     }
-    return getStorage(key);
+    return getStorageRecord(joinedKeys);
+  }
+
+  private async writeRecord(record: Record<string, T>): Promise<void> {
+    await saveStorageRecord(record);
+    if (this.useCache) {
+      Object.assign(await this.loadCache(), record);
+    } else if (this.entryCache) {
+      for (const key of Object.keys(record)) this.entryCache.set(key, Promise.resolve(record[key]));
+    }
+  }
+
+  private async removeKeys(joinedKeys: string[]): Promise<void> {
+    await deletesStorage(joinedKeys);
+    if (this.useCache) {
+      const cache = await this.loadCache();
+      for (const key of joinedKeys) delete cache[key];
+    } else if (this.entryCache) {
+      for (const key of joinedKeys) this.entryCache.delete(key);
+    }
+  }
+
+  protected async _save(key: string, val: T): Promise<T> {
+    await this.writeRecord({ [this.joinKey(key)]: val });
+    return val;
+  }
+
+  public async get(key: string): Promise<T | undefined> {
+    key = this.joinKey(key);
+    return cloneItem((await this.readRecord([key]))[key]);
+  }
+
+  /** 只返回已在条目缓存中的数据，不读取存储 */
+  public async peek(key: string): Promise<T | undefined> {
+    return cloneItem(await this.entryCache?.peek(this.joinKey(key)));
   }
 
   /** 重新读取存储并更新缓存：存储可能被另一个 SW（普通 / 隐身窗口各一个）修改，本 SW 的缓存不知情 */
   public async reload(key: string): Promise<T | undefined> {
     key = this.joinKey(key);
-    const cache = this.useCache ? await loadCache() : undefined;
+    if (this.entryCache) {
+      this.entryCache.delete(key);
+      return cloneItem(await this.entryCache.read(key));
+    }
+    const cache = this.useCache ? await this.loadCache() : undefined;
     const value = await getStorage(key);
     if (cache) {
       if (value === undefined) delete cache[key];
@@ -204,145 +261,44 @@ export abstract class Repo<T> {
     return value;
   }
 
-  public gets(keys: string[]): Promise<(T | undefined)[]> {
-    keys = keys.map((key) => this.joinKey(key));
-    if (this.useCache) {
-      return loadCache().then((cache) => {
-        return keys.map((key) => {
-          if (cache[key]) {
-            return Object.assign({}, cache[key]);
-          }
-          return cache[key];
-        });
-      });
-    }
-    return new Promise((resolve, reject) => {
-      chrome.storage.local.get(keys, (result) => {
-        const lastError = chrome.runtime.lastError;
-        if (lastError) {
-          reject(new Error(lastError.message || "chrome.storage.local.get failed"));
-          return;
-        }
-        resolve(keys.map((key) => result[key] as T | undefined));
-      });
-    });
+  public async gets(keys: string[]): Promise<(T | undefined)[]> {
+    const joinedKeys = keys.map((key) => this.joinKey(key));
+    const record = await this.readRecord(joinedKeys);
+    return joinedKeys.map((key) => cloneItem(record[key]));
   }
 
-  public getRecord(keys: string[]): Promise<Partial<Record<string, T>>> {
-    keys = keys.map((key) => this.joinKey(key));
-    if (this.useCache) {
-      return loadCache().then((cache) => {
-        const record: Partial<Record<string, T>> = {};
-        for (const key of keys) {
-          if (cache[key]) {
-            record[key] = Object.assign({}, cache[key]);
-          } else {
-            record[key] = cache[key];
-          }
-        }
-        return record;
-      });
-    }
-    return new Promise((resolve, reject) => {
-      chrome.storage.local.get(keys, (result) => {
-        const lastError = chrome.runtime.lastError;
-        if (lastError) {
-          reject(new Error(lastError.message || "chrome.storage.local.get failed"));
-          return;
-        }
-        resolve(result as Partial<Record<string, T>>);
-      });
-    });
+  public async getRecord(keys: string[]): Promise<Partial<Record<string, T>>> {
+    const joinedKeys = keys.map((key) => this.joinKey(key));
+    const record = await this.readRecord(joinedKeys);
+    return Object.fromEntries(joinedKeys.map((key) => [key, cloneItem(record[key])]));
   }
 
-  private filter(data: { [key: string]: T }, filters?: (key: string, value: T) => boolean): T[] {
+  /** 未开启整类缓存时每次都要列出全部 key 并读取该类型的所有数据，不要用在高频路径上 */
+  public async find(filters?: (key: string, value: T) => boolean): Promise<T[]> {
+    const record = await (this.useCache ? this.loadCache() : readType(this.prefix));
     const ret: T[] = [];
-    for (const key in data) {
-      if (key.startsWith(this.prefix)) {
-        if (!filters || filters(key, data[key])) {
-          ret.push(data[key]);
-        }
-      }
+    for (const key of Object.keys(record)) {
+      if (!filters || filters(key, record[key])) ret.push(cloneItem(record[key]));
     }
     return ret;
   }
 
-  public async find(filters?: (key: string, value: T) => boolean): Promise<T[]> {
-    if (this.useCache) {
-      return loadCache().then((cache) => {
-        return this.filter(cache, filters).map((item) => {
-          if (item) {
-            return Object.assign({}, item);
-          }
-          return item;
-        });
-      });
-    }
-    return new Promise<T[]>((resolve, reject) => {
-      chrome.storage.local.get((result: { [key: string]: T }) => {
-        const lastError = chrome.runtime.lastError;
-        if (lastError) {
-          reject(new Error(lastError.message || "chrome.storage.local.get failed"));
-          return;
-        }
-        resolve(this.filter(result, filters));
-      });
-    });
-  }
-
   async findOne(filters?: (key: string, value: T) => boolean): Promise<T | undefined> {
-    return this.find(filters).then((list) => {
-      if (list.length > 0) {
-        return list[0];
-      }
-      return undefined;
-    });
+    return (await this.find(filters))[0];
   }
 
   public delete(key: string): Promise<void> {
-    key = this.joinKey(key);
-    if (this.useCache) {
-      return deleteStorage(key).then(() => deleteCache(key));
-    }
-    return deleteStorage(key);
+    return this.removeKeys([this.joinKey(key)]);
   }
 
   public deletes(keys: string[]): Promise<void> {
-    keys = keys.map((key) => this.joinKey(key));
-    if (this.useCache) {
-      return deletesStorage(keys)
-        .then(() => loadCache())
-        .then((cache) => {
-          for (const key of keys) {
-            delete cache[key];
-          }
-        });
-    }
-    return deletesStorage(keys);
+    return this.removeKeys(keys.map((key) => this.joinKey(key)));
   }
 
   // 資料不存在時無法更新, 回傳 false
   // 資料存在時進行Object.assign更新，回傳更新後的資料項目
-  update(key: string, val: Partial<T>): Promise<T | false> {
-    key = this.joinKey(key);
-    if (this.useCache) {
-      return loadCache().then((cache) => {
-        const data = cache[key] as T;
-        if (data) {
-          Object.assign(data, val);
-          return saveCacheAndStorage(key, data) as Promise<T | false>;
-        }
-        return false;
-      });
-    }
-    return getStorage(key).then((result) => {
-      if (result) {
-        Object.assign(result, val);
-        return saveStorage(key, result) as T;
-      } else {
-        return false;
-      }
-    });
+  async update(key: string, val: Partial<T>): Promise<T | false> {
+    return (await this._doUpdates({ [key]: val }))[key];
   }
 
   updates(keys: string[], val: Partial<T>): Promise<(T | false)[]>;
@@ -377,12 +333,7 @@ export abstract class Repo<T> {
     const joinedKeys = keys.map((key) => this.joinKey(key));
 
     // 1. 获取数据源
-    let dataSource: Partial<Record<string, any>>;
-    if (this.useCache) {
-      dataSource = await loadCache();
-    } else {
-      dataSource = await getStorageRecord(joinedKeys);
-    }
+    const dataSource = await this.readRecord(joinedKeys);
 
     // 2. 遍历 items，合并数据，收集结果和已修改条目
     const result: Record<string, T | false> = {};
@@ -404,11 +355,7 @@ export abstract class Repo<T> {
 
     // 3. 批量写入（只包含已修改的条目）
     if (Object.keys(saveRecord).length > 0) {
-      if (this.useCache) {
-        await saveCacheAndStorage(saveRecord);
-      } else {
-        await saveStorageRecord(saveRecord);
-      }
+      await this.writeRecord(saveRecord);
     }
 
     return result;

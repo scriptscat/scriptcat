@@ -1,6 +1,6 @@
 import type { AgentModelConfig } from "@App/app/service/agent/core/types";
 import { normalizeModelLimits } from "@App/app/service/agent/core/model_context";
-import { Repo, loadCache } from "./repo";
+import { Repo } from "./repo";
 
 const DEFAULT_MODEL_KEY = "agent_model:__default__";
 const SUMMARY_MODEL_KEY = "agent_model:__summary__";
@@ -34,13 +34,13 @@ export class AgentModelRepo extends Repo<AgentModelConfig> {
 
   // 获取默认模型 ID（通过缓存层读取，避免绕过缓存导致不一致）
   async getDefaultModelId(): Promise<string> {
-    const cache = await loadCache();
+    const cache = await this.loadCache();
     return (cache[DEFAULT_MODEL_KEY] as string) || "";
   }
 
   // 设置默认模型 ID（同时更新缓存和 storage）
   async setDefaultModelId(id: string): Promise<void> {
-    const cache = await loadCache();
+    const cache = await this.loadCache();
     cache[DEFAULT_MODEL_KEY] = id;
     return new Promise<void>((resolve) => {
       chrome.storage.local.set({ [DEFAULT_MODEL_KEY]: id }, () => {
@@ -51,13 +51,13 @@ export class AgentModelRepo extends Repo<AgentModelConfig> {
 
   // 获取摘要模型 ID
   async getSummaryModelId(): Promise<string> {
-    const cache = await loadCache();
+    const cache = await this.loadCache();
     return (cache[SUMMARY_MODEL_KEY] as string) || "";
   }
 
   // 设置摘要模型 ID
   async setSummaryModelId(id: string): Promise<void> {
-    const cache = await loadCache();
+    const cache = await this.loadCache();
     cache[SUMMARY_MODEL_KEY] = id;
     return new Promise<void>((resolve) => {
       chrome.storage.local.set({ [SUMMARY_MODEL_KEY]: id }, () => {

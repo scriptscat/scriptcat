@@ -4,6 +4,7 @@ import { vi, describe, it, expect, beforeEach } from "vitest";
 import type { Group } from "@Packages/message/server";
 import type { IMessageQueue } from "@Packages/message/message_queue";
 import { parseUrlSRI } from "./utils";
+import type { TDeleteScript } from "../queue";
 import type { Script } from "@App/app/repo/scripts";
 import { SCRIPT_RUN_STATUS_COMPLETE, SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_NORMAL } from "@App/app/repo/scripts";
 import { RESOURCE_CHUNK_BYTES, RESOURCE_LIST_PAGE_SIZE, type Resource } from "@App/app/repo/resource";
@@ -254,18 +255,13 @@ describe("ResourceService - getResource", () => {
 
   it("缓存命中且未过期时应补登记当前 uuid 的 link", async () => {
     const url = "https://example.com/shared.js";
-    const oldResource = resourceModel(url, "shared");
-    const updatedResource = {
-      ...oldResource,
-      link: { ...oldResource.link, "new-script": true },
-    };
-    vi.spyOn(service, "getResourceModel").mockResolvedValue(oldResource);
-    const resourceDAOUpdate = vi.spyOn(service.resourceDAO, "update").mockResolvedValue(updatedResource);
+    await service.resourceDAO.save(resourceModel(url, "shared"));
 
     const res = await service.getResource("new-script", url, "require");
 
-    expect(resourceDAOUpdate).toHaveBeenCalledWith(url, { link: updatedResource.link });
-    expect(res).toBe(updatedResource);
+    const link = { "old-script": true, "new-script": true };
+    expect(res).toMatchObject({ content: "shared", link });
+    expect((await service.resourceDAO.get(url))?.link).toEqual(link);
   });
 
   it("缓存中为空资源记录时应返回 undefined 且不重复更新", async () => {
@@ -743,5 +739,58 @@ describe("ResourceService - importResource", () => {
     const saved = await service.resourceDAO.get(url);
     expect(saved!.content).toBe("console.log('cached')");
     expect(saved!.link.u4).toBe(true);
+  });
+});
+
+describe("ResourceService - 多个脚本共用资源", () => {
+  const seed = (service: ResourceService, url: string, link: Resource["link"]) =>
+    service.resourceDAO.save({ ...resourceModel(url, url), link });
+  const linkOf = async (service: ResourceService, url: string) => (await service.resourceDAO.get(url))?.link;
+
+  it("同时登记引用时不会互相覆盖", async () => {
+    const service = new ResourceService({} as Group, {} as IMessageQueue);
+    const url = "https://shared.example.com/concurrent.js";
+    await seed(service, url, { a: true });
+
+    await Promise.all([service.getResource("b", url, "require"), service.getResource("c", url, "require")]);
+
+    expect(await linkOf(service, url)).toEqual({ a: true, b: true, c: true });
+  });
+
+  it("重新下载期间其它脚本登记的引用会保留", async () => {
+    const service = new ResourceService({} as Group, {} as IMessageQueue);
+    const url = "https://shared.example.com/refetch.js";
+    await seed(service, url, { a: true });
+    const fetched = resourceModel(url, "new content");
+    vi.spyOn(service, "createResourceByUrlFetch").mockImplementation(async () => {
+      await service.getResource("b", url, "require");
+      return { ...fetched, link: {} };
+    });
+
+    await service.getResource("a", url, "require", true);
+
+    expect((await service.resourceDAO.get(url))?.content).toBe("new content");
+    expect(await linkOf(service, url)).toEqual({ a: true, b: true });
+  });
+
+  it("批量删除脚本只扫描一次资源，仍被引用的资源保留", async () => {
+    let onDelete!: (data: TDeleteScript[]) => Promise<void>;
+    const mq = {
+      subscribe: (topic: string, handler: typeof onDelete) => {
+        if (topic === "deleteScripts") onDelete = handler;
+      },
+    } as unknown as IMessageQueue;
+    const service = new ResourceService({ on: vi.fn() } as unknown as Group, mq);
+    service.init();
+    const [shared, orphan] = ["https://shared.example.com/keep.js", "https://shared.example.com/drop.js"];
+    await seed(service, shared, { x: true, y: true, z: true });
+    await seed(service, orphan, { x: true, y: true });
+    const find = vi.spyOn(service.resourceDAO, "find");
+
+    await onDelete([{ uuid: "x" }, { uuid: "y" }] as TDeleteScript[]);
+
+    expect(find).toHaveBeenCalledTimes(1);
+    expect(await linkOf(service, shared)).toEqual({ z: true });
+    expect(await service.resourceDAO.get(orphan)).toBeUndefined();
   });
 });
