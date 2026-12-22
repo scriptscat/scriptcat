@@ -1297,7 +1297,11 @@ export default class GMApi {
       options.silent = details.silent;
       options.buttons = details.buttons;
     }
-    options.progress = options.progress && parseInt(details.progress as any, 10);
+    if (options.type === "progress") {
+      const progress = parseInt(details.progress as any, 10);
+      // Chrome 收到 NaN 会拒绝整条通知；进度无效时只丢弃进度
+      if (!Number.isNaN(progress)) options.progress = progress;
+    }
 
     if (typeof notificationId === "string") {
       let res = await notificationsUpdate(notificationId, options);
