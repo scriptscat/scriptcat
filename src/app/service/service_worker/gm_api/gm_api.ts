@@ -254,14 +254,6 @@ const isTablessPageFrame = (sender: chrome.runtime.MessageSender | undefined) =>
   !((sender.tab?.id ?? -1) > 0) &&
   new URL(sender.url).origin !== new URL(chrome.runtime.getURL("/")).origin;
 
-// 发起写入的 frame：投递时据此把回执单独送回尚未登记的发起方
-const valueSenderOf = (request: GMApiRequest<unknown>, chromeSender: chrome.runtime.MessageSender | undefined) => ({
-  runFlag: request.runFlag,
-  tabId: chromeSender?.tab?.id || -1,
-  frameId: chromeSender?.frameId,
-  documentId: chromeSender?.documentId,
-});
-
 export const getConnectMatched = (
   metadataConnect: string[] | undefined,
   reqURL: URL,
@@ -602,6 +594,28 @@ export default class GMApi {
     return true;
   }
 
+  private async writeValues(
+    request: GMApiRequest<unknown>,
+    sender: IGetSender,
+    id: string,
+    keyValuePairs: TKeyValuePair[]
+  ) {
+    const chromeSender = sender.getSender();
+    const update = await this.value.setValues({
+      uuid: request.script.uuid,
+      id,
+      keyValuePairs,
+      isReplace: false,
+      valueSender: {
+        runFlag: request.runFlag,
+        tabId: chromeSender?.tab?.id || -1,
+        frameId: chromeSender?.frameId,
+        documentId: chromeSender?.documentId,
+      },
+    });
+    return isTablessPageFrame(chromeSender) ? update : undefined;
+  }
+
   @PermissionVerify.API({ link: ["GM_deleteValue", "GM_deleteValues"] })
   async GM_setValue(request: GMApiRequest<[string, string, any?]>, sender: IGetSender) {
     if (!request.params || request.params.length < 2) {
@@ -609,15 +623,7 @@ export default class GMApi {
     }
     const [id, key, value] = request.params as [string, string, any];
     const keyValuePairs = [[key, encodeRValue(value)]] as TKeyValuePair[];
-    const chromeSender = sender.getSender();
-    const update = await this.value.setValues({
-      uuid: request.script.uuid,
-      id,
-      keyValuePairs,
-      isReplace: false,
-      valueSender: valueSenderOf(request, chromeSender),
-    });
-    return isTablessPageFrame(chromeSender) ? update : undefined;
+    return this.writeValues(request, sender, id, keyValuePairs);
   }
 
   @PermissionVerify.API({ link: ["GM_deleteValues"] })
@@ -626,15 +632,7 @@ export default class GMApi {
       throw new Error("param is failed");
     }
     const [id, keyValuePairs] = request.params;
-    const chromeSender = sender.getSender();
-    const update = await this.value.setValues({
-      uuid: request.script.uuid,
-      id,
-      keyValuePairs,
-      isReplace: false,
-      valueSender: valueSenderOf(request, chromeSender),
-    });
-    return isTablessPageFrame(chromeSender) ? update : undefined;
+    return this.writeValues(request, sender, id, keyValuePairs);
   }
 
   @PermissionVerify.API()

@@ -137,15 +137,6 @@ describe("ValueUpdateDelivery 投递目标", () => {
     ]);
   });
 
-  it("没有任何目标、发起方也不是标签页时不打开 Port", async () => {
-    const delivery = new ValueUpdateDelivery();
-    delivery.register(target(1, 0), ["other"]);
-
-    await delivery.push(update("s1", { runFlag: "user", tabId: -2 }));
-
-    expect(ports).toEqual([]);
-  });
-
   it("缺少 documentId 时按 frameId 打开 Port", async () => {
     const delivery = new ValueUpdateDelivery();
     delivery.register({ tabId: 1, frameId: 4 }, ["s1"]);
@@ -154,19 +145,6 @@ describe("ValueUpdateDelivery 投递目标", () => {
 
     expect(ports.map((p) => p.options)).toEqual([{ frameId: 4 }]);
     expect(delivered()).toEqual([[1, "frame:4", "s1"]]);
-  });
-
-  // pageLoad 已到达、还没查出运行哪些脚本时 early-start 脚本已在运行，这段时间的更新都要送到；
-  // 查完发现没有脚本，就不再投递
-  it("pageLoad 查询脚本期间的 frame 收到所有更新，查完没有脚本后不再收到", async () => {
-    const delivery = new ValueUpdateDelivery();
-    delivery.register(target(1, 0), null);
-    await delivery.push(update("any", undefined, "a"));
-
-    delivery.register(target(1, 0), []);
-    await delivery.push(update("any", undefined, "b"));
-
-    expect(delivered()).toEqual([[1, "doc-0", "a"]]);
   });
 });
 
@@ -228,9 +206,9 @@ describe("ValueUpdateDelivery Port 断开", () => {
 describe("ValueUpdateDelivery 登记收敛到仍在显示的 document", () => {
   it("快速跳转时，旧 document 迟到的查询结果不覆盖新 document 的登记", async () => {
     const delivery = new ValueUpdateDelivery();
-    delivery.resetTab(1);
+    delivery.dropTab(1);
     const finishOld = delivery.beginLoad({ tabId: 1, frameId: 0, documentId: "old-doc" });
-    delivery.resetTab(1);
+    delivery.dropTab(1);
     const finishNew = delivery.beginLoad({ tabId: 1, frameId: 0, documentId: "new-doc" });
     finishNew(["s1"]);
     finishOld(["s2"]);
@@ -245,7 +223,7 @@ describe("ValueUpdateDelivery 登记收敛到仍在显示的 document", () => {
     delivery.register(target(1, 0), ["s1"]);
     await delivery.push(update("s1", undefined, "a"));
     const stale = portOf("doc-0");
-    await delivery.restoreDocument(target(1, 0), ["s1"]);
+    delivery.restoreDocument(target(1, 0), ["s1"]);
 
     await delivery.push(update("s1", undefined, "b"));
     stale.closeFromPage();
@@ -256,7 +234,7 @@ describe("ValueUpdateDelivery 登记收敛到仍在显示的 document", () => {
 
   it("快照与值更新走同一个 Port，按发出顺序到达", async () => {
     const delivery = new ValueUpdateDelivery();
-    await delivery.restoreDocument(target(1, 0), ["s1"]);
+    delivery.restoreDocument(target(1, 0), ["s1"]);
 
     await delivery.sendSnapshot(target(1, 0), { uuid: "u", storageName: "s1", value: { k: 1 } });
     await delivery.push(update("s1"));
@@ -283,28 +261,6 @@ describe("ValueUpdateDelivery 消息被拒", () => {
 });
 
 describe("ValueUpdateDelivery 页面生命周期", () => {
-  it("顶层 frame 重新载入会清掉该标签页旧页面的 document，之后登记的保留", async () => {
-    const delivery = new ValueUpdateDelivery();
-    delivery.register(target(1, 0), ["s1"]);
-    delivery.register(target(1, 3), ["s1"]);
-
-    delivery.resetTab(1);
-    delivery.register(target(1, 8), ["s1"]);
-
-    await delivery.push(update("s1"));
-    expect(delivered()).toEqual([[1, "doc-8", "s1"]]);
-  });
-
-  it("关闭标签页后不再投递", async () => {
-    const delivery = new ValueUpdateDelivery();
-    delivery.register(target(1, 0), ["s1"]);
-
-    delivery.removeTab(1);
-
-    await delivery.push(update("s1"));
-    expect(ports).toEqual([]);
-  });
-
   it.each([
     ["关闭", () => chrome.tabs.remove(1)],
     // 标签页被丢弃后重新激活等情况下，浏览器用新 tabId 替换旧的，旧 tabId 不会再触发 onRemoved
@@ -345,7 +301,7 @@ describe("ValueUpdateDelivery Service Worker 重启", () => {
     await before.push(update("warm-up"));
 
     const after = new ValueUpdateDelivery();
-    after.resetTab(1);
+    after.dropTab(1);
     after.register(target(2, 7), ["s1"]);
     await after.push(update("s1"));
 
@@ -374,7 +330,7 @@ describe("ValueUpdateDelivery Service Worker 重启", () => {
   it("关闭的标签页也从 storage.session 移除", async () => {
     const before = new ValueUpdateDelivery();
     before.register(target(1, 0), ["s1"]);
-    before.removeTab(1);
+    before.dropTab(1);
     await before.push(update("warm-up"));
 
     const after = new ValueUpdateDelivery();

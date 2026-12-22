@@ -1278,7 +1278,7 @@ export class RuntimeService {
       tabId !== undefined && tabId > 0 ? { tabId, frameId: frameId ?? 0, documentId: chromeSender.documentId } : null;
     // 必须在第一个 await 之前：新页面子 frame 的 pageLoad 可能先于顶层 frame 完成，
     // 若等顶层查完脚本再清，就会把它们一并清掉
-    if (target && !frameId) this.valueDelivery.resetTab(target.tabId);
+    if (target && !frameId) this.valueDelivery.dropTab(target.tabId);
     const finishLoad = target && this.valueDelivery.beginLoad(target);
     const res = await this.getScriptsForTab({ url, tabId, frameId, incognito });
     if (finishLoad) {
@@ -1318,23 +1318,23 @@ export class RuntimeService {
    * bfcache 期间的更新送不到页面，不补的话页面会一直停在旧值，并用旧值覆盖别处的写入。
    * 绝不能顺带重放脚本——脚本本来就还在页面里跑着。
    */
-  async pageShow(params: { storageNames?: string[]; uuids?: string[] } | undefined, sender: IGetSender) {
+  async pageShow({ storageNames, uuids }: { storageNames: string[]; uuids: string[] }, sender: IGetSender) {
     const chromeSender = sender.getSender();
     const url = chromeSender?.url;
     if (!url) return;
     const tabId = chromeSender.tab?.id;
     const target =
-      tabId !== undefined && tabId > 0 && params?.storageNames?.length
+      tabId !== undefined && tabId > 0 && storageNames.length
         ? { tabId, frameId: chromeSender.frameId ?? 0, documentId: chromeSender.documentId }
         : null;
     // 先登记再取值：登记之后保存的更新会推送，之前保存的已包含在补发的值里
-    if (target) this.valueDelivery.restoreDocument(target, params!.storageNames!);
+    if (target) this.valueDelivery.restoreDocument(target, storageNames);
     this.mq.emit<TPopupPageRestoreInfo>("popupPageRestored", {
       tabId: tabId || -1,
       frameId: chromeSender.frameId,
       url,
     });
-    if (target && params!.uuids?.length) await this.sendCurrentValues(target, params!.uuids);
+    if (target) await this.sendCurrentValues(target, uuids);
   }
 
   private async sendCurrentValues(target: ValueUpdateTarget, uuids: string[]) {

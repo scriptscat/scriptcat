@@ -611,21 +611,6 @@ describe("Server", () => {
 
       expect(serverMessageHandler).toHaveBeenCalledWith({ action: "test123", data: "hello from client" });
     });
-
-    it("应该在 enableConnect 为 false 时不处理连接", async () => {
-      const serverWithoutConnect = new Server("api", inboundMessage, false);
-      const mockHandler = vi.fn();
-
-      serverWithoutConnect.on("on-noconnect", mockHandler);
-
-      // 尝试连接应该不会触发处理器
-      await client.connect({
-        action: "api/on-noconnect",
-        data: {},
-      });
-
-      expect(mockHandler).not.toHaveBeenCalled();
-    });
   });
 
   describe("边界情况测试", () => {

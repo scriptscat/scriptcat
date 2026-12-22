@@ -1,19 +1,17 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import type { IGetSender, Server } from "@Packages/message/server";
 import type { MessageConnect, MessageSend, TMessage } from "@Packages/message/types";
 import type { CustomEventMessage } from "@Packages/message/custom_event_message";
 import ScriptingRuntime from "./scripting";
 import type { ValueUpdateDataEncoded } from "./types";
 
-type Handler = (data: any) => any;
-
-type ConnectHandler = (data: unknown, sender: IGetSender) => unknown;
+type Handler = (data: unknown, sender: IGetSender) => unknown;
 
 const createServer = () => {
-  const handlers = new Map<string, Handler & ConnectHandler>();
+  const handlers = new Map<string, Handler>();
   return {
     server: {
-      on: (name: string, fn: Handler & ConnectHandler) => handlers.set(name, fn),
+      on: (name: string, fn: Handler) => handlers.set(name, fn),
     } as unknown as Server,
     handlers,
   };
@@ -70,40 +68,23 @@ const loadedPage = {
 };
 
 describe("ScriptingRuntime 值更新投递", () => {
-  let storageListeners: Array<(changes: Record<string, chrome.storage.StorageChange>) => void>;
-  let originalOnChanged: unknown;
-
-  beforeEach(() => {
-    storageListeners = [];
-    originalOnChanged = (chrome.storage.local as any).onChanged;
-    (chrome.storage.local as any).onChanged = {
-      addListener: (fn: (typeof storageListeners)[number]) => storageListeners.push(fn),
-    };
-  });
-
-  afterEach(() => {
-    (chrome.storage.local as any).onChanged = originalOnChanged;
-  });
-
   // 每个页面的每个 frame 都有 scripting.js；若它监听 storage.local，任何一次 local 写入
   // （包括整包 value:*）的新旧值都会被序列化投递到所有 frame，见 #1834。
-  it("chrome.storage.local 的变化不会被转发给页面", async () => {
-    const { toContent, toInject } = setup();
-
-    for (const fn of storageListeners) {
-      fn({
-        valueUpdateDelivery: { newValue: { rId: "1", sendData: valueUpdate("s1") } },
-        "value:s1": { newValue: { data: { k: "v" } }, oldValue: { data: {} } },
-      });
+  it("不监听 chrome.storage.local 的变化", () => {
+    const local = chrome.storage.local as unknown as { onChanged: unknown };
+    const original = local.onChanged;
+    const addListener = vi.fn();
+    local.onChanged = { addListener };
+    try {
+      setup();
+    } finally {
+      local.onChanged = original;
     }
-    await Promise.resolve();
 
-    expect(storageListeners).toHaveLength(0);
-    expect(toContent.sendMessage).not.toHaveBeenCalled();
-    expect(toInject.sendMessage).not.toHaveBeenCalled();
+    expect(addListener).not.toHaveBeenCalled();
   });
 
-  it("pageLoad 之后，SW 经 Port 送来的更新按 storageName 只转发给运行它的一侧", async () => {
+  it("pageLoad 之后，SW 经 Port 送来的更新与快照按 storageName 只转发给运行它的一侧", async () => {
     const { runtime, ext, toContent, toInject } = setup(loadedPage);
     runtime.pageLoad();
     await vi.waitFor(() => expect(actionsOf(toInject.sendMessage)).toContain("inject/pageLoad"));
@@ -114,9 +95,11 @@ describe("ScriptingRuntime 值更新投递", () => {
     send(valueUpdate("page-store"));
     send(valueUpdate("other-store"));
     send(valueUpdate("content-store"));
+    send({ uuid: "a", storageName: "page-store", value: {} }, "runtime/valueSnapshot");
 
     expect(toInject.sendMessage.mock.calls.map(([msg]) => [msg.action, msg.data.storageName])).toEqual([
       ["inject/runtime/valueUpdate", "page-store"],
+      ["inject/runtime/valueSnapshot", "page-store"],
     ]);
     expect(toContent.sendMessage.mock.calls.map(([msg]) => [msg.action, msg.data.storageName])).toEqual([
       ["content/runtime/valueUpdate", "content-store"],
@@ -130,24 +113,6 @@ describe("ScriptingRuntime 值更新投递", () => {
 
     expect(actionsOf(toContent.sendMessage)).toEqual(["content/runtime/valueUpdate"]);
     expect(actionsOf(toInject.sendMessage)).toEqual(["inject/runtime/valueUpdate"]);
-  });
-});
-
-describe("ScriptingRuntime 值快照", () => {
-  it("值快照只转发给运行该脚本的一侧", async () => {
-    const { runtime, ext, toContent, toInject } = setup(loadedPage);
-    runtime.pageLoad();
-    await vi.waitFor(() => expect(actionsOf(toInject.sendMessage)).toContain("inject/pageLoad"));
-    toContent.sendMessage.mockClear();
-    toInject.sendMessage.mockClear();
-    const snapshot = { uuid: "a", storageName: "page-store", value: { k: 1 } };
-
-    connectFromServiceWorker(ext)(snapshot, "runtime/valueSnapshot");
-
-    expect(toInject.sendMessage.mock.calls.map(([msg]) => msg)).toEqual([
-      { action: "inject/runtime/valueSnapshot", data: snapshot },
-    ]);
-    expect(toContent.sendMessage).not.toHaveBeenCalled();
   });
 });
 

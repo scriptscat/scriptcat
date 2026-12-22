@@ -48,7 +48,7 @@ export class ValueUpdateDelivery {
         console.error("chrome.runtime.lastError in chrome.tabs.onRemoved:", lastError);
         return;
       }
-      this.removeTab(tabId);
+      this.dropTab(tabId);
     });
     // 标签页被丢弃等情况下浏览器会用新 tabId 替换原标签页，旧 tabId 不会再触发 onRemoved
     chrome.tabs.onReplaced.addListener((_addedTabId, removedTabId) => {
@@ -57,7 +57,7 @@ export class ValueUpdateDelivery {
         console.error("chrome.runtime.lastError in chrome.tabs.onReplaced:", lastError);
         return;
       }
-      this.removeTab(removedTabId);
+      this.dropTab(removedTabId);
     });
   }
 
@@ -107,15 +107,13 @@ export class ValueUpdateDelivery {
   }
 
   /**
-   * 顶层 frame 开始载入新页面：旧页面的 document 都已不在。
-   * 必须在 pageLoad 到达时同步调用，之后才到达的子 frame 登记才不会被一并清掉。
+   * 标签页关闭，或顶层 frame 开始载入新页面：原有的 document 都已不在。
+   * 后一种情况必须在 pageLoad 到达时同步调用，之后才到达的子 frame 登记才不会被一并清掉。
    */
-  resetTab(tabId: number) {
-    this.dropTab(tabId);
-  }
-
-  removeTab(tabId: number) {
-    this.dropTab(tabId);
+  dropTab(tabId: number) {
+    this.tabs.delete(tabId);
+    if (!this.restored) this.droppedBeforeRestore.add(tabId);
+    this.persist(tabId);
   }
 
   async push(data: ValueUpdateDataEncoded) {
@@ -163,11 +161,8 @@ export class ValueUpdateDelivery {
 
   private open(target: ValueUpdateTarget) {
     const key = portKey(target);
-    const options =
-      target.documentId === undefined
-        ? { frameId: target.frameId }
-        : { frameId: target.frameId, documentId: target.documentId };
-    const port = new ExtensionContentMessageSend(target.tabId, options).connect({ action: CONNECT_ACTION });
+    const { tabId, frameId, documentId } = target;
+    const port = new ExtensionContentMessageSend(tabId, { frameId, documentId }).connect({ action: CONNECT_ACTION });
     this.ports.set(key, port);
     port.then(
       (con) =>
@@ -180,11 +175,7 @@ export class ValueUpdateDelivery {
         }),
       (e) => {
         if (this.ports.get(key) === port) this.ports.delete(key);
-        this.logger.error(
-          "open value update port failed",
-          { tabId: target.tabId, frameId: target.frameId },
-          Logger.E(e)
-        );
+        this.logger.error("open value update port failed", { tabId, frameId }, Logger.E(e));
       }
     );
     return port;
@@ -198,12 +189,6 @@ export class ValueUpdateDelivery {
     frames.delete(target.frameId);
     if (frames.size === 0) this.tabs.delete(target.tabId);
     this.persist(target.tabId);
-  }
-
-  private dropTab(tabId: number) {
-    this.tabs.delete(tabId);
-    if (!this.restored) this.droppedBeforeRestore.add(tabId);
-    this.persist(tabId);
   }
 
   private restore() {

@@ -55,10 +55,7 @@ export default class ScriptingRuntime {
     // SW 有值更新要推时向本 document 打开的 Port，之后的每条消息带一个更新或一份值快照。
     // 断开（SW 被回收）时什么都不用做：下一次有更新，SW 会重新连过来
     this.extServer.on("runtime/valueUpdates", (_: undefined, sender: IGetSender) => {
-      sender.getConnect()!.onMessage((msg) => {
-        const action = msg.action === "runtime/valueSnapshot" ? msg.action : "runtime/valueUpdate";
-        this.forwardValue(action, msg.data as ValueUpdateDataEncoded | ValueSnapshot);
-      });
+      sender.getConnect()!.onMessage((msg) => this.forwardValue(msg.action!, msg.data));
     });
     this.server.on("logger", (data: Logger) => {
       LoggerCore.logger().log(data.level, data.message, data.label);

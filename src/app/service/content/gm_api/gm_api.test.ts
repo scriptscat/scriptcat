@@ -819,62 +819,52 @@ describe.concurrent("GM_value", () => {
     });
   });
 
+  const start = (body: string, sendMessage: ReturnType<typeof vi.fn>, value: Record<string, unknown> = {}) => {
+    const script = Object.assign({}, scriptRes, { value }) as ScriptLoadInfo;
+    script.metadata = {
+      ...script.metadata,
+      grant: ["GM.setValue", "GM.setValues", "GM_getValues", "GM_addValueChangeListener"],
+    };
+    script.code = body;
+    const exec = new ExecScript(script, {
+      envPrefix: "scripting",
+      message: { sendMessage } as unknown as Message,
+      contentMsg: undefined as any,
+      code: nilFn,
+      envInfo,
+    });
+    exec.scriptFunc = compileScript(compileScriptCode(script));
+    return { exec, ret: exec.exec() as Promise<unknown> };
+  };
+
   // 不属于任何标签页的 frame（如扩展页面里内嵌的网页）SW 无法连过去投递，把本次更新随应答带回；
   // 否则 GM.setValue 的 Promise 永远等不到回执
-  it.concurrent.each(["GM.setValue", "GM.setValues"])(
+  it.concurrent.each([`GM.setValue("k", "v")`, `GM.setValues({ k: "v" })`])(
     "%s 的应答带回本次更新时，Promise 完成并触发本脚本的监听",
-    async (api) => {
-      const script = Object.assign({}, scriptRes, { value: {} }) as ScriptLoadInfo;
-      script.metadata = { ...script.metadata, grant: [api, "GM_addValueChangeListener"] };
-      const call = api === "GM.setValue" ? `GM.setValue("k", "v")` : `GM.setValues({ k: "v" })`;
-      script.code = `
-    const changes = [];
-    GM_addValueChangeListener("k", (name, oldValue, newValue, remote) => changes.push([name, oldValue, newValue, remote]));
-    await ${call};
-    return changes;
-    `;
-      const mockSendMessage = vi
-        .fn()
-        .mockImplementation(async (msg: { data: { params: [string]; runFlag: string } }) => ({
+    async (call) => {
+      const { ret } = start(
+        `const changes = [];
+        GM_addValueChangeListener("k", (...args) => changes.push(args.slice(0, 4)));
+        await ${call};
+        return changes;`,
+        vi.fn().mockImplementation(async (msg: { data: { uuid: string; params: [string]; runFlag: string } }) => ({
           code: 0,
           data: {
             id: msg.data.params[0],
             entries: [["k", encodeRValue("v"), encodeRValue(undefined)]],
-            uuid: script.uuid,
-            storageName: script.uuid,
+            uuid: msg.data.uuid,
+            storageName: msg.data.uuid,
             sender: { runFlag: msg.data.runFlag, tabId: -1 },
             valueUpdated: true,
           },
-        }));
-      const exec = new ExecScript(script, {
-        envPrefix: "scripting",
-        message: { sendMessage: mockSendMessage } as unknown as Message,
-        contentMsg: undefined as any,
-        code: nilFn,
-        envInfo,
-      });
-      exec.scriptFunc = compileScript(compileScriptCode(script));
+        }))
+      );
 
-      await expect(exec.exec()).resolves.toEqual([["k", undefined, "v", false]]);
+      await expect(ret).resolves.toEqual([["k", undefined, "v", false]]);
     }
   );
 
   describe.concurrent("bfcache 还原后的收敛", () => {
-    const start = (body: string, sendMessage: ReturnType<typeof vi.fn>, value: Record<string, unknown> = {}) => {
-      const script = Object.assign({}, scriptRes, { value }) as ScriptLoadInfo;
-      script.metadata = { ...script.metadata, grant: ["GM.setValue", "GM_getValues", "GM_addValueChangeListener"] };
-      script.code = body;
-      const exec = new ExecScript(script, {
-        envPrefix: "scripting",
-        message: { sendMessage } as unknown as Message,
-        contentMsg: undefined as any,
-        code: nilFn,
-        envInfo,
-      });
-      exec.scriptFunc = compileScript(compileScriptCode(script));
-      return { exec, ret: exec.exec() as Promise<unknown> };
-    };
-
     it.concurrent("快照只对有变化的 key 更新缓存并触发监听", async () => {
       const { exec, ret } = start(
         `const changes = [];

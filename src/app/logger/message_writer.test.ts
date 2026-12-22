@@ -8,7 +8,7 @@ describe("MessageWriter 页面日志路由", () => {
   it("页面调用方应将日志发送到 service worker 的 logger 处理器", () => {
     const message = new MockMessage(new EventEmitter());
     const handler = vi.fn();
-    const server = new Server("serviceWorker", message, false);
+    const server = new Server("serviceWorker", message);
     server.on("logger", handler);
     const writer = MessageWriter.serviceWorker(message);
 
