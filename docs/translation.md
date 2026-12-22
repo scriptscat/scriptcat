@@ -3,10 +3,10 @@
 > **开始任何翻译之前，先读本文件。**
 > 凡是新增或修改本地化内容（`src/locales/<locale>/` 下按命名空间拆分的 `*.json` 文件、对应语言的文档、界面文案、测试快照），都必须先阅读本指南，并遵循对应语言的术语规范文件。
 
-本目录是 ScriptCat 翻译 / 本地化的单一信息源：
+ScriptCat 翻译 / 本地化的单一信息源由两部分组成：
 
 - **本文件** —— 通用的术语与本地化修改规则、翻译工作流、提示词。
-- **`terminology-<locale>.md`** —— 各语言地区（locale）的术语与界面文案规范，由译者按目标语言的自然表达编写。
+- **`references/terminology-<locale>.md`** —— 各语言地区（locale）的术语与界面文案规范，由译者按目标语言的自然表达编写。
 
 ## 适用范围
 
@@ -18,6 +18,7 @@
 凡是新增或修改某个语言地区（locale）的内容，必须先读取并遵循对应的术语规范文件 `docs/references/terminology-<locale>.md`（每个 locale 必需，由 `pnpm run check:i18n` 强制校验）。例如，修改 Traditional Chinese / 繁体中文（zh-TW）时，必须遵循 `docs/references/terminology-zh-TW.md`。
 
 - 遵循目标语言地区的自然表达和产品界面惯用语，不可仅做文字或字形的机械转换。
+- 术语规范记录产品现有文案的写法。两者不一致时以已发布文案为准，更新术语规范；要改文案则单独提交。
 - 对应术语规范文件中标注为固定保留的术语，或明确限定在当前同类 UI 场景中的修正规则，必须遵循。
 - 不要把某个界面文案的修正扩大成该词在所有上下文中的禁用规则；对于需要结合语境判断的项目，不得机械式全局替换，应根据功能语境与原文含义选择用词。
 - 保留 i18next placeholder、程序标识符、HTML/React 标记和既有功能行为。
@@ -68,17 +69,14 @@ resources 解析对应 key 是否存在；动态/插值 key、`defaultValue` 内
 将 React 文件中的中文提取为 i18next key 时使用：
 
 ```md
-你是一个翻译专家，使用 react-i18next 做为翻译框架，我需要你帮助我翻译这个 React 文件中的中文，首先你需要提取文件中的中文部分，生成一个合适的 key，使用蛇形命名，添加到 src/locales/zh-CN/ 下对应命名空间的 json 文件中（如 common.json、script.json），注意非 common 命名空间的 key 在代码中需带 `ns:` 前缀，然后使用 `useTranslation` 替换原有中文，如果有参数你可以使用 i18next 的格式，不需要处理其他语言，不要做多余的事情
+你是一个翻译专家，使用 react-i18next 做为翻译框架，我需要你帮助我翻译这个 React 文件中的中文，首先你需要提取文件中的中文部分，生成一个合适的 key，使用蛇形命名，添加到 src/locales/ 下每个 locale 对应命名空间的 json 文件中（如 common.json、script.json；各语言译文遵循 docs/references/terminology-<locale>.md），注意非 common 命名空间的 key 在代码中需带 `ns:` 前缀，然后使用 `useTranslation` 替换原有中文，如果有参数你可以使用 i18next 的格式，完成后运行 pnpm run check:i18n，不要做多余的事情
 ```
 
 ## 完成前检查清单 / Checklist
 
-1. 确认目标 locale，并已阅读本指南与对应的 `terminology-<locale>.md`（如存在）。
-2. 使用目标语言的自然表达；对同一 ScriptCat 概念使用规范中的固定术语，不要基于相近措辞合并不同的脚本类型。
-3. 对需结合语境的术语，先核对实际功能、控件类型与上下文文案再决定用词。
-4. 保留 i18next 插值、程序标识符、HTML/React 标记、URL 与元数据标识符（`@match`、`@require` 等）。
-5. 完成后复查本次修改，确认符合对应术语规范，并检查命名一致性、名词/动词混用等问题。
-6. 运行 `pnpm run check:i18n`（或 `pnpm lint`，已内含此检查），确认没有遗漏或多余的翻译 key。
+1. 逐条对照上文[术语与本地化修改规则](#术语与本地化修改规则)和目标 locale 的术语规范。
+2. 对需结合语境的术语，先核对实际功能、控件类型与上下文文案再决定用词，并检查命名一致性、名词/动词混用。
+3. 运行 `pnpm run check:i18n`（或 `pnpm lint`，已内含此检查），确认没有遗漏或多余的翻译 key。
 
 ## 机械检查：遗漏翻译 / Mechanical check: missing translations
 
@@ -89,8 +87,8 @@ resources 解析对应 key 是否存在；动态/插值 key、`defaultValue` 内
 - `src/locales/<locale>/index.ts` 是否（以真实的 `export ... from "./<ns>.json"` 语句，而非文本匹配）导出了 `en-US` 拥有的全部命名空间。
 - `src/assets/_locales/<chrome-locale>/messages.json`（`chrome.i18n` 语言文件，见上文"翻译工作流"一节）是否与 `en/messages.json` 的 key 一致；**`src/locales/` 下的每一个 locale 都必须有对应的 `_locales` 目录**，缺失会导致检查失败。
 - `docs/references/terminology-<locale>.md` 是否存在：**`src/locales/` 下的每一个 locale 都必须有对应的术语规范文件**，缺失会导致检查失败——不允许新增或修改某个 locale 却不提交其 `terminology-<locale>.md`。
-- `src/pkg/utils/monaco-editor/langs/`（或历史上未拆分时的单文件 `langs.ts`）中 `editorLangs`（编辑器悬浮提示、脚本头字段提示等）的 key 是否与 `en-US` 一致；**`src/locales/` 下的每一个 locale 都必须有对应的 `editorLangs` 条目**，缺失或 key 集合不一致都会导致检查失败。
+- `src/pkg/utils/monaco-editor/langs/` 中 `editorLangs`（编辑器悬浮提示、脚本头字段提示等）的 key 是否与 `en-US` 一致；**`src/locales/` 下的每一个 locale 都必须有对应的 `editorLangs` 条目**，缺失或 key 集合不一致都会导致检查失败。
 
 这个脚本无法判断翻译措辞是否准确、是否符合术语规范——那部分仍需人工审阅并遵循本文件与对应的 `terminology-<locale>.md`；它只保证不会有 key、注册项或术语规范文件被整段遗漏。检查本身是 fail-closed 的：任何它无法静态解析的结构（`spread`、计算属性、`satisfies`、语法错误、循环引用等）都会报错，而不会被静默放行。
 
-提交时机上，`git commit` 触发的 `.husky/pre-commit` 校验的是 **Git 暂存区（`git add` 之后的内容）**，不是工作区当前文件——`pnpm lint` / `pnpm run check:i18n` 手动运行时校验的才是工作区文件。
+提交时机上，`.husky/pre-commit` 只在暂存了 `src/locales/` 或 `src/assets/_locales/` 下的 `*.json` 时运行该检查，校验的是 **Git 暂存区（`git add` 之后的内容）**，不是工作区当前文件——`pnpm lint` / `pnpm run check:i18n` 手动运行时校验的才是工作区文件。

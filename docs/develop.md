@@ -16,7 +16,7 @@ pnpm run build            # production Rspack build
 pnpm run pack             # package the extension (requires dist/scriptcat.pem)
 
 pnpm test                 # all tests (Vitest)
-pnpm test -- --run path/to/file.test.ts   # single test file
+pnpm exec vitest run --no-coverage path/to/file.test.ts   # single test file
 pnpm run coverage
 pnpm run typecheck        # tsc --noEmit
 
@@ -45,7 +45,7 @@ are staged, and also runs `pnpm run test:ci` when committing on `main` or `relea
 `issues/new?...` query params keyed by **field id**, so renaming or deleting an id silently breaks every link
 using it — including links already shipped in installed builds, which keep sending the old param name.
 
-After `pnpm run dev`, load `dist/ext` as an unpacked extension. The browser hot-reloads page changes, but edits to `manifest.json`, `service_worker`, `offscreen`, or `sandbox` require reloading the extension.
+After `pnpm run dev`, load `dist/ext` as an unpacked extension. There is no hot reload: after a rebuild, refresh the page to pick up page changes. Edits to `manifest.json`, `service_worker`, `offscreen`, or `sandbox` require reloading the extension.
 
 ### External Access (`external_access/` subsystem)
 
@@ -67,6 +67,15 @@ directory. ScriptCat consumes generated artifacts under
 ## Project Structure & Module Organization
 
 Core entry points live in `src` (`service_worker.ts`, `content.ts`, `inject.ts`, `offscreen.ts`, `sandbox.ts`). UI pages are in `src/pages`, with shared UI in `src/pages/components` and state in `src/pages/store`. Reusable domain code is in `src/pkg`; app services are in `src/app`; templates are in `src/template`; assets and translations are in `src/assets` and `src/locales`. Workspace packages live in `packages`, including browser mocks and filesystem adapters. Unit tests are colocated as `*.test.ts`/`*.test.tsx` or placed in `tests`; E2E specs are in `e2e`.
+
+### Tracing a change and its open decisions
+
+For an unfamiliar area, trace a caller through the implementation to the test or document that defines its
+expected result.
+
+When a decision needs authority beyond the task, name who decides, what they must decide and what stays
+unchanged until then, and continue the independent work. For example, you can reproduce a sync conflict and
+preserve both versions while the owner decides which version should win.
 
 ### Path Aliases
 
@@ -136,6 +145,7 @@ misused as void callbacks. These need type information, so they are *not* part o
 A comment must tell the reader something the code cannot: an invariant, a race condition, a workaround for a specific constraint, or why something looks wrong but is correct. If deleting it would cost a future reader nothing, delete it.
 
 - **No ephemeral review labels; permanent issue/PR references are allowed when useful.** Never write review-round or audit identifiers that only made sense inside a now-gone conversation, such as `finding 5`, `round 2 fix`, or `【finding N 回归】`. A permanent issue or PR reference that is accessible to the intended maintainers can be useful, for example: `// regression test for #1234: 附件在会话删除重建后被误删`. Apply the same test to every reference: will it still help a future reader who has no memory of the conversation that added it? A relevant, accessible issue or PR usually passes; a private review label never does. In all cases, state the invariant or behavior in words first, such as `确认读失败不代表写入未落盘，只是无法证实`. The reference supplements the explanation; it does not replace it.
+- **Make a temporary workaround recognizable where it runs.** State the constraint, the remaining limitation and the condition that would allow its removal.
 - **Do not restate the next line.** A comment above code must add information the code does not already convey. Do not write `// 继续循环` above `continue;` or `// send done event` above `sendEvent({ type: "done" })`. If the comment adds no meaning beyond the code below it, delete it.
 - **Do not duplicate enclosing documentation.** If a function, class, or module doc comment already explains a behavior, do not repeat the same fact inside the implementation. State each fact once, in the place that owns it.
 - **Keep comments attached to the code they describe.** When code is moved, replaced, reordered, or deleted, move, update, or delete its comments as well. A comment that no longer describes what actually runs is worse than no comment. Check this explicitly whenever a diff changes existing code, not only when it adds new code.

@@ -27,7 +27,8 @@ Page shells are height-locked to the viewport (`TopBar + scroll container + Acti
 than the visible area while the toolbar is showing, and because the shell scrolls internally the document
 itself can't scroll, leaving `BottomTabBar` / ActionBar unreachable below the fold (issue #1555).
 
-The full-page entries (`options` / `install` / `import` / `batchupdate` / `confirm`) additionally declare
+The full-page entries (`options` / `install` / `import` / `batchupdate` / `confirm` /
+`external_access_confirm`) additionally declare
 `interactive-widget=resizes-content` in their `<meta name="viewport">`: the default `resizes-visual` shrinks
 only the visual viewport when the on-screen keyboard opens, leaving a `dvh` shell (and the editor toolbar under
 it) hidden behind the keyboard. `resizes-content` shrinks the layout viewport instead, so the shell reflows
@@ -51,7 +52,7 @@ Long pages (settings / tools) use scroll-spy: scrolling the content highlights t
 
 ### Layering (z-index)
 
-Stacking only works if everyone agrees on the order. Use **this fixed ladder** — don't invent magic numbers (`z-[1000]` / `z-[200]` have leaked in; they're bugs waiting to happen). Pick the lowest layer that works:
+Stacking only works if everyone agrees on the order. Use **this fixed ladder** — don't invent magic numbers such as `z-[1000]`. Pick the lowest layer that works:
 
 | Layer | Class | What lives here |
 | --- | --- | --- |
@@ -66,6 +67,35 @@ Stacking only works if everyone agrees on the order. Use **this fixed ladder** �
 ### Long lists
 
 Script list and Logger can hold thousands of rows. Keep large lists responsive: **page or windowed-render** rather than mounting every row, and never block first paint on the full set — show the skeleton/shell ([state patterns](#state-patterns)) while the list streams in. Don't introduce a virtualization lib unprompted; if a list is bounded (settings, permissions) plain rendering is fine.
+
+### Sortable lists and drag handles
+
+A refresh can change a row's data without changing the order, and a reorder can change positions without
+changing any data. Handle the two separately.
+
+- **Keep dnd-kit inputs stable.** Sensor options, modifiers and callbacks keep their references while their inputs
+  are unchanged. So does the ID array given to `SortableContext`, even if the parent replaces the records. When
+  comparing sequences by key, use an unambiguous one: `["a,b", "c"]` and `["a", "b,c"]` both give `a,b,c` with
+  `join(",")`.
+- **Use the default shallow comparison for memoized rows** and pass changed data immutably. A comparison that
+  skips props can leave labels, selection, disabled states or event handlers stale.
+- **When the whole list cannot be reordered, render plain rows** without `DndContext`, `SortableContext` or
+  per-item sortable hooks. Keep the hooks in a sortable wrapper.
+- **Attach drag listeners and keyboard semantics to the handle**, so row actions stay usable independently.
+  Announce the item and position in the user's language, and restore the original order on cancellation.
+
+Check an unchanged refresh, a single changed item and a real reorder separately. Exercise keyboard pickup,
+movement, drop and cancel, plus touch scrolling and adjacent controls where supported.
+
+Follow the Network Rules [table](../../src/pages/options/routes/Tools/NetworkRules/RuleTable.tsx) and
+[cards](../../src/pages/options/routes/Tools/NetworkRules/RuleCards.tsx). Their
+[row cost test](../../src/pages/options/routes/Tools/NetworkRules/RowRenderCost.test.tsx) covers only the
+drag-disabled path; the
+[interaction tests](../../src/pages/options/routes/Tools/NetworkRules/DragAccessibility.test.tsx) cover the
+handles and announcements. The script list
+([desktop](../../src/pages/options/routes/ScriptList/ScriptTable.tsx),
+[mobile](../../src/pages/options/routes/ScriptList/ScriptRowsMobile.tsx)) does not yet follow the stable-input and
+handle-semantics rules, so do not copy its drag wiring.
 
 ### Text expansion (i18n)
 
@@ -189,16 +219,17 @@ Friendly UX includes users on keyboards, screen readers, low vision, and motion 
 
 ### Contrast
 
-- **Target WCAG AA:** ≥ 4.5:1 for normal text, ≥ 3:1 for large text (≥ 18.66px bold / 24px) and for meaningful UI/icon edges. The tokens are tuned to this — `foreground`, `fg-secondary`, and the `*-fg` badge pairs pass comfortably.
-- **`muted-foreground` is the edge case.** It's AA-tuned (light `#767676` ≈ 4.5:1 on `card`/`background`) but only *just* — keep it for secondary/large/descriptive text, and use `foreground` or `fg-secondary` for anything dense or critical. On a `muted`/`secondary` fill its contrast drops further, so don't stack small `muted-foreground` text on a `muted` background.
+- **Target WCAG AA:** ≥ 4.5:1 for normal text, ≥ 3:1 for large text (≥ 18.66px bold / 24px) and for meaningful UI/icon edges. `foreground` and `fg-secondary` pass. In light mode two badge pairs fall short of 4.5:1: `success-fg` on `success-bg` (4.19) and `warning-fg` on `warning-bg` (3.52). Don't use them for text that must be readable on its own.
+- **`muted-foreground` is the edge case.** In light mode it reaches 4.54:1 on `card` and 4.35:1 on `background` — keep it for secondary/large/descriptive text, and use `foreground` or `fg-secondary` for anything dense or critical. On a `muted`/`secondary` fill its contrast drops further, so don't stack small `muted-foreground` text on a `muted` background.
 - **Never encode meaning in color alone** (Principle 3 is about *adding* meaning, not replacing the label). Pair every status color with text/icon/shape — a red dot also says "Error", an enabled row also shows a label, a selected item also has a non-color cue.
 
 ### Focus visibility
 
-The base layer in [`src/index.css`](../../src/index.css) intentionally **removes the native `outline`** on `button` / `a` / `[role="button"]` and relies on shadcn's `focus-visible:ring-ring/50` box-shadow ring instead (so programmatic refocus after a Radix layer closes doesn't flash an outline). The cost: **any custom interactive element you build has no visible keyboard focus unless you add the ring yourself.** So:
+The base layer in [`src/index.css`](../../src/index.css) removes the outline only for non-keyboard focus, and gives every
+`button` and `[role="button"]` a `ring-2 ring-ring/50` on `:focus-visible`. Links keep the browser outline.
 
-- Every custom clickable (a `div`/`span` with `onClick`, a bespoke card action) must add `focus-visible:ring-2 focus-visible:ring-ring/50` (and be reachable — real `<button>`/`<a>`, or `tabIndex={0}` + key handlers).
-- Don't re-disable focus styling to "clean up" a layout; the ring is the only focus signal there is.
+- Any other custom clickable (a `div`/`span` with `onClick`, a bespoke card action) must add `focus-visible:ring-2 focus-visible:ring-ring/50` (and be reachable — real `<button>`/`<a>`, or `tabIndex={0}` + key handlers).
+- Don't re-disable focus styling to "clean up" a layout.
 
 ### Keyboard & screen readers
 
@@ -209,11 +240,7 @@ The base layer in [`src/index.css`](../../src/index.css) intentionally **removes
 
 ### Touch targets
 
-The shared `Button` tops out at `h-9` (36px) and the compact sizes (`xs`/`icon-xs` = 24px) are **below the ~44px comfortable-touch minimum**. On the mobile shell, primary tap actions should use `default`/`icon` (or larger) and avoid `xs`. When a control must stay visually small, **expand the hit area** (extra padding, or a `::before` overlay) rather than shrinking the tap zone — and keep tappable items spaced so neighbors aren't mis-hit.
-
-### Reduced motion
-
-A global `@media (prefers-reduced-motion: reduce)` reset ([motion](#motion)) honors the system preference for all shared CSS animations/transitions. Keep new motion on the shared utilities so it inherits that; don't bypass it with JS tweens.
+Every shared `Button` size is **below the ~44px comfortable-touch minimum**: `lg`/`icon-lg` are 40px, `default`/`icon` 36px, `xs`/`icon-xs` 24px. On the mobile shell, use `lg`/`icon-lg` for primary tap actions and avoid `xs`. When a control must stay visually small, **expand the hit area** (extra padding, or a `::before` overlay) rather than shrinking the tap zone — and keep tappable items spaced so neighbors aren't mis-hit.
 
 ### Accessibility checklist
 

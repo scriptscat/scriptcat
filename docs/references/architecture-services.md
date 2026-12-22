@@ -62,7 +62,8 @@ class ScriptService {
 
   init() {
     this.group.on("getAllScripts", this.getAllScripts.bind(this));
-    this.group.on("install", this.installScript.bind(this));
+    // IGetSender arrives as a second argument; bind() would leak it into installScript's `options`
+    this.group.on("install", (param: TScriptInstallParam) => this.installScript(param));
     this.group.on("enable", this.enableScript.bind(this));
     // … many more handlers
   }
@@ -80,6 +81,15 @@ The snippet is trimmed: real constructors also `new` things internally and do se
   logger + `enableCache()` in the constructor body.
 - [`SubscribeService`](../../src/app/service/service_worker/subscribe.ts) — self-constructs `SubscribeDAO`
   *and* `ScriptDAO`, alongside injected `Group`, `mq`, and `ScriptService`.
+
+**Choose dependencies by what the consumer does.** Reuse an existing interface such as `IMessageQueue` when it
+fits. When a service needs only a few operations from a much larger dependency, declare those operations at the
+consumer boundary and pass the existing instance directly. For example,
+[`ExternalAccessScriptMutator`](../../src/app/service/service_worker/external_access/approval.ts) exposes only
+the script mutations the approval service needs. The narrower type does not enforce when they run; the approval
+check still belongs to the caller.
+
+A consumer that stops releases its own subscriptions, not the shared service, cache or connection behind them.
 
 **Same DAO type does not imply the same instance.** `ScriptService` and `SubscribeService` each build their own
 `SubscribeDAO`, and `SubscribeService` builds its own `ScriptDAO` instead of reusing the one the manager passes
@@ -131,12 +141,8 @@ it mirrors `ServiceWorkerManager`.
 
 ### Agent composition is different — by design
 
-The Agent subsystem's sub-services (`ChatService`, `AgentTaskService`, `SkillService`, `AgentModelService`,
-`MCPService`, … — see [`architecture-agent.md`](./architecture-agent.md)) are composed by `AgentService`
-instead of each independently owning a `Group`, and each takes only the narrower interface it actually needs
-(e.g. `AgentModelService` takes a `Group` and its own `AgentModelRepo`; `SubAgentService` takes a small
-`SubAgentOrchestrator` interface). When adding to the Agent subsystem, follow the nearest existing sub-service
-rather than a context service's constructor shape.
+`AgentService` composes the Agent sub-services, and each takes only the narrow interface it needs instead of
+owning a `Group` ([`architecture-agent.md`](./architecture-agent.md#service-worker-composition)).
 
 ## Adding a service
 

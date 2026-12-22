@@ -42,10 +42,11 @@ with permission checks before they run.
 ```
 userscript GM_xmlhttpRequest(details)            // inject realm
    └─ content/gm_api/gm_xhr.ts                    // client: resolve url/data, open a MessageConnect
-        └─ ExtensionMessage "GM_xmlhttpRequest"   // → service worker
-             └─ service_worker/gm_api/gm_api.ts   // @PermissionVerify.API gate
-                  ├─ buildDNRRule(...)            // declarativeNetRequest: spoof headers/referer
-                  └─ fetch/XHR strategy           // real cross-origin request
+        └─ CustomEventMessage → scripting         // page-side bridge
+             └─ ExtensionMessage "runtime/gmApi"  // → service worker
+                  └─ service_worker/gm_api/gm_api.ts   // @PermissionVerify.API gate
+                       ├─ buildDNRRule(...)       // declarativeNetRequest: spoof headers/referer
+                       └─ fetch/XHR strategy      // real cross-origin request
         ◄─ streamed chunks over the MessageConnect
    ◄─ response object reassembled → details.onload(resp)
 ```

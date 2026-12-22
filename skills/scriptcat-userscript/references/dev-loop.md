@@ -21,12 +21,12 @@ ScriptCat not connected: the user enables external access in ScriptCat and pairs
 `sctl connect`. No browser online: page checks are unavailable; you can still install, and the user verifies by
 hand. Do not start `sctl serve` yourself.
 
-## Every write waits for the user
+## Writes wait for the user by default
 
 `install`, `edit`, `enable`, `disable`, `delete` and the first source read open an approval page in the browser
 and block until the user decides (exit 1 = rejected, 2 = timed out or cancelled). Tell the user to look at the
-browser each time; do not retry in a loop. ScriptCat's approval page can allow the rest of the session, which
-makes iteration much smoother — mention it once.
+browser each time; do not retry in a loop. The approval page can allow the same kind of operation on that
+script for the rest of the session, which makes iteration much smoother — mention it once.
 
 ## Scout the page before writing
 
@@ -64,6 +64,9 @@ sctl page eval 'el => el.outerHTML' e5 --tab $TAB               # inspect one el
 ```sh
 sctl install ./my-script.user.js -o json   # → {"uuid": "...", "name": "...", "enabled": true}
 ```
+
+A first install of a background or scheduled script is off unless the user turns on the switch on the install page. If
+`enabled` is `false`, run `sctl enable <uuid>`.
 
 Keep the `uuid`; every later command needs it. `sctl get <uuid> -o json` shows the parsed metadata — check
 that `type` is what you meant (`normal` for page scripts) and that the grants and matches came through.

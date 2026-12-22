@@ -14,10 +14,11 @@
 - [`references/design-components.md`](./references/design-components.md) — component palette, variants,
   selection guidance.
 - [`references/design-patterns.md`](./references/design-patterns.md) — layout shell, responsive patterns,
+  [sortable lists and drag handles](./references/design-patterns.md#sortable-lists-and-drag-handles),
   layering (z-index), motion, state patterns, accessibility.
 
 The hard rules behind all of it (no hard-coded colors, hover via pseudo-classes, `cn()` / CVA / `lucide`) are
-owned by [`develop.md` § UI](./develop.md#ui) — linked from here, never restated.
+owned by [`develop.md` § UI](./develop.md#ui).
 
 ---
 
@@ -33,7 +34,7 @@ Every UI change must satisfy all of these. They are the bar for "friendly, consi
 - **Reuse components before building new ones.** Default to the shadcn primitives in `src/pages/components/ui/` ([components](./references/design-components.md)); icons come from `lucide-react` only — don't hand-roll a control that already exists. Beyond primitives, search the existing pages for a composed block (card row, identity header, permission card, state screen…) that already does what you need and reuse it. When the same block appears in two or more places, extract one shared component instead of copy-pasting — keep one implementation per concept so behavior and styling stay consistent and a fix lands everywhere at once.
 - **Keep motion restrained.** Enter/leave in `150–250ms`, `ease-out`; reuse the existing `@utility` animations rather than inlining `@keyframes`; prefer `transition-colors` over `transition-all` ([motion](./references/design-patterns.md#motion)).
 - **No silent operations.** Every async flow surfaces loading / empty / error / success (and progress for long-running work). The user must always know whether their action worked ([state patterns](./references/design-patterns.md#state-patterns)).
-- **Don't introduce new colors or fonts ad hoc.** New color → add a token in `src/index.css` (with both light and dark values) and document it here. New font → add a `--font-*` token; don't reference an unconfigured family.
+- **Don't introduce new fonts ad hoc.** New font → add a `--font-*` token; don't reference an unconfigured family.
 
 ---
 
@@ -81,8 +82,6 @@ setTheme("auto"); // "auto" follows the system theme and updates on change
 <div className="bg-white text-[#1a1a1a] border-[#e5e5e5]">…</div>
 ```
 
-**Every UI change must hold up in both themes.** Verify on real light and dark — don't ship after checking only one.
-
 ---
 
 ## Typography & Radius
@@ -105,9 +104,9 @@ setTheme("auto"); // "auto" follows the system theme and updates on change
 | class | Value | Typical use |
 | --- | --- | --- |
 | `rounded-sm` | 4px | Small tags, compact controls |
-| `rounded-md` | 6px | Buttons, inputs (`Button` defaults to `rounded-md`) |
-| `rounded-lg` | 8px | Cards, panels |
-| `rounded-xl` | 12px | Large cards, dialogs, emphasized containers |
+| `rounded-md` | 6px | Buttons, inputs, anchored floating layers (`Popover`, `Select`, `DropdownMenu`) |
+| `rounded-lg` | 8px | Panels, `Dialog`, `AlertDialog` |
+| `rounded-xl` | 12px | `Card` and other emphasized containers |
 
 ### Spacing & width rhythm
 

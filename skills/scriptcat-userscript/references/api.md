@@ -4,8 +4,8 @@ Everything ScriptCat implements, by grant. Exact signatures: `scriptcat.d.ts` (`
 repository, or <https://raw.githubusercontent.com/scriptscat/scriptcat/main/src/types/scriptcat.d.ts>). A grant
 that is not listed here does nothing in ScriptCat.
 
-`@grant GM_foo` also exposes `GM.foo` (and the reverse) when the rest of the name is identical, case included. `GM.*` variants return Promises; prefer them in new
-code and `await` them. `GM_info` needs no grant; `unsafeWindow` needs none either but does not exist under
+`@grant GM_foo` also exposes `GM.foo` (and the reverse) when the rest of the name is identical, case included.
+Use the `GM.*` variant when you need to `await` completion. `GM_info` needs no grant; `unsafeWindow` needs none either but does not exist under
 `@grant none`. A script with no `@grant` line at all still runs in the sandbox (unlike Tampermonkey).
 
 ## Storage
@@ -22,34 +22,33 @@ code and `await` them. `GM_info` needs no grant; `unsafeWindow` needs none eithe
 |---|---|
 | `GM_xmlhttpRequest` / `GM.xmlHttpRequest` (two separate grants) | Cross-origin, bypasses CSP, can set `user-agent`, `origin`, `referer`, `cookie`, `host`. A host outside `@connect` (other than exactly the page's own host) is **refused** when the script has any `@connect` line, unless the user allowed that host before; only a script with no `@connect` at all asks the user. `anonymous: true` with `cookie` sends only that cookie. `responseType: "stream"` is basic. `redirect` replaces the old `maxRedirects` |
 | `GM_download` | Returns a handle with `abort()`. **Differs from Tampermonkey:** the default `native` mode checks `@connect`, but an undeclared host always asks the user rather than being refused; `downloadMode: "browser"` does not. A blob URL downloads directly — background scripts can produce files this way |
-| `GM_cookie` (`GM.cookie.list/set/delete`) | Requires `@connect <host>` (otherwise it throws) and user approval. Uses the cookie store of the window the script runs in (normal or incognito). `sameSite` unsupported |
-| `CAT_fetchBlob(url)` | Fetch a blob URL into a `Blob` (pairs with stream responses) |
-| `CAT_createBlobUrl(blob)` | Blob URL whose lifetime ScriptCat manages |
-| `CAT_fetchDocument(url)` | Fetch and parse a URL into a `Document` |
-| `CAT_fileStorage(action, details)` | `list` / `upload` / `download` / `delete` / `config` on the cloud storage the user configured in ScriptCat; files live under `app/<script uuid>/` unless `baseDir` is set |
+| `GM_cookie` (`GM.cookie.list/set/delete`) | Needs `@connect <host>` (except for exactly the page's own host, or a host the user allowed before) and user approval. When refused, `GM.cookie` rejects and `GM_cookie` passes the error as the callback's second argument. Uses the cookie store of the window the script runs in (normal or incognito). `set` accepts `sameSite`; `list` cannot filter by it |
+| `CAT_fetchBlob(url)` | Fetch a blob URL into a `Blob` (pairs with stream responses). Not in background scripts |
+| `CAT_createBlobUrl(blob)` | Same as `URL.createObjectURL`; revoke it yourself when done |
+| `CAT_fetchDocument(url)` | Fetch and parse a URL into a `Document`. Not in background scripts |
+| `CAT_fileStorage(action, details)` | `list` / `upload` / `download` / `delete` / `config` on the cloud storage the user configured in ScriptCat; files live under `app/<script uuid>/` unless `baseDir` is set. `download` does not deliver its result in background scripts |
 | `GM_getResourceText` / `GM_getResourceURL` | Read `@resource name url` entries. Binary resources: use `getResourceURL` (base64 data URL, or `true` as second argument for a blob URL) |
 
 ## Page
 
 | Grant | Notes |
 |---|---|
-| `GM_addStyle(css)` | Returns the `<style>` element; bypasses CSP |
-| `GM_addElement([parent,] tag, attrs)` | Inserts an element; bypasses CSP for `<script>`/`<style>` (on Firefox an injected `<script>` is still subject to the page's CSP) |
+| `GM_addStyle(css)` | Returns the `<style>` element; bypasses CSP. Not in background scripts |
+| `GM_addElement([parent,] tag, attrs)` | Inserts an element; bypasses CSP for `<script>`/`<style>` (on Firefox an injected `<script>` is still subject to the page's CSP). Not in background scripts |
 | `window.onurlchange` | Enables the `urlchange` event for single-page apps: `window.addEventListener("urlchange", e => e.url)` |
 | `window.close` / `window.focus` | Let the script close or focus its own tab |
-| `GM_setClipboard(data, info)` | No completion callback |
+| `GM_setClipboard(data, info)` | `await GM.setClipboard(...)` to know when it finished; it also resolves on failure |
 
 ## Tabs and UI
 
 | Grant | Notes |
 |---|---|
-| `GM_openInTab(url, options)` | Options `active` (default true), `insert`, `setParent`, `pinned`, `incognito`, `useOpen` (`window.open`, for custom protocols like `vscode://`). Returns a handle with `close()` and `onclose` |
-| `GM_closeInTab(id)` | Close a tab opened by `GM_openInTab` |
+| `GM_openInTab(url, options)` | Options `active` (default true), `insert`, `setParent`, `pinned`, `incognito`, `useOpen` (`window.open`, for custom protocols like `vscode://`). Returns a handle with `close()` and `onclose`; use `close()` rather than `GM_closeInTab`, whose tab id is not exposed |
 | `GM_getTab` / `GM_saveTab` / `GM_getTabs` | Per-tab storage that lives until the tab closes. Not available in background scripts |
 | `GM_registerMenuCommand(name, fn, options)` | Menu in ScriptCat's popup and the page's context menu. Same `name` is shown once unless `individual: true`; pass `id` to update an entry; `autoClose: false` keeps the popup open; `nested: false` lifts it one level in the context menu; an empty `name` with no listener is a separator. Works in background scripts |
 | `GM_unregisterMenuCommand(id)` | |
 | `CAT_registerMenuInput(name, fn, options)` / `CAT_unregisterMenuInput` | Menu entry that asks the user for a value first (`inputType`: `text`/`number`/`boolean`, `title`, `inputLabel`, `inputDefaultValue`, `inputPlaceholder`) |
-| `GM_notification(details)` | `progress` and up to two `buttons` (not on Firefox). Reuse a `tag` to update a notification; `timeout` closes it |
+| `GM_notification(details)` | Up to two `buttons` (not on Firefox). The id is passed to `oncreate(id)`, not returned. Reuse a `tag` to update a notification; `timeout` closes it. A `progress` value given here is currently ignored — set it with `GM_updateNotification` |
 | `GM_closeNotification(id)` / `GM_updateNotification(id, details)` | ScriptCat-only; `updateNotification` not on Firefox |
 | `CAT_userConfig()` | Open the script's user-config form (see [userconfig.md](userconfig.md)) |
 

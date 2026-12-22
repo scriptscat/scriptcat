@@ -13,23 +13,13 @@ Bu belge, ScriptCat'in Türkçe (`tr-TR`) arayüzü ve belgeleri için terminolo
 5. Dil düzenlemesi sırasında placeholder'ları, HTML/React etiketlerini, i18next interpolasyonunu, URL'leri veya metadata tanımlayıcılarını değiştirmeyin.
 6. Aşağıdaki key'ler güncel kullanımı veya doğrulanmış inceleme noktalarını gösterir; aynı anlamdaki yeni metinlerde de aynı kurallar geçerlidir.
 
-## Kategoriler
-
-| Kategori | Kullanım |
-| --- | --- |
-| **A. Ürün ve özellik terimleri** | ScriptCat özelliklerinin ve betik türlerinin adları. |
-| **B. Arayüz eylemleri ve durumları** | Kontroller, etiketler ve durum mesajları için tercih edilen ifadeler. |
-| **C. Bağlama bağlı terimler** | Doğru karşılığı özelliğe veya arayüz yüzeyine göre değişen terimler. |
-| **D. Korunacak teknik terimler** | Teknik anlamı ve yazımı korunması gereken terimler ve tanımlayıcılar. |
-| **E. Sonraki inceleme noktaları** | Mevcut metinlerde ayrı ve doğrulanmış bir düzenleme gerektiren tutarsızlıklar. |
-
 ## A. Ürün ve Özellik Terimleri
 
 | Kavram | Tercih edilen ifade | Güncel örnek key'ler | Notlar |
 | --- | --- | --- | --- |
 | ScriptCat browser extension | `ScriptCat uzantısı` | `welcome_title`, `ext_update_notification` | Ürün adını her zaman `ScriptCat` olarak yazın. |
 | generic userscript | `kullanıcı betiği` | `create_user_script`, `script_list_content` | Userscript kavramının genel adıdır. |
-| normal userscript type | `Normal Betik` | `create_user_script`, `script_list.sidebar.normal_script` | Arka plan ve zamanlanmış betik türleriyle birleştirmeyin. |
+| normal userscript type | `Kullanıcı Betiği` / kenar çubuğu kategorisi `Normal Betik` | `create_user_script`, `script_list.sidebar.normal_script` | Arka plan ve zamanlanmış betik türleriyle birleştirmeyin. |
 | Tampermonkey compatibility | `Tampermonkey uyumlu kullanıcı betiği` / `Tampermonkey betiği` | `docs/architecture.md` | Yalnızca uyumluluk vurgulanırken kullanın; genel userscript veya kategori adının yerine geçirmeyin. |
 | page script | `Sayfa Betiği` | `script_list_enable_content` | Arayüz metnindeki sayfada çalışan betik kavramıdır; `Normal Betik` kategori etiketinin yerine denetimsiz kullanmayın. |
 | background script | `Arka Plan Betiği` | `create_background_script`, `background_script` | Arka planda çalışan ScriptCat betik türüdür. |
@@ -85,14 +75,3 @@ Aşağıdaki maddeler mevcut çevirilerde doğrulanmış tutarsızlıkları kayd
 | Konu | Güncel durum | Tercih edilen yön | Güncel örnek key'ler |
 | --- | --- | --- | --- |
 | documentation link locale | Bazı Türkçe metinler `/en/` dokümantasyonuna veya İngilizce pazar sayfasına bağlanıyor. | Yalnızca karşılık gelen Türkçe hedef doğrulandıktan sonra bağlantıyı değiştirin. | `script_list_content`, `develop_mode_guide` |
-
-## AI ve Katkıda Bulunanlar İçin Kontrol Listesi
-
-Türkçe içerik eklerken veya düzenlerken:
-
-1. Hedef locale'in `tr-TR` olduğunu doğrulayın ve bu kılavuzla birlikte komşu mevcut metinleri okuyun.
-2. Aynı ScriptCat kavramı için aynı ürün terimini kullanın; betik türlerini benzer ifadeler nedeniyle birleştirmeyin.
-3. Bağlama bağlı terimlerde değişiklik yapmadan önce gerçek davranışı ve arayüz konumunu kontrol edin.
-4. Teknik terimleri, placeholder'ları, etiketleri, interpolasyonu, URL'leri ve metadata tanımlayıcılarını koruyun.
-5. İnceleme noktalarını doğrulanmamış toplu değiştirme talimatları olarak yorumlamayın.
-6. Teslimden önce yeni veya değiştirilen metinlerde betik türlerini, `Ajan` / `Yetenek` adlarını, `Betik Eşitleme`, `Abonelik`, `Betik Marketi`, sekme terimini ve teknik tanımlayıcıları yeniden kontrol edin.
