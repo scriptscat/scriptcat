@@ -45,6 +45,9 @@ Design notes:
     rewritten constantly, but a single record can be megabytes.
   - No cache for script code and `@require`/`@resource` content. They are read when registering or installing a
     script, and `RuntimeService` keeps its own copy for scripts that matched a page.
+- **`Resource.base64` may be empty.** `@require`/`@require-css` records drop it when `content` encodes back to exactly
+  the downloaded bytes; binary files, non-UTF-8 text and anything used as `@resource` keep it. Readers must fall back
+  to `content`.
 - **`find`/`all` cost:** on a type without `enableCache()` each call lists every key in `chrome.storage.local` and
   reads the whole type, so keep them off hot paths; use `get`/`gets` with known keys. Never call
   `chrome.storage.local.get()` without keys: it loads all code, resources and values into memory. Browsers without

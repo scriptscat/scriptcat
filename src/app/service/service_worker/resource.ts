@@ -257,7 +257,20 @@ export class ResourceService {
     });
   }
 
-  private saveAndLink(resource: Resource, uuid: string) {
+  // @require / @require-css 只用 content 执行，base64 是同一份内容的副本，保存它会让存储和内存占用翻倍以上。
+  // 资源按 URL 共用，可能还有脚本把它当 @resource 读取，所以只在 content 能逐字节还原原文件时才去掉：
+  // 二进制文件（content 为空）和非 UTF-8 文本仍保留 base64
+  private async dropRedundantBase64(resource: Resource) {
+    if (resource.type === "resource" || !resource.content || !resource.base64) return;
+    const encoded = await blobToBase64(new Blob([resource.content]));
+    const payload = (dataUri: string) => dataUri.slice(dataUri.indexOf(",") + 1);
+    if (payload(encoded) === payload(resource.base64)) {
+      resource.base64 = "";
+    }
+  }
+
+  private async saveAndLink(resource: Resource, uuid: string) {
+    await this.dropRedundantBase64(resource);
     return this.withResourceLock(async () => {
       const current = await this.resourceDAO.get(resource.url);
       resource.link = { ...current?.link, [uuid]: true };
@@ -283,6 +296,8 @@ export class ResourceService {
         } else {
           result = {
             ...oldResources,
+            // 只要有脚本以 @resource 使用过，就一直按 @resource 保存
+            type: type === "resource" ? type : oldResources.type,
             base64: resource.base64,
             content: resource.content,
             contentType: resource.contentType,
