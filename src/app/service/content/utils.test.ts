@@ -8,6 +8,7 @@ import {
   addStyle,
   addStyleSheet,
   trimScriptInfo,
+  waitBody,
 } from "./utils";
 import type { SCMetadata, ScriptLoadInfo, ScriptRunResource } from "@App/app/repo/scripts";
 import type { ScriptFunc } from "./types";
@@ -950,5 +951,33 @@ describe("utils", () => {
       // if 条件包裹
       expect(result).toMatch(/^if\(/);
     });
+  });
+});
+
+describe("waitBody", () => {
+  it("body 已存在时立即执行", () => {
+    const callback = vi.fn();
+    waitBody(callback);
+    expect(callback).toHaveBeenCalledTimes(1);
+  });
+
+  it("body 一出现就执行且只执行一次，不必等到 DOMContentLoaded", async () => {
+    const body = document.body;
+    const callback = vi.fn();
+    body.remove();
+    try {
+      waitBody(callback);
+      document.head.appendChild(document.createElement("meta")).remove();
+      await Promise.resolve();
+      expect(callback).not.toHaveBeenCalled();
+
+      document.documentElement.appendChild(body);
+      await vi.waitFor(() => expect(callback).toHaveBeenCalledTimes(1), { timeout: 100, interval: 5 });
+
+      document.dispatchEvent(new Event("DOMContentLoaded"));
+      expect(callback).toHaveBeenCalledTimes(1);
+    } finally {
+      if (!document.body) document.documentElement.appendChild(body);
+    }
   });
 });

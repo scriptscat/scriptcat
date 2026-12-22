@@ -387,6 +387,28 @@ describe.concurrent("getUserScriptRegister", () => {
     expect(result.registerScript.runAt).toBe("document_end");
   });
 
+  it.concurrent.each([
+    ["普通脚本需提前注入，由页面侧等待 body", {}, "document_start"],
+    ["@unwrap 脚本注入即执行、无法等待 body，保持 document_idle", { unwrap: [""] }, "document_idle"],
+  ])("@run-at document-body：%s", (_title, metadata, runAt) => {
+    const { registerScript } = getUserScriptRegister({
+      uuid: "test-document-body",
+      name: "Document Body",
+      metadata: { "run-at": ["document-body"], ...metadata },
+      scriptUrlPatterns: extractUrlPatterns(["@match https://example.com/*"]),
+      originalUrlPatterns: [],
+      namespace: "test",
+      type: 1,
+      status: 1,
+      sort: 0,
+      runStatus: "running",
+      createtime: Date.now(),
+      checktime: Date.now(),
+    });
+
+    expect(registerScript.runAt).toBe(runAt);
+  });
+
   it.concurrent("不应把 userScripts 不支持的 @match scheme 交给注册 API", () => {
     const mockScriptMatchInfo: ScriptMatchInfo = {
       uuid: "test-invalid-match-scheme",

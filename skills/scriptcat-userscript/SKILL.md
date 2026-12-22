@@ -103,11 +103,10 @@ is legal there.
 
 **Page timing and SPAs**
 
-- `@run-at`: `document-start` (as early as possible), `document-end` (DOM parsed), `document-idle` (the
-  default; the browser's `document_idle`, so late content may still be missing), `context-menu` (run when the user
-  picks the script from the page's right-click menu). Only the first value counts, and an unknown value silently
-  falls back to the default. `document-body` is accepted but currently injected at `document-idle`; to act as soon as
-  `<body>` exists, use `document-start` and wait for it.
+- `@run-at`: `document-start` (as early as possible), `document-body` (as soon as `<body>` exists, its content
+  usually not parsed yet), `document-end` (DOM parsed), `document-idle` (the default; the browser's `document_idle`,
+  so late content may still be missing), `context-menu` (run when the user picks the script from the page's
+  right-click menu). Only the first value counts, and an unknown value silently falls back to the default.
 - Add `@early-start` together with `document-start` when the script must beat the page's own scripts, and wait
   for `CAT_scriptLoaded()` (it needs its own `@grant`) before relying on the full API.
 - Single-page apps change the URL without reloading, so a page script runs once and then misses later views.

@@ -48,7 +48,7 @@ Use the `GM.*` variant when you need to `await` completion. `GM_info` needs no g
 | `GM_registerMenuCommand(name, fn, options)` | Menu in ScriptCat's popup and the page's context menu. Same `name` is shown once unless `individual: true`; pass `id` to update an entry; `autoClose: false` keeps the popup open; `nested: false` lifts it one level in the context menu; an empty `name` with no listener is a separator. Works in background scripts |
 | `GM_unregisterMenuCommand(id)` | |
 | `CAT_registerMenuInput(name, fn, options)` / `CAT_unregisterMenuInput` | Menu entry that asks the user for a value first (`inputType`: `text`/`number`/`boolean`, `title`, `inputLabel`, `inputDefaultValue`, `inputPlaceholder`) |
-| `GM_notification(details)` | Up to two `buttons` (not on Firefox). The id is passed to `oncreate(id)`, not returned. Reuse a `tag` to update a notification; `timeout` closes it. A `progress` value given here is currently ignored — set it with `GM_updateNotification` |
+| `GM_notification(details)` | Up to two `buttons` (not on Firefox). The id is passed to `oncreate(id)`, not returned. Reuse a `tag` to update a notification; `timeout` closes it. `progress` (0–100) shows a progress bar (not on Firefox) |
 | `GM_closeNotification(id)` / `GM_updateNotification(id, details)` | ScriptCat-only; `updateNotification` not on Firefox |
 | `CAT_userConfig()` | Open the script's user-config form (see [userconfig.md](userconfig.md)) |
 
