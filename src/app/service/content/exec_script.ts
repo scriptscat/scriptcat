@@ -76,6 +76,10 @@ export default class ExecScript {
     this.sandboxContext?.valueUpdate(data);
   }
 
+  valueSnapshot(value: Record<string, unknown>) {
+    this.sandboxContext?.valueSnapshot(value);
+  }
+
   execContext: any;
 
   /**

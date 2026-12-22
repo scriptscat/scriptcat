@@ -100,6 +100,33 @@ describe("ValueService - setValue 方法测试", () => {
     vi.restoreAllMocks();
   });
 
+  // 快照若晚于后一次写入的投递到达，页面会被覆盖回旧值且不再收敛
+  it("交付当前值期间到来的写入，排在交付完成之后才落盘和推送", async () => {
+    const script = createMockScript();
+    const stored = { uuid: script.uuid, data: { k: "old" }, createtime: 1, updatetime: 1 } as Value;
+    vi.mocked(mockScriptDAO.get).mockResolvedValue(script);
+    vi.mocked(mockValueDAO.get).mockImplementation(async () => ({ ...stored }));
+    const events: unknown[] = [];
+    vi.mocked(mockValueDAO.save).mockImplementation(async () => events.push("save") as any);
+    vi.mocked(valueService.pushValueUpdate).mockImplementation(async () => void events.push("push"));
+    let finishDeliver!: () => void;
+
+    const delivering = valueService.deliverCurrentValue(script, (value) => {
+      events.push(value);
+      return new Promise<void>((resolve) => (finishDeliver = resolve));
+    });
+    const writing = valueService.setValues({
+      uuid: script.uuid,
+      keyValuePairs: [["k", encodeRValue("new")]],
+      isReplace: false,
+    });
+    await vi.waitFor(() => expect(events).toEqual([{ k: "old" }]));
+    finishDeliver();
+    await Promise.all([delivering, writing]);
+
+    expect(events).toEqual([{ k: "old" }, "save", "push"]);
+  });
+
   it("应该成功设置新脚本的值", async () => {
     // 准备测试数据
     const mockScript = createMockScript();

@@ -133,22 +133,19 @@ export class Server {
 
   constructor(
     private readonly prefix: string,
-    msgReceiver: Message | Message[],
-    private enableConnect: boolean = true
+    msgReceiver: Message | Message[]
   ) {
     const msgReceiverList = Array.isArray(msgReceiver) ? msgReceiver : [msgReceiver];
-    if (this.enableConnect) {
-      msgReceiverList.forEach((msg) => {
-        msg.onConnect((msg: TMessage, con: MessageConnect) => {
-          if (typeof msg.action !== "string") return;
-          this.logger.trace("server onConnect", { msg });
-          if (msg.action?.startsWith(prefix)) {
-            return this.connectHandle(msg.action.slice(prefix.length + 1), msg.data, con);
-          }
-          return false;
-        });
+    msgReceiverList.forEach((msg) => {
+      msg.onConnect((msg: TMessage, con: MessageConnect) => {
+        if (typeof msg.action !== "string") return;
+        this.logger.trace("server onConnect", { msg });
+        if (msg.action?.startsWith(prefix)) {
+          return this.connectHandle(msg.action.slice(prefix.length + 1), msg.data, con);
+        }
+        return false;
       });
-    }
+    });
 
     msgReceiverList.forEach((msg) => {
       msg.onMessage((msg: TMessage, sendResponse, sender) => {

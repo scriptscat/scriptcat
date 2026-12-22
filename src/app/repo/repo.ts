@@ -192,6 +192,18 @@ export abstract class Repo<T> {
     return getStorage(key);
   }
 
+  /** 重新读取存储并更新缓存：存储可能被另一个 SW（普通 / 隐身窗口各一个）修改，本 SW 的缓存不知情 */
+  public async reload(key: string): Promise<T | undefined> {
+    key = this.joinKey(key);
+    const cache = this.useCache ? await loadCache() : undefined;
+    const value = await getStorage(key);
+    if (cache) {
+      if (value === undefined) delete cache[key];
+      else cache[key] = value;
+    }
+    return value;
+  }
+
   public gets(keys: string[]): Promise<(T | undefined)[]> {
     keys = keys.map((key) => this.joinKey(key));
     if (this.useCache) {

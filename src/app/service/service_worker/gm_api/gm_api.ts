@@ -247,6 +247,13 @@ export enum SelfMatch {
   SUB = 2,
 }
 
+// 不属于任何标签页的网页 frame（如扩展页面里内嵌的网页）：SW 无法按 tabId 连过去投递，值更新只能随 GM_setValue 的应答带回。
+// 扩展自身的页面（offscreen 里的后台脚本）不算：它们由 offscreen 投递送达
+const isTablessPageFrame = (sender: chrome.runtime.MessageSender | undefined) =>
+  !!sender?.url &&
+  !((sender.tab?.id ?? -1) > 0) &&
+  new URL(sender.url).origin !== new URL(chrome.runtime.getURL("/")).origin;
+
 export const getConnectMatched = (
   metadataConnect: string[] | undefined,
   reqURL: URL,
@@ -587,6 +594,28 @@ export default class GMApi {
     return true;
   }
 
+  private async writeValues(
+    request: GMApiRequest<unknown>,
+    sender: IGetSender,
+    id: string,
+    keyValuePairs: TKeyValuePair[]
+  ) {
+    const chromeSender = sender.getSender();
+    const update = await this.value.setValues({
+      uuid: request.script.uuid,
+      id,
+      keyValuePairs,
+      isReplace: false,
+      valueSender: {
+        runFlag: request.runFlag,
+        tabId: chromeSender?.tab?.id || -1,
+        frameId: chromeSender?.frameId,
+        documentId: chromeSender?.documentId,
+      },
+    });
+    return isTablessPageFrame(chromeSender) ? update : undefined;
+  }
+
   @PermissionVerify.API({ link: ["GM_deleteValue", "GM_deleteValues"] })
   async GM_setValue(request: GMApiRequest<[string, string, any?]>, sender: IGetSender) {
     if (!request.params || request.params.length < 2) {
@@ -594,11 +623,7 @@ export default class GMApi {
     }
     const [id, key, value] = request.params as [string, string, any];
     const keyValuePairs = [[key, encodeRValue(value)]] as TKeyValuePair[];
-    const valueSender = {
-      runFlag: request.runFlag,
-      tabId: sender.getSender()?.tab?.id || -1,
-    };
-    await this.value.setValues({ uuid: request.script.uuid, id, keyValuePairs, isReplace: false, valueSender });
+    return this.writeValues(request, sender, id, keyValuePairs);
   }
 
   @PermissionVerify.API({ link: ["GM_deleteValues"] })
@@ -607,11 +632,7 @@ export default class GMApi {
       throw new Error("param is failed");
     }
     const [id, keyValuePairs] = request.params;
-    const valueSender = {
-      runFlag: request.runFlag,
-      tabId: sender.getSender()?.tab?.id || -1,
-    };
-    await this.value.setValues({ uuid: request.script.uuid, id, keyValuePairs, isReplace: false, valueSender });
+    return this.writeValues(request, sender, id, keyValuePairs);
   }
 
   @PermissionVerify.API()

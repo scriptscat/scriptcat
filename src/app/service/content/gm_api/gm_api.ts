@@ -47,6 +47,7 @@ export interface IGM_Base {
   sendMessage(api: string, params: any[]): Promise<any>;
   connect(api: string, params: any[]): Promise<any>;
   valueUpdate(data: ValueUpdateDataEncoded): void;
+  valueSnapshot(value: Record<string, unknown>): void;
   emitEvent(event: string, eventId: string, data: any): void;
 }
 
@@ -61,7 +62,15 @@ let valChangeCounterId = 0;
 
 let valChangeRandomId = `${randNum(8e11, 2e12).toString(36)}`;
 
-const valueChangePromiseMap = new Map<string, any>();
+// 等待回执的 GM.setValue 等写入：id → 发起脚本的 runFlag 与 Promise 的 resolve
+const pendingValueWrites = new Map<string, { runFlag: string; resolve: () => void }>();
+
+const settleValueWrite = (id: string) => {
+  const write = pendingValueWrites.get(id);
+  if (!write) return;
+  pendingValueWrites.delete(id);
+  write.resolve();
+};
 
 const execEnvInit = (execEnv: GMApi) => {
   if (!execEnv.contentEnvKey) {
@@ -173,22 +182,19 @@ class GM_Base implements IGM_Base {
   public valueUpdate(data: ValueUpdateDataEncoded) {
     if (!this.scriptRes || !this.valueChangeListener) return;
     const scriptRes = this.scriptRes;
-    const { id, uuid, entries, storageName, sender, valueUpdated } = data;
+    const { id, uuid, entries, storageName, sender, valueUpdated, resync } = data;
     if (uuid === scriptRes.uuid || storageName === getStorageName(scriptRes)) {
       const valueStore = scriptRes.value;
       const remote = sender.runFlag !== this.runFlag;
       if (!remote && id) {
-        const fn = valueChangePromiseMap.get(id);
-        if (fn) {
-          valueChangePromiseMap.delete(id);
-          fn();
-        }
+        settleValueWrite(id);
       }
       if (valueUpdated) {
         const valueChanges = entries;
         for (const [key, rTyped1, rTyped2] of valueChanges) {
           const value = decodeRValue(rTyped1);
-          const oldValue = decodeRValue(rTyped2);
+          const oldValue = resync ? valueStore[key] : decodeRValue(rTyped2);
+          if (resync && Native.jsonStringify(oldValue) === Native.jsonStringify(value)) continue;
           // 触发,并更新值
           if (value === undefined) {
             if (valueStore[key] !== undefined) {
@@ -200,6 +206,28 @@ class GM_Base implements IGM_Base {
           this.valueChangeListener.execute(key, oldValue, value, remote, sender.tabId);
         }
       }
+    }
+  }
+
+  /**
+   * bfcache 还原后把缓存对齐到 SW 给出的当前值。
+   * 错过的中间过程不补，每个有变化的 key 只触发一次监听。
+   */
+  @GMContext.protected()
+  public valueSnapshot(value: Record<string, unknown>) {
+    if (!this.scriptRes || !this.valueChangeListener) return;
+    const valueStore = this.scriptRes.value;
+    for (const key of new Set([...Object.keys(valueStore), ...Object.keys(value)])) {
+      const oldValue = valueStore[key];
+      const newValue = value[key];
+      if (oldValue === newValue || Native.jsonStringify(oldValue) === Native.jsonStringify(newValue)) continue;
+      if (newValue === undefined) delete valueStore[key];
+      else valueStore[key] = newValue;
+      this.valueChangeListener.execute(key, oldValue, newValue, true);
+    }
+    // 进入 bfcache 时消息通道关闭，此前写入的应答与回执都不会再来
+    for (const [id, { runFlag }] of pendingValueWrites) {
+      if (runFlag === this.runFlag) settleValueWrite(id);
     }
   }
 
@@ -292,11 +320,10 @@ export default class GMApi extends GM_Base {
     }
     const id = `${valChangeRandomId}::${++valChangeCounterId}`;
     if (promise) {
-      valueChangePromiseMap.set(id, promise);
+      pendingValueWrites.set(id, { runFlag: a.runFlag, resolve: promise });
     }
     if (value === undefined) {
       delete a.scriptRes.value[key];
-      a.sendMessage("GM_setValue", [id, key]);
     } else {
       // 对object的value进行一次转化
       if (value && typeof value === "object") {
@@ -304,12 +331,12 @@ export default class GMApi extends GM_Base {
       }
       // customClone 可能返回 undefined
       a.scriptRes.value[key] = value;
-      if (value === undefined) {
-        a.sendMessage("GM_setValue", [id, key]);
-      } else {
-        a.sendMessage("GM_setValue", [id, key, value]);
-      }
     }
+    // 不属于任何标签页的 frame（如扩展页面里内嵌的网页）SW 无法连过去投递，SW 会把本次更新随应答带回；
+    // 其他 frame 的应答为空，回执由投递的值更新完成
+    a.sendMessage("GM_setValue", value === undefined ? [id, key] : [id, key, value]).then(
+      (update) => update && a.valueUpdate(update)
+    );
     return id;
   }
 
@@ -322,7 +349,7 @@ export default class GMApi extends GM_Base {
     }
     const id = `${valChangeRandomId}::${++valChangeCounterId}`;
     if (promise) {
-      valueChangePromiseMap.set(id, promise);
+      pendingValueWrites.set(id, { runFlag: a.runFlag, resolve: promise });
     }
     const valueStore = a.scriptRes.value;
     const keyValuePairs = [] as [string, REncoded<unknown>][];
@@ -341,7 +368,8 @@ export default class GMApi extends GM_Base {
       // 避免undefined 等空值流失，先进行映射处理
       keyValuePairs.push([key, encodeRValue(value_)]);
     }
-    a.sendMessage("GM_setValues", [id, keyValuePairs]);
+    // 应答何时带回更新见 _GM_setValue
+    a.sendMessage("GM_setValues", [id, keyValuePairs]).then((update) => update && a.valueUpdate(update));
     return id;
   }
 

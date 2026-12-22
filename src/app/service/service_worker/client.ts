@@ -355,9 +355,9 @@ export class RuntimeClient extends Client {
     return this.doThrow("pageLoad");
   }
 
-  /** bfcache 还原上报：只告知本页仍在运行，不请求脚本 */
-  pageShow() {
-    return this.do("pageShow");
+  /** bfcache 还原上报：告知本页仍在运行及本 frame 运行的 storageName 与脚本，不请求脚本；SW 随后经 Port 补发当前值 */
+  pageShow(storageNames: string[], uuids: string[]) {
+    return this.do("pageShow", { storageNames, uuids });
   }
 
   scriptLoad(flag: string, uuid: string) {

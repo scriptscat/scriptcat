@@ -22,6 +22,7 @@ import { LocalStorageDAO } from "@App/app/repo/localStorage";
 import type { MessageConnect, TMessage } from "@Packages/message/types";
 import { obtainBlackList } from "@App/pkg/utils/utils";
 import type { CompiledResource, Resource } from "@App/app/repo/resource";
+import { encodeRValue } from "@App/pkg/utils/message_value";
 import { trimScriptInfo } from "@App/app/service/content/utils";
 
 initTestEnv();
@@ -1335,7 +1336,7 @@ describe("pageLoad 按消息发送方标签页区分隐身上下文", () => {
     const { runtime, mockGroup } = _createRuntimeContext();
     const getScriptsForTab = vi.spyOn(runtime, "getScriptsForTab");
 
-    await runtime.pageShow(undefined, new SenderRuntime(createSender(false)));
+    await runtime.pageShow({ storageNames: [], uuids: [] }, new SenderRuntime(createSender(false)));
 
     expect(getScriptsForTab).not.toHaveBeenCalled();
     expect(mockGroup.emit).toHaveBeenCalledWith("popupPageRestored", {
@@ -1626,6 +1627,182 @@ describe("pushValueUpdate 判断是否需要为 early-start 脚本重新编译",
     });
 
     expect(updateSpy).toHaveBeenCalledWith(script);
+  });
+});
+
+describe("值更新按 pageLoad / pageShow 登记的 document 投递", () => {
+  const scriptsFor = (...storageNames: string[]) =>
+    ({
+      injectScriptList: storageNames.map((name) => ({ uuid: name, metadata: {} })),
+      contentScriptList: [],
+      envInfo: {},
+      scriptmenus: [],
+    }) as unknown as Awaited<ReturnType<RuntimeService["getScriptsForTab"]>>;
+  const frameSender = (frameId: number, documentId: string) =>
+    new SenderRuntime({
+      id: "scriptcat-test",
+      url: "https://www.example.com/page",
+      frameId,
+      documentId,
+      tab: { id: 11, incognito: false },
+    } as chrome.runtime.MessageSender);
+  const sendData = (storageName: string) => ({
+    id: "id-1",
+    entries: [],
+    uuid: "uuid-1",
+    storageName,
+    sender: { runFlag: "", tabId: -1 },
+    valueUpdated: false,
+  });
+  // SW 向 document 打开的 Port 以及经它送出的值更新
+  type OpenedPort = {
+    tabId: number;
+    options?: chrome.tabs.ConnectInfo;
+    sent: { action?: string; data?: { storageName: string } }[];
+  };
+  let openedPorts: OpenedPort[];
+  let originalConnect: typeof chrome.tabs.connect;
+  const sentTargets = () =>
+    openedPorts.flatMap((p) =>
+      p.sent.filter((msg) => msg.data).map((msg) => [p.tabId, msg.data!.storageName, p.options])
+    );
+
+  beforeEach(async () => {
+    await chrome.storage.session.clear();
+    openedPorts = [];
+    originalConnect = chrome.tabs.connect;
+    chrome.tabs.connect = vi.fn((tabId: number, options?: chrome.tabs.ConnectInfo) => {
+      const opened: OpenedPort = { tabId, options, sent: [] };
+      openedPorts.push(opened);
+      return {
+        name: "",
+        postMessage: (msg: OpenedPort["sent"][number]) => opened.sent.push(msg),
+        onMessage: { addListener: () => {}, removeListener: () => {} },
+        onDisconnect: { addListener: () => {}, removeListener: () => {} },
+        disconnect: () => {},
+      } as unknown as chrome.runtime.Port;
+    }) as typeof chrome.tabs.connect;
+  });
+
+  afterEach(() => {
+    chrome.tabs.connect = originalConnect;
+    vi.restoreAllMocks();
+  });
+
+  it("允许在隐身模式运行时，值更新会通知另一个窗口模式的 SW", async () => {
+    vi.spyOn(chrome.runtime, "getManifest").mockReturnValue({ incognito: "split" } as chrome.runtime.Manifest);
+    vi.spyOn(chrome.extension, "isAllowedIncognitoAccess").mockImplementation(async () => true);
+    const { runtime } = _createRuntimeContext();
+
+    await runtime.pushValueUpdate(_createMockScript(), {
+      ...sendData("a"),
+      entries: [["k", encodeRValue(1), encodeRValue(undefined)]],
+      valueUpdated: true,
+    });
+
+    await vi.waitFor(async () =>
+      expect((await chrome.storage.local.get("valueUpdateRelay")).valueUpdateRelay).toMatchObject({
+        storageName: "a",
+        keys: ["k"],
+      })
+    );
+  });
+
+  // 不再经 chrome.storage.local 广播：每个 frame 都要监听 local.onChanged，任何一次 local 写入都会扇出到所有 frame（#1834）
+  it("pageLoad 登记后，值更新经 SW 打开的 Port 发给该 document，不写 chrome.storage.local", async () => {
+    const { runtime } = _createRuntimeContext();
+    vi.spyOn(runtime, "getScriptsForTab").mockResolvedValue(scriptsFor("a"));
+    const setSpy = vi.spyOn(chrome.storage.local, "set");
+
+    await runtime.pageLoad(undefined, frameSender(0, "doc-top"));
+    await runtime.pushValueUpdate(_createMockScript(), sendData("a"));
+
+    expect(sentTargets()).toEqual([[11, "a", { frameId: 0, documentId: "doc-top" }]]);
+    expect(setSpy).not.toHaveBeenCalled();
+  });
+
+  it("顶层 frame 的 pageLoad 一到达就清掉旧页面，先于它完成登记的新子 frame 保留", async () => {
+    const { runtime } = _createRuntimeContext();
+    let resolveTop!: (v: Awaited<ReturnType<RuntimeService["getScriptsForTab"]>>) => void;
+    vi.spyOn(runtime, "getScriptsForTab")
+      .mockResolvedValueOnce(scriptsFor("b")) // 旧页面的子 frame
+      .mockReturnValueOnce(new Promise((resolve) => (resolveTop = resolve))) // 新页面顶层，较慢
+      .mockResolvedValueOnce(scriptsFor("b")); // 新页面的子 frame
+
+    await runtime.pageLoad(undefined, frameSender(5, "old-sub"));
+    const top = runtime.pageLoad(undefined, frameSender(0, "new-top"));
+    await runtime.pageLoad(undefined, frameSender(9, "new-sub"));
+    resolveTop(scriptsFor("a"));
+    await top;
+    await runtime.pushValueUpdate(_createMockScript(), sendData("b"));
+
+    expect(sentTargets()).toEqual([[11, "b", { frameId: 9, documentId: "new-sub" }]]);
+  });
+
+  // early-start 脚本在 document_start 就已运行，pageLoad 查询脚本期间其他标签页的写入也要送达（main 上 scripting
+  // 从初始化起就监听，pageLoad 返回前两侧都转发）
+  it("pageLoad 查询脚本期间，其他标签页的更新也会投递给这个 document", async () => {
+    const { runtime } = _createRuntimeContext();
+    let resolveScripts!: (v: Awaited<ReturnType<RuntimeService["getScriptsForTab"]>>) => void;
+    vi.spyOn(runtime, "getScriptsForTab").mockReturnValue(new Promise((resolve) => (resolveScripts = resolve)));
+
+    const loading = runtime.pageLoad(undefined, frameSender(0, "early-doc"));
+    await runtime.pushValueUpdate(_createMockScript(), sendData("early-store"));
+    resolveScripts(scriptsFor("early-store"));
+    await loading;
+
+    expect(sentTargets()).toEqual([[11, "early-store", { frameId: 0, documentId: "early-doc" }]]);
+  });
+
+  it("pageLoad 查完脚本后只投递该 document 实际运行的 storageName", async () => {
+    const { runtime } = _createRuntimeContext();
+    vi.spyOn(runtime, "getScriptsForTab").mockResolvedValue(scriptsFor("a"));
+
+    await runtime.pageLoad(undefined, frameSender(0, "doc"));
+    await runtime.pushValueUpdate(_createMockScript(), sendData("other"));
+
+    expect(sentTargets()).toEqual([]);
+  });
+
+  it("bfcache 还原时 pageShow 带上的 storageName 重新登记，同时照常广播 popupPageRestored", async () => {
+    const { runtime, mockGroup } = _createRuntimeContext();
+    vi.spyOn(runtime, "getScriptsForTab").mockResolvedValue(scriptsFor());
+
+    // 跳到不运行脚本的页面后再后退
+    await runtime.pageLoad(undefined, frameSender(0, "other-page"));
+    await runtime.pageShow({ storageNames: ["a"], uuids: [] }, frameSender(0, "restored"));
+    await runtime.pushValueUpdate(_createMockScript(), sendData("a"));
+
+    expect(sentTargets()).toEqual([[11, "a", { frameId: 0, documentId: "restored" }]]);
+    expect(mockGroup.emit).toHaveBeenCalledWith("popupPageRestored", {
+      tabId: 11,
+      frameId: 0,
+      url: "https://www.example.com/page",
+    });
+  });
+
+  it("bfcache 还原时补发各脚本的当前值；已删除或取值失败的脚本不影响其他脚本", async () => {
+    const { runtime, mockScriptDAO } = _createRuntimeContext();
+    mockScriptDAO.gets.mockResolvedValue([
+      _createMockScript({ uuid: "broken" }),
+      undefined,
+      _createMockScript({ uuid: "ok" }),
+    ]);
+    const deliverCurrentValue: ValueService["deliverCurrentValue"] = async (script, deliver) => {
+      if (script.uuid === "broken") throw new Error("read failed");
+      await deliver({ k: 1 });
+    };
+    (runtime as unknown as { value: Partial<ValueService> }).value = { deliverCurrentValue };
+
+    await runtime.pageShow(
+      { storageNames: ["broken", "ok"], uuids: ["broken", "deleted", "ok"] },
+      frameSender(0, "restored")
+    );
+
+    expect(mockScriptDAO.gets).toHaveBeenCalledWith(["broken", "deleted", "ok"]);
+    expect(openedPorts.flatMap((p) => p.sent.filter((msg) => msg.data))).toEqual([
+      { action: "runtime/valueSnapshot", data: { uuid: "ok", storageName: "ok", value: { k: 1 } } },
+    ]);
   });
 });
 

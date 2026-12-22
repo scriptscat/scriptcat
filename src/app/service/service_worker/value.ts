@@ -76,6 +76,28 @@ export class ValueService {
     return this.getScriptValueDetails(script).then((res) => res[0]);
   }
 
+  /**
+   * 在该 storageName 的写入队列里取当前值并交付，交付完成前不处理后续写入：
+   * 之后的写入一定晚于这份快照推送，页面不会被快照覆盖回旧值。
+   */
+  deliverCurrentValue(script: Script, deliver: (value: Record<string, any>) => Promise<void>): Promise<void> {
+    return stackAsyncTask(`${CACHE_KEY_SET_VALUE}${getStorageName(script)}`, async () =>
+      deliver(await this.getScriptValue(script))
+    );
+  }
+
+  /**
+   * 存储被另一个 SW 修改后，在写入队列里重新读取并更新缓存，再把前后的值交付出去：
+   * 排在前面的写入已经落盘，之后的写入以新值为基础，且晚于这次交付。
+   */
+  reloadValues(storageName: string, deliver: (before: ValueStore, after: ValueStore) => Promise<void>): Promise<void> {
+    return stackAsyncTask(`${CACHE_KEY_SET_VALUE}${storageName}`, async () => {
+      const before = (await this.valueDAO.get(storageName))?.data ?? {};
+      const after = (await this.valueDAO.reload(storageName))?.data ?? {};
+      await deliver(before, after);
+    });
+  }
+
   async pushValueUpdate<T extends ValueUpdateDataEncoded>(script: Script, sendData: T) {
     return this.runtime!.pushValueUpdate(script, sendData);
   }
@@ -168,10 +190,14 @@ export class ValueService {
       valueUpdated,
     } as ValueUpdateDataEncoded;
     this.pushValueUpdate(script, sendData);
+    return sendData;
   }
 
-  setScriptValues(params: Pick<TSetValuesParams, "uuid" | "keyValuePairs" | "isReplace" | "ts">, _sender: IGetSender) {
-    return this.setValues(params);
+  async setScriptValues(
+    params: Pick<TSetValuesParams, "uuid" | "keyValuePairs" | "isReplace" | "ts">,
+    _sender: IGetSender
+  ) {
+    await this.setValues(params);
   }
 
   init(runtime: RuntimeService, popup: PopupService) {

@@ -392,6 +392,20 @@ describe("Repo", () => {
       expect(result1).not.toBe(result2);
     });
 
+    it("reload 应读到绕过本实例缓存写入存储的值，并更新缓存", async () => {
+      await cachedRepo.save("1", { id: "1", name: "旧", value: 1 });
+      const stored: TestItem = { id: "1", name: "新", value: 2 };
+      await chrome.storage.local.set({ "cached:1": stored });
+      expect((await cachedRepo.get("1"))?.name).toBe("旧");
+
+      expect(await cachedRepo.reload("1")).toEqual(stored);
+      expect(await cachedRepo.get("1")).toEqual(stored);
+
+      await chrome.storage.local.remove(["cached:1"]);
+      expect(await cachedRepo.reload("1")).toBeUndefined();
+      expect(await cachedRepo.get("1")).toBeUndefined();
+    });
+
     it("缓存模式下应能删除数据", async () => {
       const item: TestItem = { id: "1", name: "缓存项", value: 100 };
       await cachedRepo.save("1", item);

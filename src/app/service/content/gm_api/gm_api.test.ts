@@ -819,6 +819,120 @@ describe.concurrent("GM_value", () => {
     });
   });
 
+  const start = (body: string, sendMessage: ReturnType<typeof vi.fn>, value: Record<string, unknown> = {}) => {
+    const script = Object.assign({}, scriptRes, { value }) as ScriptLoadInfo;
+    script.metadata = {
+      ...script.metadata,
+      grant: ["GM.setValue", "GM.setValues", "GM_getValues", "GM_addValueChangeListener"],
+    };
+    script.code = body;
+    const exec = new ExecScript(script, {
+      envPrefix: "scripting",
+      message: { sendMessage } as unknown as Message,
+      contentMsg: undefined as any,
+      code: nilFn,
+      envInfo,
+    });
+    exec.scriptFunc = compileScript(compileScriptCode(script));
+    return { exec, ret: exec.exec() as Promise<unknown> };
+  };
+
+  // 不属于任何标签页的 frame（如扩展页面里内嵌的网页）SW 无法连过去投递，把本次更新随应答带回；
+  // 否则 GM.setValue 的 Promise 永远等不到回执
+  it.concurrent.each([`GM.setValue("k", "v")`, `GM.setValues({ k: "v" })`])(
+    "%s 的应答带回本次更新时，Promise 完成并触发本脚本的监听",
+    async (call) => {
+      const { ret } = start(
+        `const changes = [];
+        GM_addValueChangeListener("k", (...args) => changes.push(args.slice(0, 4)));
+        await ${call};
+        return changes;`,
+        vi.fn().mockImplementation(async (msg: { data: { uuid: string; params: [string]; runFlag: string } }) => ({
+          code: 0,
+          data: {
+            id: msg.data.params[0],
+            entries: [["k", encodeRValue("v"), encodeRValue(undefined)]],
+            uuid: msg.data.uuid,
+            storageName: msg.data.uuid,
+            sender: { runFlag: msg.data.runFlag, tabId: -1 },
+            valueUpdated: true,
+          },
+        }))
+      );
+
+      await expect(ret).resolves.toEqual([["k", undefined, "v", false]]);
+    }
+  );
+
+  // 另一个 SW（普通 / 隐身窗口各一个）的写入会重复通知同一个值，且不知道本页面的当前值
+  it.concurrent("跨 SW 对齐的更新以页面当前值为准：没有变化的 key 不触发监听", async () => {
+    const { exec, ret } = start(
+      `const changes = [];
+      for (const k of ["same", "changed"]) GM_addValueChangeListener(k, (...args) => changes.push(args.slice(0, 4)));
+      return { changes, read: () => GM_getValues() };`,
+      vi.fn(),
+      { same: { a: 1 }, changed: 1 }
+    );
+    const { changes, read } = (await ret) as { changes: unknown[]; read: () => unknown };
+
+    exec.valueUpdate({
+      entries: [
+        ["same", encodeRValue({ a: 1 }), encodeRValue(undefined)],
+        ["changed", encodeRValue(3), encodeRValue(2)],
+      ],
+      uuid: exec.scriptRes!.uuid,
+      storageName: exec.scriptRes!.uuid,
+      sender: { runFlag: "peer", tabId: 7 },
+      valueUpdated: true,
+      resync: true,
+    });
+
+    expect(read()).toEqual({ same: { a: 1 }, changed: 3 });
+    expect(changes).toEqual([["changed", 1, 3, true]]);
+  });
+
+  describe.concurrent("bfcache 还原后的收敛", () => {
+    it.concurrent("快照只对有变化的 key 更新缓存并触发监听", async () => {
+      const { exec, ret } = start(
+        `const changes = [];
+        for (const k of ["same", "changed", "removed", "added"]) {
+          GM_addValueChangeListener(k, (...args) => changes.push(args.slice(0, 4)));
+        }
+        return { changes, read: () => GM_getValues() };`,
+        vi.fn(),
+        { same: { a: 1 }, changed: 1, removed: 1 }
+      );
+      const { changes, read } = (await ret) as { changes: unknown[]; read: () => unknown };
+
+      exec.valueSnapshot({ same: { a: 1 }, changed: 2, added: null });
+
+      expect(read()).toEqual({ same: { a: 1 }, changed: 2, added: null });
+      expect(changes).toEqual([
+        ["changed", 1, 2, true],
+        ["removed", 1, undefined, true],
+        ["added", undefined, null, true],
+      ]);
+    });
+
+    // Chrome 在页面进入 bfcache 时关闭消息通道，未完成的 sendMessage 还原后也不会回调，投递的回执同样丢失
+    it.concurrent("应答与回执都丢失的 GM.setValue，收到快照后完成；快照前不完成", async () => {
+      const { exec, ret } = start(
+        `const state = { done: false };
+        GM.setValue("k", 1).then(() => { state.done = true; });
+        return state;`,
+        vi.fn().mockReturnValue(new Promise(() => {}))
+      );
+      const state = (await ret) as { done: boolean };
+      // 排空微任务
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(state.done).toBe(false);
+
+      exec.valueSnapshot({ k: 1 });
+
+      await vi.waitFor(() => expect(state.done).toBe(true));
+    });
+  });
+
   it.concurrent("value引用问题 #1141", async () => {
     const script = Object.assign({}, scriptRes) as ScriptLoadInfo;
     script.value = {};

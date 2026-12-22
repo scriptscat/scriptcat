@@ -1,12 +1,13 @@
 import { Client, sendMessage } from "@Packages/message/client";
 import { type CustomEventMessage } from "@Packages/message/custom_event_message";
-import { forwardMessage, type Server } from "@Packages/message/server";
+import { forwardMessage, type IGetSender, type Server } from "@Packages/message/server";
 import type { MessageSend } from "@Packages/message/types";
 import { RuntimeClient } from "../service_worker/client";
 import { getStorageName, makeBlobURL } from "@App/pkg/utils/utils";
 import type { Logger } from "@App/app/repo/logger";
 import LoggerCore from "@App/app/logger/core";
-import type { ValueUpdateDataEncoded } from "./types";
+import LoggerUtil from "@App/app/logger/logger";
+import type { ValueSnapshot, ValueUpdateDataEncoded } from "./types";
 
 const PageOrContent = {
   PAGE: 1,
@@ -16,13 +17,11 @@ const PageOrContent = {
 
 type PageOrContent = ValueOf<typeof PageOrContent>;
 
-// For Firefox, StorageArea.setAccessLevel is not implemented.
-// See https://bugzilla.mozilla.org/show_bug.cgi?id=1724754
-const deliveryStorage = chrome.storage.local;
-
 // scripting页的处理
 export default class ScriptingRuntime {
   private activeStorageNames: Map<string, PageOrContent> | null = null;
+  private activeUuids: string[] = [];
+
   constructor(
     // 监听来自service_worker的消息
     private readonly extServer: Server,
@@ -53,35 +52,13 @@ export default class ScriptingRuntime {
       // 转发给inject和content
       return this.broadcastToPage("runtime/emitEvent", data);
     });
-    this.extServer.on("runtime/valueUpdate", (data) => {
-      // 转发给inject和content
-      return this.broadcastToPage("runtime/valueUpdate", data);
+    // SW 有值更新要推时向本 document 打开的 Port，之后的每条消息带一个更新或一份值快照。
+    // 断开（SW 被回收）时什么都不用做：下一次有更新，SW 会重新连过来
+    this.extServer.on("runtime/valueUpdates", (_: undefined, sender: IGetSender) => {
+      sender.getConnect()!.onMessage((msg) => this.forwardValue(msg.action!, msg.data));
     });
     this.server.on("logger", (data: Logger) => {
       LoggerCore.logger().log(data.level, data.message, data.label);
-    });
-
-    // ================================
-    // 来自 service_worker 的投递：storage 广播（类似 UDP）
-    // ================================
-
-    // 接收 service_worker 的 chrome.storage.local 值改变通知 （一对多广播）
-    // 类似 UDP 原理，service_worker 不会有任何「等待处理」
-    // 由于 changes 会包括新旧值 (Chrome: JSON serialization, Firefox: Structured Clone)
-    // 因此需要注意资讯量不要过大导致 onChanged 的触发过慢
-    deliveryStorage.onChanged.addListener((changes) => {
-      const record = changes["valueUpdateDelivery"];
-      if (record?.newValue) {
-        const sendData = (record.newValue as { sendData: ValueUpdateDataEncoded }).sendData;
-        const activeOn =
-          this.activeStorageNames === null
-            ? PageOrContent.PAGE_AND_CONTENT
-            : this.activeStorageNames.get(sendData.storageName);
-        if (activeOn) {
-          // 转发给 content 和 inject
-          this.broadcastToPage("runtime/valueUpdate", sendData, activeOn);
-        }
-      }
     });
 
     forwardMessage("serviceWorker", "script/isInstalled", this.server, this.senderToExt);
@@ -148,20 +125,32 @@ export default class ScriptingRuntime {
     );
   }
 
+  private forwardValue(action: string, data: ValueUpdateDataEncoded | ValueSnapshot) {
+    // 按脚本运行在哪一侧转发；pageLoad 返回前还不知道，两侧都转发
+    const activeOn =
+      this.activeStorageNames === null ? PageOrContent.PAGE_AND_CONTENT : this.activeStorageNames.get(data.storageName);
+    if (!activeOn) return;
+    this.broadcastToPage(action, data, activeOn).catch((e) => {
+      LoggerCore.logger().error("forward value failed", { action, storageName: data.storageName }, LoggerUtil.E(e));
+    });
+  }
+
   pageLoad() {
     const client = new RuntimeClient(this.senderToExt);
-    // bfcache 还原不会重新执行 content script，pageLoad 因此只发生一次；
-    // 但页面里的脚本仍在运行，需要补一次上报，否则 Popup 会误判本页没有脚本在跑。
-    // 只有顶层 frame 参与判定，子 frame 不必上报。
-    if (window.top === window) {
-      window.addEventListener("pageshow", (e) => {
-        if (e.persisted) client.pageShow();
-      });
-    }
+    // bfcache 还原不会重新执行 content script，pageLoad 因此只发生一次；但页面里的脚本仍在运行，需要补一次上报：
+    // 顶层 frame 让 Popup 不误判本页没有脚本在跑；运行着脚本的每个 frame 都带上 storageName 与脚本，
+    // 重新登记值更新投递（离开本页时已被新页面的 pageLoad 清掉），并让 SW 补发 bfcache 期间错过的值
+    const isTop = window.top === window;
+    window.addEventListener("pageshow", (e) => {
+      if (!e.persisted) return;
+      const storageNames = this.activeStorageNames ? [...this.activeStorageNames.keys()] : [];
+      if (isTop || storageNames.length) client.pageShow(storageNames, this.activeUuids);
+    });
     // 向service_worker请求脚本列表及环境信息
     client.pageLoad().then((o) => {
       if (!o.ok) return;
       const { injectScriptList, contentScriptList, envInfo } = o;
+      this.activeUuids = [...injectScriptList, ...contentScriptList].map((script) => script.uuid);
       const pairs = {} as Record<string, PageOrContent>;
       for (const script of injectScriptList) {
         pairs[getStorageName(script)] |= PageOrContent.PAGE;

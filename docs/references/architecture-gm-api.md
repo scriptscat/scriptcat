@@ -12,7 +12,8 @@ across contexts to a privileged handler, then streams the result back. The imple
   — the privileged half: permission verification, cross-origin requests, DNR rule building.
 - **Offscreen side** ([`src/app/service/offscreen/gm_api.ts`](../../src/app/service/offscreen/gm_api.ts)) —
   DOM-dependent operations for background scripts (page-context XHR, `window.open`, clipboard).
-- **Values** flow through `ValueService` and are broadcast so every tab running the same script sees updates.
+- **Values** flow through `ValueService` and are delivered to the frames running a script with the same storage
+  name; see [Value updates](#value-updates).
 
 ### Registration: the `@GMContext.API` decorator
 
@@ -53,6 +54,51 @@ userscript GM_xmlhttpRequest(details)            // inject realm
 The **persistent connection** (`MessageConnect`, opened via `connect()`) matters here: the response is streamed
 back in chunks rather than returned by a single request/reply, which is how progress events and large bodies
 work.
+
+### Value updates
+
+`ValueService.setValues` ([`service_worker/value.ts`](../../src/app/service/service_worker/value.ts)) hands each
+saved update to `ValueUpdateDelivery`
+([`service_worker/value_delivery.ts`](../../src/app/service/service_worker/value_delivery.ts)), which sends it only
+to the documents registered as running that storage name, plus the document that made the write. Frames register on
+`pageLoad` and, after a bfcache restore, on `pageShow`; the registry lives in `chrome.storage.session` so it survives
+the SW being stopped.
+
+The channel is a Port the SW opens to a document (`tabs.connect` with its `frameId`/`documentId`) the first time it has
+an update for it, then reuses. The page never connects or reconnects: when the SW stops, its Ports close with it, and
+since every value write goes through the SW, nothing is missed while it is stopped; the next update reopens the Port.
+`tabs.sendMessage` is not used because each call sets up and tears down a channel, which costs more than the old
+storage broadcast once a script runs in every tab. A closed Port also tells the SW the document is gone, and its
+registration is dropped. `scripting` forwards each update to the content/inject world, and `ScriptExecutor` writes
+updates for scripts whose code has not been injected yet (`run-at` document-end/idle) into their initial values.
+
+Delivery is best effort: an update that cannot reach a frame is dropped, not replayed. What keeps documents eventually
+consistent:
+
+- **bfcache.** Entering the back/forward cache closes the page's Port and drops its registration, so writes made
+  meanwhile are not replayed. On restore, `pageShow` re-registers the document and the SW sends each script's current
+  values as a `runtime/valueSnapshot` on the same Port; the page updates the keys that differ and fires each listener
+  once. The snapshot is taken inside the storage name's write queue (`ValueService.deliverCurrentValue`), so a later
+  write is always pushed after it. It also completes `GM.setValue` promises whose receipt was lost.
+- **Navigation.** The late `pageLoad` result of an old document, or the late disconnect of a Port from before a restore,
+  never replaces the current registration (`ValueUpdateDelivery.beginLoad` / `restoreDocument`).
+- **Incognito windows.** Chrome packages use `incognito: "split"`, so normal and incognito windows have separate SWs that
+  each reach only their own tabs and keep their own value cache; only `chrome.storage.local` is shared. When the user
+  allows the extension in incognito, `IncognitoValueSync`
+  ([`service_worker/incognito_value_sync.ts`](../../src/app/service/service_worker/incognito_value_sync.ts)) writes a
+  notice naming the changed keys to `storage.local`. The other SW reloads the values inside the storage name's write
+  queue, refreshes its cache and pushes the stored result to its own pages, which ignore keys that did not change. Only
+  the SWs listen to `storage.local`, never the pages, so a write does not fan out to every frame.
+
+Consistency is per key and last-write-wins; a script that reads, modifies and writes back can still overwrite a
+concurrent write, including in the moment between a bfcache restore and its snapshot. Known gaps:
+
+- **Page load.** An update saved after the SW read the values for a `pageLoad` response, but reaching the page before
+  that response, is missed; the page keeps the older value until the key is written again.
+- **Frames outside any tab** (a website embedded in another extension's popup or side panel) cannot be reached with
+  `tabs.connect`. Their own `GM_setValue` still completes, because the SW returns the update in the response, but
+  writes from other pages do not reach them.
+- **Oversized updates.** A single update larger than the extension message limit (64 MiB) is logged and skipped.
 
 ### Adding a GM API (sketch)
 
