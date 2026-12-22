@@ -15,6 +15,7 @@ import { InstallCompleteService } from "./install_complete";
 import { ScriptDAO } from "@App/app/repo/scripts";
 import { SystemService } from "./system";
 import { type Logger, LoggerDAO } from "@App/app/repo/logger";
+import { initBackgroundLanguage } from "@App/locales/background";
 import { initLocales, initLocalesPromise, localePath, t, watchLanguageChange } from "@App/locales/locales";
 import { getCurrentTab, isFirefox } from "@App/pkg/utils/utils";
 import { onTabRemoved, onUrlNavigated, setOnUserActionDomainChanged } from "./url_monitor";
@@ -134,7 +135,7 @@ export default class ServiceWorkerManager {
     const systemConfig = new SystemConfig(this.mq);
     hookFirefoxEventPageKeepAliveLoop(systemConfig);
 
-    initLocales(systemConfig);
+    initLocales(systemConfig, initBackgroundLanguage);
 
     let pendingOpen = 0;
     let targetSites: string[] = [];

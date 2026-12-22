@@ -31,6 +31,8 @@ const chunkExcludeSet = new Set([
   "ts.worker",
   "linter.worker",
   "service_worker",
+  "offscreen",
+  "sandbox",
   "content",
   "inject",
   "scripting",

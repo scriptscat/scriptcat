@@ -21,7 +21,8 @@ import { CATRetryError } from "../content/exec_warp";
 import { parseUserConfig } from "@App/pkg/utils/yaml";
 import { decodeRValue } from "@App/pkg/utils/message_value";
 import { extractCronExpr } from "@App/pkg/utils/cron";
-import { changeLanguage, initLanguage, t } from "@App/locales/locales";
+import { changeLanguage, t } from "@App/locales/locales";
+import { initSandboxLanguage } from "@App/locales/sandbox";
 import { type TExtensionEnv } from "../extension/extension_env";
 import { backgroundRunInAllowed, isOnceRunDone } from "./utils";
 
@@ -355,7 +356,7 @@ export class Runtime {
     this.api.on("runtime/emitEvent", this.emitEvent.bind(this));
     this.api.on("setSandboxLanguage", this.setSandboxLanguage.bind(this));
     this.api.on("executeSkillScript", this.executeSkillScript.bind(this));
-    initLanguage();
+    initSandboxLanguage();
   }
 
   // 执行 Skill Script：构建最小化脚本上下文，注入 args，执行并返回结果

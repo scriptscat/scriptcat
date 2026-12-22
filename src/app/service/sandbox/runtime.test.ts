@@ -35,14 +35,14 @@ vi.mock("../offscreen/client", () => ({
 }));
 
 import { Runtime } from "./runtime";
-import { initLanguage } from "@App/locales/locales";
+import { initSandboxLanguage } from "@App/locales/sandbox";
 import { proxyUpdateRunStatus } from "../offscreen/client";
 import { CATRetryError } from "../content/exec_warp";
 import { SCRIPT_RUN_STATUS_COMPLETE } from "@App/app/repo/scripts";
 
 initTestEnv();
-// 生产中 sandbox init() 会先 initLanguage()，setSandboxLanguage 依赖已初始化的 i18n
-initLanguage();
+// 生产中 sandbox init() 会先 initSandboxLanguage()，setSandboxLanguage 依赖已初始化的 i18n
+initSandboxLanguage();
 
 const buildScript = (runIn?: string, type: SCRIPT_TYPE = SCRIPT_TYPE_BACKGROUND): ScriptLoadInfo =>
   ({

@@ -23,7 +23,11 @@ Output goes to `dist/ext/src/[name].js` (cleaned each build). Notable behavior:
   for incognito); prod minifies with SWC + Lightning CSS and drops debug.
 - **Code splitting** pulls big libs into named `lib_*` chunks (react, monaco, radix-ui, dnd-kit, eslint, message),
   but **never splits** `service_worker`, `content`, `inject`, `scripting`, or the workers — MV3 requires those
-  to be single self-contained files.
+  to be single self-contained files. `offscreen` and `sandbox` are not split either: they stay resident, and
+  sharing chunks with the UI pages would make them load page-only code.
+- **Keep page-only code out of the background bundles.** `service_worker` and `sandbox` register only the
+  translations they use ([translation](../translation.md#翻译工作流--workflow)), and editor defaults (ESLint rules, type
+  definitions) are passed to `SystemConfig` by the pages. A static import from a shared module brings them back.
 - **`CopyRspackPlugin`** copies [`src/manifest.json`](../../src/manifest.json) — its `transform` applies agent
   manifest overrides, stamps `manifest.version` from `package.json`, rewrites the beta name (dev/beta), and for
   react-tools builds rewrites the CSP — and copies `_locales` and logos. Browser-specific manifests (Chrome vs

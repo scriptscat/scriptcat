@@ -1,5 +1,5 @@
 import { type SystemConfig } from "@App/pkg/config/config";
-import type { Callback } from "i18next";
+import type { Callback, Resource } from "i18next";
 import i18n, { t } from "i18next";
 import { initReactI18next } from "react-i18next";
 import type { SCMetadata } from "@App/app/repo/scripts";
@@ -44,15 +44,32 @@ const NS = [
   "external_access",
 ] as const;
 
-export function initLanguage(lng: string = "en-US"): void {
-  i18n.use(initReactI18next).init({
+type I18nOptions = { lng: string; ns: string[]; resources: Resource };
+
+export function initI18n({ lng, ns, resources }: I18nOptions): void {
+  i18n.init({
     fallbackLng: "en-US",
-    lng: lng,
-    ns: [...NS],
+    lng,
+    ns,
     defaultNS: "common",
     interpolation: {
       escapeValue: false,
     },
+    resources,
+  });
+
+  // 先根据默认语言设置路径
+  if (!lng.startsWith("zh-")) {
+    localePath = "/en";
+  }
+}
+
+// 扩展页面使用的全量语言包。后台与 sandbox 只打包各自用到的部分，见 background.ts / sandbox.ts
+export function initLanguage(lng: string = "en-US"): void {
+  i18n.use(initReactI18next);
+  initI18n({
+    lng,
+    ns: [...NS],
     resources: {
       "en-US": { title: "English", ...enUS },
       "zh-CN": { title: "简体中文", ...zhCN },
@@ -68,18 +85,13 @@ export function initLanguage(lng: string = "en-US"): void {
       "ar-SA": { title: "العربية", ...arSA },
     },
   });
-
-  // 先根据默认语言设置路径
-  if (!lng.startsWith("zh-")) {
-    localePath = "/en";
-  }
 }
 
-export function initLocales(systemConfig: SystemConfig) {
+export function initLocales(systemConfig: SystemConfig, init: (lng: string) => void) {
   const uiLanguage = chrome.i18n.getUILanguage();
   const defaultLanguage = globalThis.localStorage ? localStorage["language"] || uiLanguage : uiLanguage;
 
-  initLanguage(defaultLanguage);
+  init(defaultLanguage);
 
   const changeLanguageCallback = (lng: string) => {
     if (!lng.startsWith("zh-")) {
