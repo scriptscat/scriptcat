@@ -127,7 +127,7 @@ export class ValueUpdateDelivery {
         }
       }
     }
-    // 发起写入的 document 可能还没登记（early-start 脚本在 pageLoad 之前就会写值），GM.setValue 的回执也要送到
+    // 发起写入的 document 的登记可能已丢失（如 SW 在登记落盘前被回收），GM.setValue 的回执仍要送到
     const { sender } = data;
     if (sender.tabId !== undefined && sender.tabId > 0 && sender.frameId !== undefined) {
       const target = { tabId: sender.tabId, frameId: sender.frameId, documentId: sender.documentId };
