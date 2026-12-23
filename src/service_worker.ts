@@ -59,6 +59,10 @@ async function setupOffscreenDocument() {
             return;
           }
           creating = true; // chrome.offscreen.createDocument 只执行一次
+        })
+        .catch((error) => {
+          creating = null; // 创建失败后允许重新创建
+          throw error;
         });
       creating = promise;
     }
@@ -80,14 +84,14 @@ function main() {
   const messageQueue = new MessageQueue();
   const hasOffscreenDocument = typeof chrome.offscreen?.createDocument === "function";
   if (hasOffscreenDocument) {
-    const offscreenReady = setupOffscreenDocument();
-    const offscreen = new ServiceWorkerMessageSend(offscreenReady);
+    const offscreen = new ServiceWorkerMessageSend(setupOffscreenDocument);
     // 同时接收ExtensionMessage(chrome.runtime)和ServiceWorkerMessageSend(postMessage)的消息
     const server = new Server("serviceWorker", [message, swMessage]);
     registerMigrationApi(server);
     const manager = new ServiceWorkerManager(server, messageQueue, offscreen);
     manager.initManager();
-    void offscreenReady
+    void offscreen
+      .init()
       .then(() => messageQueue.emit("offscreenDocumentReady", {}))
       .catch((error) => console.error("Failed to setup offscreen document:", error));
   }

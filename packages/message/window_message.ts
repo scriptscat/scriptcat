@@ -239,10 +239,10 @@ export class WindowMessageConnect implements MessageConnect {
 export class ServiceWorkerMessageSend implements Message {
   EE = new EventEmitter<string, any>();
 
-  private target: PostMessage | undefined = undefined;
+  private target: Promise<PostMessage> | undefined = undefined;
 
-  // ready: offscreen document 创建完成的信号,发送前会先等待它
-  constructor(private ready?: Promise<unknown>) {
+  // ensureReady: 确保offscreen document已创建,每次查找client前都会调用并等待它
+  constructor(private ensureReady?: () => Promise<unknown>) {
     // 在构造函数中设置监听,确保能接收来自offscreen的请求
     self.addEventListener("message", (e: MessageEvent) => {
       this.messageHandle(e.data, e.source as PostMessage);
@@ -250,18 +250,28 @@ export class ServiceWorkerMessageSend implements Message {
   }
 
   async init() {
-    if (!this.target && self.clients) {
-      const list = await self.clients.matchAll({ includeUncontrolled: true, type: "window" });
-      // 找到offscreen.html窗口
-      this.target = list.find((client) => client.url == chrome.runtime.getURL("src/offscreen.html")) as PostMessage;
-    }
+    await this.getTarget();
   }
 
-  // SW启动时offscreen document可能还在创建,此时matchAll找不到client,需等创建完成后再取target
-  private async getTarget(): Promise<PostMessage> {
-    await this.ready;
-    await this.init();
-    return this.target!;
+  // 并发调用共用同一次查找;失败后不保留,下次调用重新开始
+  private getTarget(): Promise<PostMessage> {
+    this.target ??= this.findTarget().catch((error) => {
+      this.target = undefined;
+      throw error;
+    });
+    return this.target;
+  }
+
+  private async findTarget(): Promise<PostMessage> {
+    // SW启动时offscreen document可能还在创建,此时matchAll找不到client,需等创建完成后再查找
+    await this.ensureReady?.();
+    const list = await self.clients.matchAll({ includeUncontrolled: true, type: "window" });
+    // 找到offscreen.html窗口
+    const target = list.find((client) => client.url == chrome.runtime.getURL("src/offscreen.html"));
+    if (!target) {
+      throw new Error("Offscreen client not found");
+    }
+    return target;
   }
 
   messageHandle(data: WindowMessageBody, source?: PostMessage) {
@@ -334,7 +344,12 @@ export class ServiceWorkerMessageSend implements Message {
         resolve!(body.data as T);
         resolve = null; // 设为 null 提醒JS引擎可以GC
       });
-      target.postMessage(body);
+      try {
+        target.postMessage(body);
+      } catch (error) {
+        this.EE.removeAllListeners(eventId); // 没有发出去,不会再有响应
+        throw error;
+      }
     });
   }
 }
