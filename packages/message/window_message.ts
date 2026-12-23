@@ -241,7 +241,8 @@ export class ServiceWorkerMessageSend implements Message {
 
   private target: PostMessage | undefined = undefined;
 
-  constructor() {
+  // ready: offscreen document 创建完成的信号,发送前会先等待它
+  constructor(private ready?: Promise<unknown>) {
     // 在构造函数中设置监听,确保能接收来自offscreen的请求
     self.addEventListener("message", (e: MessageEvent) => {
       this.messageHandle(e.data, e.source as PostMessage);
@@ -254,6 +255,13 @@ export class ServiceWorkerMessageSend implements Message {
       // 找到offscreen.html窗口
       this.target = list.find((client) => client.url == chrome.runtime.getURL("src/offscreen.html")) as PostMessage;
     }
+  }
+
+  // SW启动时offscreen document可能还在创建,此时matchAll找不到client,需等创建完成后再取target
+  private async getTarget(): Promise<PostMessage> {
+    await this.ready;
+    await this.init();
+    return this.target!;
   }
 
   messageHandle(data: WindowMessageBody, source?: PostMessage) {
@@ -300,19 +308,19 @@ export class ServiceWorkerMessageSend implements Message {
   }
 
   async connect(data: TMessage): Promise<MessageConnect> {
-    await this.init();
+    const target = await this.getTarget();
     const body: WindowMessageBody<TMessage> = {
       messageId: uuidv4(),
       type: "connect",
       data,
     };
-    this.target!.postMessage(body);
-    return new WindowMessageConnect(body.messageId, this.EE, this.target!);
+    target.postMessage(body);
+    return new WindowMessageConnect(body.messageId, this.EE, target);
   }
 
   // 发送消息 注意不进行回调的内存泄漏
   async sendMessage<T = any>(data: TMessage): Promise<T> {
-    await this.init();
+    const target = await this.getTarget();
     return new Promise((resolve: ((value: T) => void) | null) => {
       const messageId = uuidv4();
       const body: WindowMessageBody<TMessage> = {
@@ -326,7 +334,7 @@ export class ServiceWorkerMessageSend implements Message {
         resolve!(body.data as T);
         resolve = null; // 设为 null 提醒JS引擎可以GC
       });
-      this.target!.postMessage(body);
+      target.postMessage(body);
     });
   }
 }

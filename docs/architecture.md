@@ -108,9 +108,9 @@ const messageQueue = new MessageQueue();           // pub/sub broadcast bus
 
 if (typeof chrome.offscreen?.createDocument === "function") {
   // Chrome: a real offscreen document
+  const offscreen = new ServiceWorkerMessageSend(setupOffscreenDocument()); // sends wait until the document exists
   const server = new Server("serviceWorker", [message, swMessage]);
-  new ServiceWorkerManager(server, messageQueue, new ServiceWorkerMessageSend()).initManager();
-  void setupOffscreenDocument();
+  new ServiceWorkerManager(server, messageQueue, offscreen).initManager();
 } else {
   // Firefox MV3: the event page IS the DOM environment, so offscreen → SW stays in-process
   const offscreenToSw = new InProcessMessage();

@@ -130,6 +130,61 @@ describe("ServiceWorkerMessageSend", () => {
       expect(connMsgHandler).toHaveBeenCalledWith("m");
     });
   });
+
+  describe("offscreen document 尚未创建完成时发送消息", () => {
+    const offscreenUrl = "chrome-extension://test/src/offscreen.html";
+    let offscreenClient: { url: string; postMessage: ReturnType<typeof vi.fn> };
+    let markReady: () => void;
+    let ready: Promise<void>;
+
+    beforeEach(() => {
+      vi.spyOn(chrome.runtime, "getURL").mockReturnValue(offscreenUrl);
+      offscreenClient = { url: offscreenUrl, postMessage: vi.fn() };
+      // 与真实环境一致：创建完成前 matchAll 找不到 offscreen client
+      const clients: unknown[] = [];
+      (self as any).clients.matchAll.mockImplementation(async () => [...clients]);
+      ready = new Promise((resolve) => {
+        markReady = () => {
+          clients.push(offscreenClient);
+          resolve();
+        };
+      });
+    });
+
+    it("sendMessage 等创建完成后再发送首条消息，并拿到响应", async () => {
+      const swSend = new ServiceWorkerMessageSend(ready);
+      offscreenClient.postMessage.mockImplementation((body: WindowMessageBody) => {
+        swSend.messageHandle({ messageId: body.messageId, type: "respMessage", data: "pong" });
+      });
+
+      const response = swSend.sendMessage({ action: "test", data: "ping" });
+      markReady();
+
+      await expect(response).resolves.toBe("pong");
+      expect(offscreenClient.postMessage).toHaveBeenCalledTimes(1);
+      expect(offscreenClient.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "sendMessage", data: { action: "test", data: "ping" } })
+      );
+    });
+
+    it("connect 等创建完成后再建立连接", async () => {
+      const swSend = new ServiceWorkerMessageSend(ready);
+
+      const connecting = swSend.connect({ action: "test", data: "hello" });
+      markReady();
+      const con = await connecting;
+      con.sendMessage({ action: "next" });
+
+      expect(offscreenClient.postMessage.mock.calls.map(([body]) => body.type)).toEqual(["connect", "connectMessage"]);
+    });
+
+    it("创建失败时把失败原因返回给发送方", async () => {
+      const swSend = new ServiceWorkerMessageSend(Promise.reject(new Error("create offscreen failed")));
+
+      await expect(swSend.sendMessage({ action: "test" })).rejects.toThrow("create offscreen failed");
+      expect(offscreenClient.postMessage).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe("ServiceWorkerClientMessage", () => {
