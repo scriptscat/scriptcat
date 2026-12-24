@@ -18,6 +18,7 @@ const { mockLoggerData } = vi.hoisted(() => ({
   mockLoggerData: {
     logs: [] as LoggerEntry[],
     loading: false,
+    refreshing: false,
     reload: vi.fn(),
     clearLogs: vi.fn(() => Promise.resolve()),
     deleteLogs: vi.fn(() => Promise.resolve()),
@@ -61,6 +62,7 @@ beforeAll(() => initTestLanguage("zh-CN"));
 
 beforeEach(() => {
   mockLoggerData.logs = sampleLogs;
+  mockLoggerData.refreshing = false;
   mockLoggerData.clearLogs = vi.fn(() => Promise.resolve());
   vi.clearAllMocks();
   mockedUseIsMobile.mockReturnValue(false);
@@ -114,6 +116,19 @@ describe("日志页面", () => {
     expect(screen.queryByTestId("log-detail-1")).toBeNull();
     fireEvent.click(screen.getByTestId("log-row-1"));
     expect(screen.getByTestId("log-detail-1")).toBeTruthy();
+  });
+
+  it("刷新时保留列表与展开项，只在顶部显示进度条", () => {
+    const { rerender } = renderPage();
+    fireEvent.click(screen.getByTestId("log-row-1"));
+    const row = screen.getByTestId("log-row-1");
+    expect(screen.queryByRole("progressbar")).toBeNull();
+
+    mockLoggerData.refreshing = true;
+    rerender(<Logger />);
+    expect(screen.getByRole("progressbar")).toHaveAccessibleName(t("loading"));
+    expect(screen.getByTestId("log-row-1")).toBe(row);
+    expect(screen.getByTestId("log-detail-1")).toBeInTheDocument();
   });
 
   it("范围/统计条允许换行，窄桌面宽度下自动清理设置整行下移而非被统计文字压字", () => {

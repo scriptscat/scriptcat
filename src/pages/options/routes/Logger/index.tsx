@@ -37,6 +37,7 @@ import {
 } from "@App/pages/components/ui/dropdown-menu";
 import { EmptyState } from "@App/pages/components/ui/empty-state";
 import { LoadingState } from "@App/pages/components/ui/loading-state";
+import { Progress } from "@App/pages/components/ui/progress";
 import { Popconfirm } from "@App/pages/components/ui/popconfirm";
 import { SearchInput } from "@App/pages/components/ui/search-input";
 import { useLogger } from "./hooks";
@@ -69,6 +70,7 @@ export default function Logger() {
   const {
     logs,
     loading,
+    refreshing,
     reload,
     clearLogs,
     deleteLogs,
@@ -361,6 +363,11 @@ export default function Logger() {
           />
           <span>{t("logs:days_ago_logs")}</span>
         </div>
+      </div>
+
+      {/* 零高度容器：进度条浮在日志流上沿，出现与消失都不推动列表 */}
+      <div className="relative z-10 h-0 shrink-0">
+        {refreshing && !loading && <Progress variant="top" indeterminate aria-label={t("loading")} />}
       </div>
 
       {/* 日志流 */}
