@@ -28,7 +28,8 @@ import { versionDisplay } from "@App/pages/utils";
 import { subscribeMessage } from "@App/pages/store/global";
 import { HookManager } from "@App/pkg/utils/hookManager";
 import type { TDeleteScript, TInstallScript } from "@App/app/service/queue";
-import { ScriptIcon } from "./components";
+import { ScriptIcon, ScriptListEmpty } from "./components";
+import { PurgeConfirmDialog } from "./PurgeConfirmDialog";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -61,9 +62,11 @@ const FILTERS: { value: SourceFilter; key: string }[] = [
 
 export default function TrashListMobile({
   keyword = "",
+  onClearKeyword,
   onCountChange,
 }: {
   keyword?: string;
+  onClearKeyword?: () => void;
   /** 回报条目数，供 tab 角标显示（彻底删除/清空只在本组件内发生，外部感知不到） */
   onCountChange?: (n: number) => void;
 }) {
@@ -71,6 +74,7 @@ export default function TrashListMobile({
   const navigate = useNavigate();
   const [list, setList] = useState<TrashScript[]>([]);
   const [purgeAllOpen, setPurgeAllOpen] = useState(false);
+  const [purgeSelectedOpen, setPurgeSelectedOpen] = useState(false);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [selectionMode, setSelectionMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -227,19 +231,21 @@ export default function TrashListMobile({
           >
             {t("script:trash_restore")}
           </MobileBatchBarButton>
-          <Popconfirm
-            description={t("script:trash_purge_confirm_body", { count: selected.size })}
-            destructive
-            confirmText={t("script:trash_purge")}
-            cancelText={t("editor:cancel")}
-            onConfirm={() => {
-              void onPurge([...selected]);
-              exitSelection();
-            }}
-          >
-            <MobileBatchBarButton destructive>{t("script:trash_purge")}</MobileBatchBarButton>
-          </Popconfirm>
+          <MobileBatchBarButton destructive onClick={() => setPurgeSelectedOpen(true)}>
+            {t("script:trash_purge")}
+          </MobileBatchBarButton>
         </MobileBatchBar>
+        <PurgeConfirmDialog
+          open={purgeSelectedOpen}
+          onOpenChange={setPurgeSelectedOpen}
+          title={t("script:trash_purge_selected_title", { count: selected.size })}
+          count={selected.size}
+          names={list.filter((item) => selected.has(item.uuid)).map((item) => item.name)}
+          onConfirm={() => {
+            void onPurge([...selected]);
+            exitSelection();
+          }}
+        />
       </div>
     );
   }
@@ -298,30 +304,26 @@ export default function TrashListMobile({
         </button>
       </div>
 
-      <AlertDialog open={purgeAllOpen} onOpenChange={setPurgeAllOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("script:trash_purge_confirm_title")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("script:trash_purge_confirm_body", { count: list.length })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="flex items-center gap-2 px-3 py-2.5 rounded-sm bg-destructive/10">
-            <TriangleAlert className="w-3.5 h-3.5 shrink-0 text-destructive" />
-            <span className="text-xs font-medium text-destructive">{t("script:trash_purge_confirm_warn")}</span>
-          </div>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("editor:cancel")}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => void onPurge(list.map((i) => i.uuid))}>
-              {t("script:trash_purge")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <PurgeConfirmDialog
+        open={purgeAllOpen}
+        onOpenChange={setPurgeAllOpen}
+        title={t("script:trash_purge_confirm_title")}
+        count={list.length}
+        onConfirm={() => void onPurge(list.map((item) => item.uuid))}
+      />
 
       <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
         {!list.length ? (
           <EmptyState icon={Trash2} title={t("script:trash_empty_title")} description={emptyDesc} />
+        ) : !visible.length ? (
+          <ScriptListEmpty
+            filtered
+            onClearFilters={() => {
+              setSourceFilter("all");
+              onClearKeyword?.();
+            }}
+            navigate={navigate}
+          />
         ) : (
           visible.map((item) => (
             <TrashRowMobile
