@@ -27,6 +27,7 @@
   "allow_action": "Erlauben",
   "deny_action": "Verweigern",
   "ignore_action": "Ignorieren",
+  "ignore_action_countdown": "Ignorieren (automatisch in {{second}} s)",
   "cancel_action": "Abbrechen",
   "loading_confirm": "Autorisierungsanfrage wird geladen…",
   "cookie_warning_title": "Hochsensible Berechtigung",

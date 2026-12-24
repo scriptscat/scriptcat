@@ -27,6 +27,7 @@
   "allow_action": "Разрешить",
   "deny_action": "Отклонить",
   "ignore_action": "Игнорировать",
+  "ignore_action_countdown": "Игнорировать (автоматически через {{second}} с)",
   "cancel_action": "Отмена",
   "loading_confirm": "Загрузка запроса разрешения…",
   "cookie_warning_title": "Особо чувствительное разрешение",
