@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { initTestLanguage } from "@Tests/initTestLanguage";
 import type { Script } from "@App/app/repo/scripts";
@@ -26,6 +26,10 @@ const h = vi.hoisted(() => ({
   setScriptValues: vi.fn((_params: { uuid: string; isReplace: boolean }) => Promise.resolve()),
   subscribeInstall: vi.fn((_subscribe: { url: string }) => Promise.resolve("url")),
   restoreConfigBundle: vi.fn((_bundle: ConfigBundle) => Promise.resolve()),
+  getAllScripts: vi.fn(() => Promise.resolve([{ uuid: "l1" }, { uuid: "l2" }])),
+  deletes: vi.fn((_uuids: string[]) => Promise.resolve()),
+  trashEnabled: vi.fn(() => Promise.resolve(true)),
+  notifyError: vi.fn(),
 }));
 
 function mkScript(p: Partial<Script>): Script {
@@ -60,11 +64,14 @@ vi.mock("@App/app/repo/scripts", () => ({
   },
 }));
 vi.mock("@App/pages/store/features/script", () => ({
-  scriptClient: { install: h.install },
+  scriptClient: { install: h.install, getAllScripts: h.getAllScripts, deletes: h.deletes },
   synchronizeClient: { importResources: h.importResources, restoreConfigBundle: h.restoreConfigBundle },
   valueClient: { setScriptValues: h.setScriptValues },
   subscribeClient: { install: h.subscribeInstall },
 }));
+
+vi.mock("@App/pages/store/global", () => ({ systemConfig: { getTrashEnabled: h.trashEnabled } }));
+vi.mock("@App/pages/components/ui/toast", () => ({ notify: { error: h.notifyError } }));
 
 import { useImport } from "./hooks";
 
@@ -315,5 +322,85 @@ describe("useImport 导入编排", () => {
     expect(h.install).toHaveBeenCalledTimes(1);
     expect(h.importResources).not.toHaveBeenCalled();
     expect(h.setScriptValues).not.toHaveBeenCalled();
+  });
+});
+
+describe("导入结果如实反映", () => {
+  const failOnce = (uuid: string) =>
+    h.install.mockImplementation((params) =>
+      params.script.uuid === uuid
+        ? Promise.reject(new Error("write failed"))
+        : Promise.resolve({ update: false, updatetime: 0 })
+    );
+  afterEach(() => h.install.mockImplementation(() => Promise.resolve({ update: false, updatetime: 0 })));
+
+  it("部分脚本写入失败时，统计只算成功项，并给出失败名称与原因", async () => {
+    failOnce("b");
+    const { result } = await renderLoaded([
+      mkBackupScript({ name: "A", uuid: "a", values: { x: 1 } }),
+      mkBackupScript({ name: "B", uuid: "b", values: { x: 1, y: 2 } }),
+    ]);
+    await act(async () => void (await result.current.onImport()));
+
+    expect(result.current.phase).toBe("done");
+    expect(result.current.summary).toEqual({ scripts: 1, subscribes: 0, values: 1 });
+    expect(result.current.importStatus.b).toBe("failed");
+    expect(result.current.failures).toEqual([{ id: "b", name: "B", reason: "write failed" }]);
+  });
+
+  it("重试只重新导入失败项，成功后统计补齐且不再有失败项", async () => {
+    failOnce("b");
+    const { result } = await renderLoaded([
+      mkBackupScript({ name: "A", uuid: "a" }),
+      mkBackupScript({ name: "B", uuid: "b" }),
+    ]);
+    await act(async () => void (await result.current.onToggleOverwrite()));
+    await act(async () => void (await result.current.onImport()));
+    h.install.mockClear();
+    h.deletes.mockClear();
+    h.install.mockImplementation(() => Promise.resolve({ update: false, updatetime: 0 }));
+
+    await act(async () => void (await result.current.onRetryFailed()));
+
+    expect(h.install.mock.calls.map(([params]) => params.script.uuid)).toEqual(["b"]);
+    // 重试若再清空一次本地脚本，会把刚导入成功的一起删掉
+    expect(h.deletes).not.toHaveBeenCalled();
+    expect(result.current.summary.scripts).toBe(2);
+    expect(result.current.failures).toEqual([]);
+  });
+
+  it("设置还原失败时计入失败项，可单独重试", async () => {
+    h.restoreConfigBundle.mockRejectedValueOnce(new Error("bad config"));
+    const { result } = await renderLoaded([], [], configBundle);
+    act(() => result.current.onToggleAllSections());
+    await act(async () => void (await result.current.onImport()));
+    expect(result.current.failures).toEqual([{ id: "settings", name: "", reason: "bad config" }]);
+
+    await act(async () => void (await result.current.onRetryFailed()));
+    expect(h.restoreConfigBundle).toHaveBeenCalledTimes(2);
+    expect(result.current.failures).toEqual([]);
+  });
+});
+
+describe("导入前清空本地脚本", () => {
+  it("勾选后给出将移除的数量与能否从回收站恢复，完成后报告实际移除数量", async () => {
+    const { result } = await renderLoaded([mkBackupScript({ name: "A", uuid: "a" })]);
+    await act(async () => void (await result.current.onToggleOverwrite()));
+    expect(result.current.localScripts).toEqual({ count: 2, recoverable: true });
+
+    await act(async () => void (await result.current.onImport()));
+    expect(h.deletes).toHaveBeenCalledWith(["l1", "l2"]);
+    expect(result.current.removedLocal).toEqual({ count: 2, recoverable: true });
+  });
+
+  it("清空失败时回到可导入状态并提示，不继续导入", async () => {
+    h.deletes.mockRejectedValueOnce(new Error("locked"));
+    const { result } = await renderLoaded([mkBackupScript({ name: "A", uuid: "a" })]);
+    await act(async () => void (await result.current.onToggleOverwrite()));
+    await act(async () => void (await result.current.onImport()));
+
+    expect(result.current.phase).toBe("ready");
+    expect(h.install).not.toHaveBeenCalled();
+    expect(h.notifyError).toHaveBeenCalledWith(expect.stringContaining("locked"));
   });
 });

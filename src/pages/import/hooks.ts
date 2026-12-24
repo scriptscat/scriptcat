@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { Script } from "@App/app/repo/scripts";
 import { SCRIPT_STATUS_ENABLE, SCRIPT_STATUS_DISABLE, ScriptDAO } from "@App/app/repo/scripts";
 import type { ScriptData, SubscribeData } from "@App/pkg/backup/struct";
@@ -15,6 +16,8 @@ import { loadAsyncJSZip } from "@App/pkg/utils/jszip-x";
 import { parseBackupZipFile } from "@App/pkg/backup/utils";
 import { prepareScriptByCode, prepareSubscribeByCode } from "@App/pkg/utils/script";
 import { encodeRValue, type TKeyValuePair } from "@App/pkg/utils/message_value";
+import { notify } from "@App/pages/components/ui/toast";
+import { systemConfig } from "@App/pages/store/global";
 import { scriptClient, synchronizeClient, valueClient, subscribeClient } from "@App/pages/store/features/script";
 import {
   deriveSelfMetadata,
@@ -27,7 +30,12 @@ import {
   toSubscribeImportItem,
   type PreparedSubscribe,
 } from "./logic";
-import type { ImportItemStatus, ImportPhase, ImportView } from "./components";
+import type { ImportItemStatus, ImportPhase, ImportView, LocalScripts } from "./components";
+
+/** 「还原设置」在失败清单中的 id */
+const SETTINGS_ID = "settings";
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** 解析脚本启用态(对照 v1.4-agent:item.enabled / options.settings.enabled / background|crontab 推断) */
 function resolveEnabled(item: ScriptData, script: Script): boolean {
@@ -39,6 +47,7 @@ function resolveEnabled(item: ScriptData, script: Script): boolean {
 
 /** 备份数据导入页面的数据与交互逻辑 */
 export function useImport(): ImportView {
+  const { t } = useTranslation();
   const [phase, setPhase] = useState<ImportPhase>("loading");
   const [filename, setFilename] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
@@ -57,7 +66,10 @@ export function useImport(): ImportView {
   const [selectedSections, setSelectedSections] = useState<Set<SectionId>>(() => new Set());
   const [doneCount, setDoneCount] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
-  const [summaryState, setSummaryState] = useState({ scripts: 0, subscribes: 0, values: 0 });
+  // 导入失败的原因(脚本 uuid / 订阅 url / SETTINGS_ID → 原因)
+  const [failReasons, setFailReasons] = useState<Record<string, string>>({});
+  const [localScripts, setLocalScripts] = useState<LocalScripts | undefined>(undefined);
+  const [removedLocal, setRemovedLocal] = useState<LocalScripts | undefined>(undefined);
   // 重试时自增以重跑装配 effect(对照 install useInstallData 的 reloadKey)
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -194,109 +206,152 @@ export function useImport(): ImportView {
     );
   }, []);
 
+  /** 逐项导入；重试时只传失败的那部分，已成功项的状态保持不变 */
+  const runImport = useCallback(
+    async (scriptIds: Set<string>, subscribeIds: Set<string>, restoreSettings: boolean) => {
+      const pickedScripts = scriptData.filter((d) => d.script && !d.error && scriptIds.has(d.script.script.uuid));
+      const pickedSubs = subData.filter((p) => p.subscribe && !p.error && subscribeIds.has(p.subscribe.url));
+
+      setImportStatus((prev) => {
+        const next = { ...prev };
+        for (const item of scripts) {
+          if (item.importable && scriptIds.has(item.id)) next[item.id] = "pending";
+          else next[item.id] ??= "skipped";
+        }
+        for (const item of subscribes) {
+          if (item.importable && subscribeIds.has(item.id)) next[item.id] = "pending";
+          else next[item.id] ??= "skipped";
+        }
+        return next;
+      });
+      setFailReasons({});
+      setTotalCount(pickedScripts.length + pickedSubs.length);
+      setDoneCount(0);
+      setPhase("importing");
+
+      const mark = (id: string, status: ImportItemStatus) => setImportStatus((prev) => ({ ...prev, [id]: status }));
+      const fail = (id: string, e: unknown) => setFailReasons((prev) => ({ ...prev, [id]: errorText(e) }));
+      const bump = () => setDoneCount((n) => n + 1);
+
+      await Promise.all(
+        pickedScripts.map(async (d) => {
+          const s = d.script!.script;
+          mark(s.uuid, "importing");
+          try {
+            if (s.ignoreVersion) s.ignoreVersion = "";
+            await scriptClient.install({
+              script: s,
+              code: d.code,
+              createtime: d.lastModificationDate,
+              updatetime: d.lastModificationDate,
+              overwriteSelfMetadata: true,
+            });
+            let failedResources: string[] = [];
+            if (hasResources(d)) {
+              // 资源逐项导入，单个资源失败不影响脚本本体已安装；失败清单逐项回显而非只落后台 log(#1150)
+              failedResources =
+                (await synchronizeClient.importResources(s.uuid, d.requires, d.resources, d.requiresCss)) || [];
+            }
+            const entries = Object.entries(d.storage?.data || {});
+            if (entries.length > 0) {
+              const keyValuePairs: TKeyValuePair[] = entries.map(([k, v]) => [k, encodeRValue(v)]);
+              await valueClient.setScriptValues({
+                uuid: s.uuid,
+                keyValuePairs,
+                isReplace: false,
+                ts: d.storage.ts || 0,
+              });
+            }
+            setResourceErrors((prev) => ({ ...prev, [s.uuid]: failedResources }));
+            mark(s.uuid, failedResources.length > 0 ? "warning" : "done");
+          } catch (e) {
+            mark(s.uuid, "failed");
+            fail(s.uuid, e);
+          }
+          bump();
+        })
+      );
+
+      await Promise.all(
+        pickedSubs.map(async (p) => {
+          const sub = p.subscribe!;
+          mark(sub.url, "importing");
+          try {
+            await subscribeClient.install(sub);
+            mark(sub.url, "done");
+          } catch (e) {
+            mark(sub.url, "failed");
+            fail(sub.url, e);
+          }
+          bump();
+        })
+      );
+
+      // 应用备份包内选中的 ScriptCat 设置板块(#1533)
+      if (restoreSettings && selectedSections.size > 0 && configBundle) {
+        try {
+          await synchronizeClient.restoreConfigBundle(filterConfigBundle(configBundle, selectedSections));
+        } catch (e) {
+          fail(SETTINGS_ID, e);
+        }
+      }
+
+      setPhase("done");
+    },
+    [scriptData, subData, scripts, subscribes, selectedSections, configBundle]
+  );
+
   const onImport = useCallback(async () => {
-    const pickedScripts = scriptData.filter((d) => d.script && !d.error && selectedScripts.has(d.script.script.uuid));
-    const pickedSubs = subData.filter((p) => p.subscribe && !p.error && selectedSubscribes.has(p.subscribe.url));
-
-    setImportStatus(() => {
-      const init: Record<string, ImportItemStatus> = {};
-      for (const item of scripts) {
-        init[item.id] = item.importable && selectedScripts.has(item.id) ? "pending" : "skipped";
-      }
-      for (const item of subscribes) {
-        init[item.id] = item.importable && selectedSubscribes.has(item.id) ? "pending" : "skipped";
-      }
-      return init;
-    });
-    setResourceErrors({});
-    setSummaryState(summarize(scripts, subscribes, selectedScripts, selectedSubscribes));
-    setTotalCount(pickedScripts.length + pickedSubs.length);
-    setDoneCount(0);
     setPhase("importing");
-
     // 覆盖模式(#841)：导入前清空本地全部脚本，避免与云端精简过的共存
     if (overwriteLocal) {
-      const all = await scriptClient.getAllScripts();
-      if (all.length > 0) await scriptClient.deletes(all.map((s) => s.uuid));
-    }
-
-    const mark = (id: string, status: ImportItemStatus) => setImportStatus((prev) => ({ ...prev, [id]: status }));
-    const bump = () => setDoneCount((n) => n + 1);
-
-    await Promise.all(
-      pickedScripts.map(async (d) => {
-        const s = d.script!.script;
-        mark(s.uuid, "importing");
-        try {
-          if (s.ignoreVersion) s.ignoreVersion = "";
-          await scriptClient.install({
-            script: s,
-            code: d.code,
-            createtime: d.lastModificationDate,
-            updatetime: d.lastModificationDate,
-            overwriteSelfMetadata: true,
-          });
-          let failedResources: string[] = [];
-          if (hasResources(d)) {
-            // 资源逐项导入，单个资源失败不影响脚本本体已安装；失败清单逐项回显而非只落后台 log(#1150)
-            failedResources =
-              (await synchronizeClient.importResources(s.uuid, d.requires, d.resources, d.requiresCss)) || [];
-          }
-          const entries = Object.entries(d.storage?.data || {});
-          if (entries.length > 0) {
-            const keyValuePairs: TKeyValuePair[] = entries.map(([k, v]) => [k, encodeRValue(v)]);
-            await valueClient.setScriptValues({ uuid: s.uuid, keyValuePairs, isReplace: false, ts: d.storage.ts || 0 });
-          }
-          if (failedResources.length > 0) {
-            setResourceErrors((prev) => ({ ...prev, [s.uuid]: failedResources }));
-            mark(s.uuid, "warning");
-          } else {
-            mark(s.uuid, "done");
-          }
-        } catch {
-          mark(s.uuid, "skipped");
-        }
-        bump();
-      })
-    );
-
-    await Promise.all(
-      pickedSubs.map(async (p) => {
-        const sub = p.subscribe!;
-        mark(sub.url, "importing");
-        try {
-          await subscribeClient.install(sub);
-          mark(sub.url, "done");
-        } catch {
-          mark(sub.url, "skipped");
-        }
-        bump();
-      })
-    );
-
-    // 应用备份包内选中的 ScriptCat 设置板块(#1533)
-    if (selectedSections.size > 0 && configBundle) {
       try {
-        await synchronizeClient.restoreConfigBundle(filterConfigBundle(configBundle, selectedSections));
-      } catch {
-        /* 设置还原失败不阻断脚本导入结果 */
+        const all = await scriptClient.getAllScripts();
+        const recoverable = await systemConfig.getTrashEnabled();
+        if (all.length > 0) {
+          await scriptClient.deletes(all.map((s) => s.uuid));
+          setRemovedLocal({ count: all.length, recoverable });
+        }
+      } catch (e) {
+        notify.error(`${t("install:importpage.overwrite_failed")}: ${errorText(e)}`);
+        setPhase("ready");
+        return;
       }
     }
+    await runImport(selectedScripts, selectedSubscribes, true);
+  }, [overwriteLocal, runImport, selectedScripts, selectedSubscribes, t]);
 
-    setPhase("done");
-  }, [
-    scriptData,
-    subData,
-    scripts,
-    subscribes,
-    selectedScripts,
-    selectedSubscribes,
-    overwriteLocal,
-    selectedSections,
-    configBundle,
-  ]);
+  const onRetryFailed = useCallback(() => {
+    const failed = new Set(Object.keys(failReasons));
+    return runImport(failed, failed, failed.has(SETTINGS_ID));
+  }, [failReasons, runImport]);
 
-  const onToggleOverwrite = useCallback(() => setOverwriteLocal((v) => !v), []);
+  const summary = useMemo(() => {
+    const imported = new Set(
+      Object.keys(importStatus).filter((id) => importStatus[id] === "done" || importStatus[id] === "warning")
+    );
+    return summarize(scripts, subscribes, imported, imported);
+  }, [importStatus, scripts, subscribes]);
+
+  const failures = useMemo(() => {
+    const names = new Map([...scripts, ...subscribes].map((item) => [item.id, item.name]));
+    return Object.entries(failReasons).map(([id, reason]) => ({ id, name: names.get(id) ?? "", reason }));
+  }, [failReasons, scripts, subscribes]);
+
+  // 勾选时就读出会移除多少脚本、能否找回，让用户在点导入前看到后果
+  const onToggleOverwrite = useCallback(async () => {
+    const next = !overwriteLocal;
+    setOverwriteLocal(next);
+    setLocalScripts(undefined);
+    if (!next) return;
+    try {
+      const [all, recoverable] = await Promise.all([scriptClient.getAllScripts(), systemConfig.getTrashEnabled()]);
+      setLocalScripts({ count: all.length, recoverable });
+    } catch (e) {
+      setOverwriteLocal(false);
+      notify.error(errorText(e));
+    }
+  }, [overwriteLocal]);
   const onToggleSection = useCallback((id: SectionId) => {
     setSelectedSections((prev) => {
       const next = new Set(prev);
@@ -337,7 +392,10 @@ export function useImport(): ImportView {
     selectedSections,
     doneCount,
     totalCount,
-    summary: summaryState,
+    summary,
+    failures,
+    localScripts,
+    removedLocal,
     onToggleOverwrite,
     onToggleSection,
     onToggleAllSections,
@@ -350,6 +408,7 @@ export function useImport(): ImportView {
     onCancel,
     onClose,
     onRetry,
+    onRetryFailed,
     onOpenScriptList,
   };
 }
