@@ -165,7 +165,8 @@ export function TopProgressBar({ done, total }: { done: number; total: number })
 }
 
 /** TopBar 上下文 chip:随阶段切换语义色 + 图标(审阅/解析/导入/完成/失败) */
-const CHIP: Record<ImportPhase, { cls: string; icon: ReactNode; key: string }> = {
+type ChipState = ImportPhase | "partial";
+const CHIP: Record<ChipState, { cls: string; icon: ReactNode; key: string }> = {
   ready: { cls: "bg-muted text-fg-secondary", icon: <Download className="size-3.5 shrink-0" />, key: "context_review" },
   empty: { cls: "bg-muted text-fg-secondary", icon: <Download className="size-3.5 shrink-0" />, key: "context_review" },
   loading: {
@@ -183,6 +184,11 @@ const CHIP: Record<ImportPhase, { cls: string; icon: ReactNode; key: string }> =
     icon: <CircleCheck className="size-3.5 shrink-0" />,
     key: "context_done",
   },
+  partial: {
+    cls: "bg-warning-bg text-warning-fg",
+    icon: <TriangleAlert className="size-3.5 shrink-0" />,
+    key: "failed_title",
+  },
   error: {
     cls: "bg-destructive/10 text-destructive",
     icon: <CircleX className="size-3.5 shrink-0" />,
@@ -195,7 +201,7 @@ const CHIP: Record<ImportPhase, { cls: string; icon: ReactNode; key: string }> =
   },
 };
 
-function ContextChip({ phase }: { phase: ImportPhase }) {
+function ContextChip({ phase }: { phase: ChipState }) {
   const { t } = useTranslation();
   const c = CHIP[phase];
   return (
@@ -215,7 +221,8 @@ export function ImportLayout({
   actions,
   children,
 }: {
-  phase: ImportPhase;
+  /** 顶栏状态;"partial" 为完成但有失败项 */
+  phase: ChipState;
   progress?: { done: number; total: number };
   actions?: ReactNode;
   children: ReactNode;
@@ -1130,7 +1137,7 @@ export function DesktopView({ view }: { view: ImportView }) {
   }
   if (view.phase === "done") {
     return (
-      <ImportLayout phase={view.phase}>
+      <ImportLayout phase={view.failures.length > 0 ? "partial" : "done"}>
         <ImportComplete view={view} />
       </ImportLayout>
     );

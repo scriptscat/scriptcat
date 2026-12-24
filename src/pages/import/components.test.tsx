@@ -269,7 +269,8 @@ describe("导入桌面视图 状态屏", () => {
       onRetryFailed,
     });
     const complete = screen.getByTestId("import-complete");
-    expect(within(complete).queryByText("导入完成")).toBeNull();
+    // 顶栏状态与完成屏一致，不能一处说完成、一处说失败
+    expect(screen.queryByText("导入完成")).toBeNull();
     expect(within(complete).getByText("部分导入失败")).toBeInTheDocument();
     expect(within(complete).getByText("夜间模式")).toBeInTheDocument();
     expect(within(complete).getByText("write failed")).toBeInTheDocument();
