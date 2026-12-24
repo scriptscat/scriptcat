@@ -31,6 +31,7 @@ const h = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
   toastError: vi.fn(),
+  toastInfo: vi.fn(),
   openInCurrentTab: vi.fn(() => Promise.resolve()),
 }));
 
@@ -60,7 +61,7 @@ vi.mock("@App/pages/components/ui/toast", () => ({
   notify: {
     success: h.toastSuccess,
     error: h.toastError,
-    info: vi.fn(),
+    info: h.toastInfo,
     warning: h.toastWarning,
     loading: vi.fn(),
     promise: vi.fn(),
@@ -142,6 +143,17 @@ describe("批量更新 Hook useBatchUpdate 检查完成反馈", () => {
 
     expect(h.toastSuccess).toHaveBeenCalledTimes(1);
     expect(h.toastSuccess.mock.calls[0][0]).toBe(t("install:updatepage.toast_uptodate"));
+  });
+
+  it("没有可检查的脚本时提示没有检查任何脚本，而不是「均为最新」", async () => {
+    const { result } = renderHook(() => useBatchUpdate());
+    await act(async () => {});
+
+    act(() => result.current.onCheckNow());
+    await runCheck([], { total: 0, failures: [] });
+
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(h.toastInfo).toHaveBeenCalledWith(t("install:updatepage.empty_none_title"));
   });
 
   it("检查全部失败时提示失败数量，而不是「均为最新」", async () => {

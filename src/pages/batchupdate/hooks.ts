@@ -152,6 +152,8 @@ export function useBatchUpdate(): BatchUpdateViewProps {
           notify.success(t("install:updatepage.toast_found", { count: updates.length }));
         } else if (failed > 0) {
           notify.error(t("install:updatepage.check_failed_count", { count: failed }));
+        } else if (record.summary?.total === 0) {
+          notify.info(t("install:updatepage.empty_none_title"));
         } else {
           notify.success(t("install:updatepage.toast_uptodate"));
         }
