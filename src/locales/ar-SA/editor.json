@@ -84,6 +84,7 @@
   "cut": "قص",
   "paste": "لصق",
   "user_config": "إعدادات المستخدم",
+  "config_changed_groups": "المجموعات المعدّلة: {{count}}",
   "storage_api": "واجهة التخزين (Storage API)",
   "use_file_system": "نظام الملفات قيد الاستخدام",
   "open_directory": "فتح المجلد",

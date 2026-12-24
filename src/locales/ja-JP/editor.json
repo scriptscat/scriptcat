@@ -84,6 +84,7 @@
   "cut": "切り取り",
   "paste": "貼り付け",
   "user_config": "ユーザー設定",
+  "config_changed_groups": "{{count}} 個のグループに変更あり",
   "storage_api": "ストレージAPI",
   "use_file_system": "使用するファイルシステム",
   "open_directory": "ディレクトリを開く",

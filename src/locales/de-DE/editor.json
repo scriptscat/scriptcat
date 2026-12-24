@@ -84,6 +84,7 @@
   "cut": "Ausschneiden",
   "paste": "Einfügen",
   "user_config": "Benutzerkonfiguration",
+  "config_changed_groups": "Geänderte Gruppen: {{count}}",
   "storage_api": "Speicher-API",
   "use_file_system": "Verwendetes Dateisystem",
   "open_directory": "Verzeichnis öffnen",

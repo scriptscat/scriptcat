@@ -84,6 +84,7 @@
   "cut": "Cut",
   "paste": "Paste",
   "user_config": "User Config",
+  "config_changed_groups": "Groups changed: {{count}}",
   "storage_api": "Storage API",
   "use_file_system": "File System in Use",
   "open_directory": "Open Directory",

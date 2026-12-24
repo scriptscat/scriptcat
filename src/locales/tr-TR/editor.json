@@ -84,6 +84,7 @@
   "cut": "Kes",
   "paste": "Yapıştır",
   "user_config": "Kullanıcı Yapılandırması",
+  "config_changed_groups": "{{count}} grupta değişiklik var",
   "storage_api": "Depolama API'si",
   "use_file_system": "Kullanılan Dosya Sistemi",
   "open_directory": "Dizini Aç",

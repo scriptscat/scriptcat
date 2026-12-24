@@ -84,6 +84,7 @@
   "cut": "剪切",
   "paste": "粘贴",
   "user_config": "用户配置",
+  "config_changed_groups": "{{count}} 个分组有修改",
   "storage_api": "Storage API",
   "use_file_system": "使用的文件系统",
   "open_directory": "打开目录",

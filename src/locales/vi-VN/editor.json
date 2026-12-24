@@ -84,6 +84,7 @@
   "cut": "Cắt",
   "paste": "Dán",
   "user_config": "Cấu hình người dùng",
+  "config_changed_groups": "{{count}} nhóm có thay đổi",
   "storage_api": "Api lưu trữ",
   "use_file_system": "Hệ thống tệp đang được sử dụng",
   "open_directory": "Mở thư mục",

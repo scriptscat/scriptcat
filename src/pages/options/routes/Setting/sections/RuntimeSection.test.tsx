@@ -187,11 +187,13 @@ describe("运行时分区-存储配置", () => {
     expect(set).not.toHaveBeenCalled();
   });
 
-  it("重置存储配置写入 unset 默认值", async () => {
+  it("重置存储配置先确认，确认后写入 unset 默认值", async () => {
     mockStorage({ status: "success", filesystem: "webdav", params: { webdav: { url: "https://dav" } } });
     render(<RuntimeSection register={() => () => {}} />);
     const reset = await screen.findByTestId("cat_storage_reset");
     await act(async () => fireEvent.click(reset));
+    expect(set).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByTestId("popconfirm-confirm")));
     expect(set).toHaveBeenCalledWith("cat_file_storage", { status: "unset", filesystem: "webdav", params: {} });
   });
 

@@ -84,6 +84,7 @@
   "cut": "Recortar",
   "paste": "Colar",
   "user_config": "Configuração do usuário",
+  "config_changed_groups": "Grupos alterados: {{count}}",
   "storage_api": "Storage API",
   "use_file_system": "Sistema de arquivos em uso",
   "open_directory": "Abrir diretório",

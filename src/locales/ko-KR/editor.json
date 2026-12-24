@@ -84,6 +84,7 @@
   "cut": "잘라내기",
   "paste": "붙여넣기",
   "user_config": "사용자 설정(UserConfig)",
+  "config_changed_groups": "변경된 그룹 {{count}}개",
   "storage_api": "저장소 API",
   "use_file_system": "사용 중인 파일 시스템",
   "open_directory": "디렉터리 열기",

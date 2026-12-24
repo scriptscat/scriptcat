@@ -84,6 +84,7 @@
   "cut": "Вырезать",
   "paste": "Вставить",
   "user_config": "Конфигурация пользователя",
+  "config_changed_groups": "Изменено групп: {{count}}",
   "storage_api": "Storage API",
   "use_file_system": "Используемая файловая система",
   "open_directory": "Открыть папку",
