@@ -306,7 +306,9 @@ describe("ScriptEditor 批量关闭标签页", () => {
 
 describe("ScriptEditor 储存批量编辑未保存", () => {
   const editStorage = async () => {
-    fireEvent.click(await screen.findByTestId("view-storage"));
+    // 工具栏先于脚本加载渲染，须等标签页打开后切换子页才有效
+    await screen.findByTestId("tab-u1");
+    fireEvent.click(screen.getByTestId("view-storage"));
     fireEvent.click(screen.getByTestId("storage-edit-u1"));
   };
 
