@@ -1,6 +1,8 @@
 {
   "save": "저장",
   "save_success": "저장되었습니다",
+  "saved": "저장됨",
+  "unsaved": "저장되지 않음",
   "copy": "복사",
   "find": "찾기",
   "replace": "바꾸기",

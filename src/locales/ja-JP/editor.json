@@ -1,6 +1,8 @@
 {
   "save": "保存",
   "save_success": "保存しました",
+  "saved": "保存済み",
+  "unsaved": "未保存",
   "copy": "コピー",
   "find": "検索",
   "replace": "置換",

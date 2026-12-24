@@ -14,6 +14,7 @@ const baseProps = () => ({
   subView: "code" as const,
   onSubView: vi.fn(),
   hasActive: true,
+  saveState: "unsaved" as const,
   canRun: true,
   onSave: vi.fn(),
   onSaveAs: vi.fn(),
@@ -39,10 +40,10 @@ const openSub = async (el: HTMLElement) => {
 describe("EditorToolbar 桌面端编辑器工具栏", () => {
   it("文件 → 保存 应回调 onSave", async () => {
     const props = baseProps();
-    const { getByLabelText, getByText } = render(<EditorToolbar {...props} />);
+    const { getByLabelText, getByText, getByRole } = render(<EditorToolbar {...props} />);
     await openRoot(getByLabelText("更多"));
     await openSub(getByText("文件"));
-    fireEvent.click(getByText("保存").closest('[role="menuitem"]')!);
+    fireEvent.click(getByRole("menuitem", { name: /^保存/ }));
     expect(props.onSave).toHaveBeenCalledOnce();
   });
 
@@ -121,10 +122,10 @@ describe("EditorToolbar 桌面端编辑器工具栏", () => {
 
   it("Mac 平台下保存快捷键应以 ⌘ 图标展示", async () => {
     vi.stubGlobal("navigator", { userAgentData: { platform: "macOS" }, userAgent: "" });
-    const { getByLabelText, getByText } = render(<EditorToolbar {...baseProps()} />);
+    const { getByLabelText, getByText, getByRole } = render(<EditorToolbar {...baseProps()} />);
     await openRoot(getByLabelText("更多"));
     await openSub(getByText("文件"));
-    expect(getByText("⌘S")).toBeInTheDocument();
+    expect(getByRole("menuitem", { name: /^保存/ })).toHaveTextContent("⌘S");
     expect(getByText("⇧⌘S")).toBeInTheDocument();
   });
 
@@ -300,5 +301,42 @@ describe("EditorToolbar 桌面端编辑器工具栏", () => {
     const item = getByText("隐藏脚本列表").closest('[role="menuitem"]')!;
     expect(item.textContent).toContain("⌘B");
     expect(item.textContent).not.toContain("Ctrl");
+  });
+});
+
+describe("EditorToolbar 保存按钮", () => {
+  it("未保存时标明状态，点击保存按钮回调 onSave", () => {
+    const props = baseProps();
+    const { getByTestId } = render(<EditorToolbar {...props} />);
+    expect(getByTestId("editor-save-state")).toHaveTextContent("未保存");
+    fireEvent.click(getByTestId("editor-save"));
+    expect(props.onSave).toHaveBeenCalledOnce();
+  });
+
+  it("已保存时标明状态并禁用按钮", () => {
+    const { getByTestId } = render(<EditorToolbar {...baseProps()} saveState="saved" />);
+    expect(getByTestId("editor-save-state")).toHaveTextContent("已保存");
+    expect(getByTestId("editor-save")).toBeDisabled();
+  });
+
+  it("保存进行中禁用按钮，避免重复提交", () => {
+    const { getByTestId } = render(<EditorToolbar {...baseProps()} saveState="saving" />);
+    expect(getByTestId("editor-save")).toBeDisabled();
+    expect(getByTestId("editor-save")).toHaveAttribute("aria-busy", "true");
+  });
+
+  it("没有打开脚本时不显示保存状态，按钮禁用", () => {
+    const { getByTestId, queryByTestId } = render(<EditorToolbar {...baseProps()} hasActive={false} />);
+    expect(queryByTestId("editor-save-state")).toBeNull();
+    expect(getByTestId("editor-save")).toBeDisabled();
+  });
+
+  it("按钮上的快捷键按平台显示", () => {
+    const { getByTestId, unmount } = render(<EditorToolbar {...baseProps()} />);
+    expect(getByTestId("editor-save")).toHaveTextContent("Ctrl+S");
+    unmount();
+    vi.stubGlobal("navigator", { userAgentData: { platform: "macOS" }, userAgent: "" });
+    const mac = render(<EditorToolbar {...baseProps()} />);
+    expect(mac.getByTestId("editor-save")).toHaveTextContent("⌘S");
   });
 });

@@ -70,27 +70,58 @@ vi.mock("./tabs/ResourcePane", () => ({
   invalidateResourcePane,
   usePreloadResourcePane: vi.fn(),
 }));
-vi.mock("./tabs/CodePane", () => ({
-  CodePane: ({
-    onChange,
-    onSave,
-    tab,
-  }: {
-    onChange: (code: string) => void;
-    onSave: (script: Script, editor: { getValue: () => string }) => void;
-    tab: { script: Script };
-  }) => (
-    <>
-      <button data-testid="change" onClick={() => onChange("changed code")} />
-      <button data-testid="save" onClick={() => onSave(tab.script, { getValue: () => "updated code" })} />
-    </>
-  ),
-}));
+// 编辑器内容的替身：change 改它，保存读它，与真实 Monaco 的 getValue 同源
+const editorValue = vi.hoisted(() => ({ current: "code" }));
+vi.mock("./tabs/CodePane", async () => {
+  const { useEffect } = await import("react");
+  const fakeEditor = { getValue: () => editorValue.current };
+  return {
+    CodePane: function CodePaneMock({
+      onChange,
+      onSave,
+      onMount,
+      tab,
+    }: {
+      onChange: (code: string) => void;
+      onSave: (script: Script, editor: { getValue: () => string }) => void;
+      onMount: (editor: { getValue: () => string }) => void;
+      tab: { script: Script };
+    }) {
+      useEffect(() => {
+        onMount(fakeEditor);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+      const change = (code: string) => {
+        editorValue.current = code;
+        onChange(code);
+      };
+      return (
+        <>
+          <button data-testid="change" onClick={() => change("changed code")} />
+          <button data-testid="change-again" onClick={() => change("changed again")} />
+          <button data-testid="save" onClick={() => onSave(tab.script, fakeEditor)} />
+        </>
+      );
+    },
+  };
+});
 vi.mock("./ScriptListPanel", () => ({ default: () => null }));
 vi.mock("./EditorTabs", () => ({ default: () => null }));
 vi.mock("./EditorToolbar", () => ({
-  default: ({ onPreloadSubView }: { onPreloadSubView: (view: "storage") => void }) => (
-    <button data-testid="preload-storage" onPointerEnter={() => onPreloadSubView("storage")} />
+  default: ({
+    onPreloadSubView,
+    onSubView,
+    saveState,
+  }: {
+    onPreloadSubView: (view: "storage") => void;
+    onSubView: (view: "storage") => void;
+    saveState: string;
+  }) => (
+    <>
+      <button data-testid="preload-storage" onPointerEnter={() => onPreloadSubView("storage")} />
+      <button data-testid="open-storage" onClick={() => onSubView("storage")} />
+      <span data-testid="save-state">{saveState}</span>
+    </>
   ),
 }));
 vi.mock("./EditorStatusBar", () => ({ default: () => null }));
@@ -102,7 +133,7 @@ vi.mock("./tabs/SettingsPane", () => ({
   usePreloadSettingsPane,
 }));
 vi.mock("./tabs/StoragePane", () => ({
-  default: () => null,
+  default: () => <textarea aria-label="storage-editor" />,
   invalidateStoragePane,
   preloadStoragePane,
   usePreloadStoragePane,
@@ -121,6 +152,7 @@ vi.mock("@App/pages/components/ui/alert-dialog", () => ({
 import ScriptEditor from "./index";
 
 beforeEach(() => {
+  editorValue.current = "code";
   saveScript.mockResolvedValue({ script, updated: true, updatetime: 200 });
 });
 
@@ -215,5 +247,87 @@ describe("ScriptEditor 脚本列表加载", () => {
     fireEvent.click(screen.getByRole("button", { name: "editor:retry" }));
 
     expect(scriptData.reloadScriptList).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ScriptEditor 全局保存快捷键与保存状态", () => {
+  const pressSave = (target: Element | Window = window, init: KeyboardEventInit = {}) =>
+    fireEvent.keyDown(target, { key: "s", code: "KeyS", ctrlKey: true, ...init });
+
+  it("焦点不在代码区时 Ctrl+S 保存改动，并阻止浏览器弹出保存网页", async () => {
+    renderEditor();
+    fireEvent.click(await screen.findByTestId("change"));
+    expect(screen.getByTestId("save-state")).toHaveTextContent("unsaved");
+
+    let notPrevented = true;
+    await act(async () => {
+      notPrevented = pressSave();
+    });
+
+    expect(notPrevented).toBe(false);
+    expect(saveScript).toHaveBeenCalledOnce();
+    expect(saveScript.mock.calls[0][1]).toBe("changed code");
+    expect(screen.getByTestId("save-state")).toHaveTextContent("saved");
+  });
+
+  it("没有改动时不重复安装脚本，但仍阻止浏览器默认行为", async () => {
+    renderEditor();
+    await screen.findByTestId("save");
+    expect(pressSave()).toBe(false);
+    expect(saveScript).not.toHaveBeenCalled();
+  });
+
+  it("代码编辑器已处理过的按键不再保存第二次", async () => {
+    renderEditor();
+    fireEvent.click(await screen.findByTestId("change"));
+    const editorNode = screen.getByTestId("change");
+    editorNode.addEventListener("keydown", (e) => e.preventDefault());
+    await act(async () => void pressSave(editorNode));
+    expect(saveScript).not.toHaveBeenCalled();
+  });
+
+  it("保存未完成时再次触发不会并发保存，期间的新改动仍标为未保存", async () => {
+    let finish!: (v: unknown) => void;
+    saveScript.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    renderEditor();
+    fireEvent.click(await screen.findByTestId("change"));
+    await act(async () => void pressSave());
+    expect(screen.getByTestId("save-state")).toHaveTextContent("saving");
+    fireEvent.click(screen.getByTestId("change-again"));
+    await act(async () => void pressSave());
+    fireEvent.click(screen.getByTestId("save"));
+    expect(saveScript).toHaveBeenCalledOnce();
+
+    await act(async () => finish({ script, updated: true, updatetime: 200 }));
+    expect(screen.getByTestId("save-state")).toHaveTextContent("unsaved");
+  });
+
+  it("子页的输入框里按 Ctrl+S 不会顺带保存代码", async () => {
+    renderEditor();
+    fireEvent.click(await screen.findByTestId("change"));
+    fireEvent.click(screen.getByTestId("open-storage"));
+    const input = await screen.findByLabelText("storage-editor");
+    expect(pressSave(input)).toBe(false);
+    expect(saveScript).not.toHaveBeenCalled();
+
+    await act(async () => void pressSave());
+    expect(saveScript).toHaveBeenCalledOnce();
+  });
+
+  it("弹窗打开时不在背后保存", async () => {
+    renderEditor();
+    fireEvent.click(await screen.findByTestId("change"));
+    render(<div role="alertdialog" data-state="open" />);
+    expect(pressSave()).toBe(false);
+    expect(saveScript).not.toHaveBeenCalled();
+  });
+
+  it("编辑器自带的查找框不算弹窗，不妨碍保存", async () => {
+    renderEditor();
+    fireEvent.click(await screen.findByTestId("change"));
+    // Monaco 的查找框以 role="dialog" 常驻 DOM，关闭后也不移除
+    render(<div role="dialog" className="find-widget" aria-hidden="true" />);
+    await act(async () => void pressSave());
+    expect(saveScript).toHaveBeenCalledOnce();
   });
 });

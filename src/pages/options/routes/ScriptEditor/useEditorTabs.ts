@@ -32,6 +32,9 @@ export type EditorTabsAction =
   | { type: "markChanged"; uuid: string; code: string }
   | { type: "commitSaved"; uuid: string; code: string; script: Script };
 
+/** 有未保存的内容：改动过，或是 emptyScript 以 createtime 0 标记的、从未安装过的新脚本 */
+export const isUnsaved = (tab: EditorTab) => tab.isChanged || tab.script.createtime === 0;
+
 const has = (tabs: EditorTab[], uuid: string) => tabs.some((t) => t.uuid === uuid);
 
 // 批量关闭后，若激活标签已被移除，则激活剩余的第一个

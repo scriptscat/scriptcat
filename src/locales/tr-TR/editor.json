@@ -1,6 +1,8 @@
 {
   "save": "Kaydet",
   "save_success": "Başarıyla kaydedildi",
+  "saved": "Kaydedildi",
+  "unsaved": "Kaydedilmedi",
   "copy": "Kopyala",
   "find": "Bul",
   "replace": "Değiştir",

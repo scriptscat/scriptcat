@@ -1,6 +1,8 @@
 {
   "save": "Salva",
   "save_success": "Salvato correttamente",
+  "saved": "Salvato",
+  "unsaved": "Non salvato",
   "copy": "Copia",
   "find": "Trova",
   "replace": "Sostituisci",

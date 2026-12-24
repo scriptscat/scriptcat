@@ -1,17 +1,22 @@
 import React, { useEffect } from "react";
-import { Code, Database, Folder, Menu as MenuIcon, SlidersHorizontal } from "lucide-react";
+import { Code, Database, Folder, Loader2, Menu as MenuIcon, Save, SlidersHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@App/pkg/utils/cn";
-import { isMacOS } from "@App/pkg/utils/shortcut";
+import { formatShortcut, isMacOS, isModShortcut } from "@App/pkg/utils/shortcut";
+import { Button } from "@App/pages/components/ui/button";
 import EditorMenu, { type EditorCommand, type SubView } from "./EditorMenu";
 
 export type { EditorCommand, SubView } from "./EditorMenu";
+
+/** 当前脚本的保存状态；从未安装过的新脚本也算 unsaved */
+export type EditorSaveState = "unsaved" | "saving" | "saved";
 
 export interface EditorToolbarProps {
   subView: SubView;
   onSubView: (v: SubView) => void;
   hasActive: boolean;
   canRun: boolean;
+  saveState: EditorSaveState;
   onSave: () => void;
   onSaveAs: () => void;
   onRun: () => void;
@@ -28,6 +33,7 @@ function EditorToolbar(props: EditorToolbarProps) {
     onSubView,
     hasActive,
     canRun,
+    saveState,
     onSave,
     onSaveAs,
     onRun,
@@ -41,15 +47,8 @@ function EditorToolbar(props: EditorToolbarProps) {
   useEffect(() => {
     // 面板开关是全局动作，走捕获阶段：Monaco 或输入框持有焦点时也要能切换，
     // 同时阻止浏览器把 Ctrl+B 当成自己的快捷键（如 Firefox 书签栏）。
-    // Mac 只认 ⌘B —— ⌃B 在 macOS 文本编辑中是「光标左移」，抢占会破坏输入。
     const onKeyDown = (e: KeyboardEvent) => {
-      // 认 e.key 也认 e.code：非拉丁布局下物理 B 键的 e.key 是本地字符（俄文为「и」），
-      // 只看 e.key 会让这些用户完全按不出快捷键；只看 e.code 又会让重映射键位（Dvorak）的
-      // 用户按不出他键帽上标的那个 B。两者取其一命中即可。
-      const isB = e.code === "KeyB" || e.key.toLowerCase() === "b";
-      if (!isB || e.altKey || e.shiftKey) return;
-      const primary = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (!primary) return;
+      if (!isModShortcut(e, "B", mac)) return;
       e.preventDefault();
       if (e.repeat) return;
       onToggleScriptList();
@@ -78,7 +77,7 @@ function EditorToolbar(props: EditorToolbarProps) {
   );
 
   return (
-    <div className="flex h-10 shrink-0 items-stretch gap-1 border-b border-border bg-card px-2">
+    <div className="@container/editor-toolbar flex h-10 shrink-0 items-stretch gap-1 border-b border-border bg-card px-2">
       <EditorMenu
         hover
         align="start"
@@ -101,6 +100,32 @@ function EditorToolbar(props: EditorToolbarProps) {
       {tabBtn("storage", t("editor:storage"), Database, t("editor:script_storage_tooltip"))}
       {tabBtn("resource", t("editor:resource"), Folder, t("editor:script_resource_tooltip"))}
       {tabBtn("setting", t("editor:script_setting"), SlidersHorizontal, t("editor:script_setting_tooltip"))}
+
+      <div className="ml-auto flex shrink-0 items-center gap-2 pl-2">
+        {hasActive && (
+          <span
+            data-testid="editor-save-state"
+            className="text-xs text-muted-foreground @max-[640px]/editor-toolbar:sr-only"
+          >
+            {saveState === "saved" ? t("editor:saved") : t("editor:unsaved")}
+          </span>
+        )}
+        <Button
+          type="button"
+          size="xs"
+          data-testid="editor-save"
+          aria-label={t("editor:save")}
+          aria-busy={saveState === "saving" || undefined}
+          title={`${t("editor:save")} ${formatShortcut(["mod", "S"], mac)}`}
+          disabled={!hasActive || saveState !== "unsaved"}
+          onClick={onSave}
+        >
+          {saveState === "saving" ? <Loader2 className="animate-spin" /> : <Save />}
+          <span className="@max-[640px]/editor-toolbar:hidden">
+            {`${t("editor:save")} ${formatShortcut(["mod", "S"], mac)}`}
+          </span>
+        </Button>
+      </div>
     </div>
   );
 }

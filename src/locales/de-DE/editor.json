@@ -1,6 +1,8 @@
 {
   "save": "Speichern",
   "save_success": "Erfolgreich gespeichert",
+  "saved": "Gespeichert",
+  "unsaved": "Nicht gespeichert",
   "copy": "Kopieren",
   "find": "Suchen",
   "replace": "Ersetzen",

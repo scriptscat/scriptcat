@@ -8,6 +8,7 @@ import { ScriptDAO, SCRIPT_TYPE_NORMAL } from "@App/app/repo/scripts";
 import { i18nName } from "@App/locales/locales";
 import { prepareScriptByCode } from "@App/pkg/utils/script";
 import { makeBlobURL } from "@App/pkg/utils/utils";
+import { isModShortcut } from "@App/pkg/utils/shortcut";
 import { runtimeClient, scriptClient } from "@App/pages/store/features/script";
 import { useScriptDataManagement } from "@App/pages/options/routes/ScriptList/hooks";
 import {
@@ -25,19 +26,23 @@ import { LoadingState } from "@App/pages/components/ui/loading-state";
 import { StateScreen } from "@App/pages/components/ui/state-screen";
 import { Button } from "@App/pages/components/ui/button";
 import { useIsMobile } from "@App/pages/components/use-is-mobile";
-import { editorTabsReducer, initialEditorTabsState } from "./useEditorTabs";
+import { editorTabsReducer, initialEditorTabsState, isUnsaved } from "./useEditorTabs";
 import { useActiveEditorFocus } from "./useActiveEditorFocus";
 import { emptyScript, loadScriptCode } from "./editorScriptLoaders";
 import { saveScript, SAVE_CANCELED, SAVE_EMPTY_NAME } from "./saveScript";
 import ScriptListPanel from "./ScriptListPanel";
 import EditorTabs from "./EditorTabs";
-import EditorToolbar, { type EditorCommand, type SubView } from "./EditorToolbar";
+import EditorToolbar, { type EditorCommand, type EditorSaveState, type SubView } from "./EditorToolbar";
 import EditorStatusBar from "./EditorStatusBar";
 import MobileEditor from "./MobileEditor";
 import { CodePane, type EditorStatus } from "./tabs/CodePane";
 import SettingsPane, { invalidateSettingsPane, preloadSettingsPane, usePreloadSettingsPane } from "./tabs/SettingsPane";
 import StoragePane, { invalidateStoragePane, preloadStoragePane, usePreloadStoragePane } from "./tabs/StoragePane";
 import ResourcePane, { invalidateResourcePane, usePreloadResourcePane } from "./tabs/ResourcePane";
+
+const EDITABLE_SELECTOR = "input, textarea, select, [contenteditable='true'], .monaco-editor";
+// 限定 Radix 的 data-state：Monaco 的查找框同样是 role="dialog"，且关闭后仍留在 DOM 里
+const DIALOG_SELECTOR = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
 
 interface ConfirmState {
   title: string;
@@ -74,6 +79,8 @@ export default function ScriptEditor() {
 
   const scriptDAO = useMemo(() => new ScriptDAO(), []);
   const editorsRef = useRef(new Map<string, editor.IStandaloneCodeEditor>());
+  const pendingSavesRef = useRef(new Map<string, Promise<Script | undefined>>());
+  const [savingUuids, setSavingUuids] = useState<ReadonlySet<string>>(() => new Set());
 
   // refs 避免 stale closure
   const stateRef = useRef(state);
@@ -200,6 +207,8 @@ export default function ScriptEditor() {
   const subView = activeTab?.subView ?? "code";
   // 仅后台/定时脚本可运行；普通脚本隐藏「运行」入口（与脚本列表/弹窗一致）
   const canRun = !!activeTab && activeTab.script.type !== SCRIPT_TYPE_NORMAL;
+  const saveState: EditorSaveState =
+    activeTab && savingUuids.has(activeTab.uuid) ? "saving" : activeTab && isUnsaved(activeTab) ? "unsaved" : "saved";
   usePreloadResourcePane(activeTab?.uuid);
   usePreloadSettingsPane(activeTab?.uuid);
   usePreloadStoragePane(activeTab?.uuid);
@@ -245,7 +254,7 @@ export default function ScriptEditor() {
   );
 
   // ---- 保存 / 另存为 / 运行 ----
-  const doSave = useCallback(
+  const performSave = useCallback(
     async (script: Script, e: editor.ICodeEditor): Promise<Script | undefined> => {
       const code = e.getValue();
       try {
@@ -259,6 +268,9 @@ export default function ScriptEditor() {
         invalidateSettingsPane(res.script.uuid);
         invalidateStoragePane(res.script.uuid);
         dispatch({ type: "commitSaved", uuid: res.script.uuid, code, script: res.script });
+        // 保存是异步的，期间继续输入的内容并没有落盘，不能跟着一起标成已保存
+        const latest = e.getValue();
+        if (latest !== code) dispatch({ type: "markChanged", uuid: res.script.uuid, code: latest });
         setScriptList((prev) => {
           if (prev.some((s) => s.uuid === res.script.uuid)) {
             return prev.map((s) =>
@@ -282,6 +294,23 @@ export default function ScriptEditor() {
       }
     },
     [askConfirm, scriptDAO, setScriptList, t]
+  );
+
+  // 同一脚本同时只保存一次：并发保存会各自拿旧的 updatetime 去比对，后一次会误报编辑冲突
+  const doSave = useCallback(
+    (script: Script, e: editor.ICodeEditor): Promise<Script | undefined> => {
+      const { uuid } = script;
+      const pending = pendingSavesRef.current.get(uuid);
+      if (pending) return pending;
+      const task = performSave(script, e).finally(() => {
+        pendingSavesRef.current.delete(uuid);
+        setSavingUuids(new Set(pendingSavesRef.current.keys()));
+      });
+      pendingSavesRef.current.set(uuid, task);
+      setSavingUuids(new Set(pendingSavesRef.current.keys()));
+      return task;
+    },
+    [performSave]
   );
 
   const doSaveAs = useCallback(
@@ -408,6 +437,22 @@ export default function ScriptEditor() {
     const tab = stateRef.current.tabs.find((x) => x.uuid === uuid);
     if (e && tab) void doSave(tab.script, e);
   }, [doSave]);
+
+  useEffect(() => {
+    // 走冒泡阶段：Monaco 持有焦点时由它自己的 action 保存并 preventDefault，这里只补上焦点在别处的情况
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !isModShortcut(e, "S")) return;
+      e.preventDefault();
+      if (e.repeat || document.querySelector(DIALOG_SELECTOR)) return;
+      const tab = stateRef.current.tabs.find((x) => x.uuid === stateRef.current.activeUuid);
+      if (!tab || !isUnsaved(tab)) return;
+      // 子页输入框里的内容不归脚本代码管，此时保存代码并提示「保存成功」会让人误以为子页也存了
+      if (tab.subView !== "code" && e.target instanceof Element && e.target.closest(EDITABLE_SELECTOR)) return;
+      handleSaveActive();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleSaveActive]);
 
   const handleSaveAsActive = useCallback(() => {
     const uuid = stateRef.current.activeUuid;
@@ -544,6 +589,7 @@ export default function ScriptEditor() {
               onPreloadSubView={preloadSubView}
               hasActive={!!activeTab}
               canRun={canRun}
+              saveState={saveState}
               scriptListCollapsed={scriptListCollapsed}
               onSave={handleSaveActive}
               onSaveAs={handleSaveAsActive}
