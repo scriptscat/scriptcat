@@ -139,6 +139,30 @@ describe("日志页面", () => {
     expect(mockLoggerData.clearLogs).not.toHaveBeenCalled();
   });
 
+  it("删除当前日志先写明条数并确认，确认后只删筛选出的那些", async () => {
+    renderPage();
+    fireEvent.click(screen.getByTestId("level-chip-warn"));
+    fireEvent.click(screen.getByRole("button", { name: t("logs:delete_current_logs") }));
+    expect(screen.getByText(t("logs:delete_current_logs_confirm", { count: 2 }))).toBeInTheDocument();
+    expect(mockLoggerData.deleteLogs).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByTestId("popconfirm-confirm")));
+    expect(mockLoggerData.deleteLogs).toHaveBeenCalledWith([1, 3]);
+  });
+
+  it("筛选结果为空时「删除当前日志」不可用", () => {
+    mockLoggerData.logs = [];
+    renderPage();
+    expect(screen.getByRole("button", { name: t("logs:delete_current_logs") })).toBeDisabled();
+  });
+
+  it("搜索不完整的正则字符时按文字筛选，而不是显示全部日志", () => {
+    mockLoggerData.logs = [...sampleLogs, { ...sampleLogs[0], id: 4, message: "[error] 解析失败" }];
+    renderPage();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "[error" } });
+    expect(screen.getByText("[error] 解析失败")).toBeInTheDocument();
+    expect(screen.queryByText("GM_xhr connect failed")).toBeNull();
+  });
+
   it("日志消息文字不在按钮内，可以被拖选复制", () => {
     renderPage();
     expect(screen.getByText("GM_xhr connect failed").closest("button")).toBeNull();
@@ -236,11 +260,14 @@ describe("日志页面 - 移动端", () => {
     expect(screen.getByRole("menuitem", { name: t("logs:clear_logs") })).toBeTruthy();
   });
 
-  it("移动端从菜单删除当前日志，只删筛选出的那些", () => {
+  it("移动端从菜单删除当前日志先弹出确认，确认后只删筛选出的那些", async () => {
     renderPage();
     fireEvent.click(screen.getByTestId("level-chip-warn"));
     openDeleteMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: t("logs:delete_current_logs") }));
+    expect(await screen.findByText(t("logs:delete_current_logs_confirm", { count: 2 }))).toBeInTheDocument();
+    expect(mockLoggerData.deleteLogs).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: t("delete") }));
     expect(mockLoggerData.deleteLogs).toHaveBeenCalledWith([1, 3]);
   });
 

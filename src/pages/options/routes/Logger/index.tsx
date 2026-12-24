@@ -44,6 +44,7 @@ import {
   aggregateLabels,
   countLevels,
   filterLogs,
+  parseMessageSearch,
   formatLogLine,
   formatLogsJson,
   formatLogsText,
@@ -90,20 +91,14 @@ export default function Logger() {
   const [activeLevels, setActiveLevels] = useState<Set<LevelBucket>>(() => new Set(LEVEL_BUCKETS));
   const [advancedOpen, setAdvancedOpen] = useState(initialQueries.length > 0);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [showTop, setShowTop] = useState(false);
   const streamRef = useRef<HTMLDivElement>(null);
 
   const labelsMap = useMemo(() => aggregateLabels(logs), [logs]);
   const counts = useMemo(() => countLevels(logs), [logs]);
-  const messageRegex = useMemo(() => {
-    if (!search) return null;
-    try {
-      return new RegExp(search);
-    } catch {
-      return null;
-    }
-  }, [search]);
+  const messageRegex = useMemo(() => parseMessageSearch(search), [search]);
   const filtered = useMemo(
     () => filterLogs(logs, { queries, messageRegex, activeLevels }),
     [logs, queries, messageRegex, activeLevels]
@@ -171,6 +166,22 @@ export default function Logger() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("logs:delete_current_logs")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("logs:delete_current_logs_confirm", { count: filtered.length })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("editor:cancel")}</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={handleDeleteCurrent}>
+              {t("delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {/* 顶栏 */}
       <div className="flex items-center justify-between h-14 px-4 md:px-5 shrink-0 border-b border-border bg-card">
         <div className="flex items-center gap-2 md:gap-3 min-w-0">
@@ -219,7 +230,7 @@ export default function Logger() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem disabled={!filtered.length} onSelect={handleDeleteCurrent}>
+                <DropdownMenuItem disabled={!filtered.length} onSelect={() => setDeleteConfirmOpen(true)}>
                   <Trash />
                   {t("logs:delete_current_logs")}
                 </DropdownMenuItem>
@@ -234,10 +245,18 @@ export default function Logger() {
             </DropdownMenu>
           ) : (
             <>
-              <Button variant="outline" size="sm" onClick={handleDeleteCurrent}>
-                <Trash className="w-3.5 h-3.5" />
-                {t("logs:delete_current_logs")}
-              </Button>
+              <Popconfirm
+                description={t("logs:delete_current_logs_confirm", { count: filtered.length })}
+                destructive
+                confirmText={t("delete")}
+                cancelText={t("editor:cancel")}
+                onConfirm={handleDeleteCurrent}
+              >
+                <Button variant="outline" size="sm" disabled={!filtered.length}>
+                  <Trash className="w-3.5 h-3.5" />
+                  {t("logs:delete_current_logs")}
+                </Button>
+              </Popconfirm>
               <Popconfirm
                 description={t("logs:clear_logs_confirm")}
                 destructive
