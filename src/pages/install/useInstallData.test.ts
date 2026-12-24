@@ -1346,3 +1346,66 @@ describe("useInstallData 提交中的忙态与防重入", () => {
     expect(result.current.outcome.phase).toBe("installed");
   });
 });
+
+describe("关闭且不再检查更新", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /** 从网页链接打开一个已安装脚本的更新页：页面自己的编号与已安装脚本的 uuid 不同 */
+  const setupUpdateFromLink = async () => {
+    window.history.replaceState({}, "", "/install.html?url=https://e.com/x.user.js");
+    const metadata = { name: ["示例脚本"], version: ["2.0.0"] };
+    (fetchScriptBody as Mock).mockResolvedValue("// code");
+    (parseMetadata as Mock).mockReturnValue(metadata);
+    (prepareScriptByCode as Mock).mockResolvedValue({
+      script: { ...makeAction(metadata), uuid: "installed-uuid" },
+      oldScript: { ...makeAction({ name: ["示例脚本"], version: ["1.0.0"] }), uuid: "installed-uuid" },
+      oldScriptCode: "// old",
+    });
+    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => {});
+    vi.spyOn(window.history, "length", "get").mockReturnValue(1);
+    const { result } = renderHook(() => useInstallData());
+    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    return { result, closeSpy };
+  };
+
+  it("对已安装的那份脚本停止检查更新，保存完成后才离开页面", async () => {
+    let saved: () => void = () => {};
+    (scriptClient.setCheckUpdateUrl as Mock).mockReset().mockReturnValue(new Promise<void>((r) => (saved = r)));
+    const { result, closeSpy } = await setupUpdateFromLink();
+
+    await act(async () => void result.current.close({ noMoreUpdates: true }));
+    expect(scriptClient.setCheckUpdateUrl).toHaveBeenCalledExactlyOnceWith("installed-uuid", false);
+    await new Promise((r) => requestAnimationFrame(r));
+    expect(closeSpy).not.toHaveBeenCalled();
+
+    await act(async () => saved());
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledOnce());
+  });
+
+  it("保存失败时留在页面说明原因，重试成功后离开", async () => {
+    (scriptClient.setCheckUpdateUrl as Mock)
+      .mockReset()
+      .mockRejectedValueOnce(new Error("存储不可用"))
+      .mockResolvedValue(undefined);
+    const { result, closeSpy } = await setupUpdateFromLink();
+
+    await act(async () => void result.current.close({ noMoreUpdates: true }));
+    await new Promise((r) => requestAnimationFrame(r));
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(result.current.closeError).toContain("存储不可用");
+    // 失败的不是安装：安装按钮不能因此变成「重试安装」
+    expect(result.current.outcome.phase).toBe("idle");
+
+    await act(async () => void result.current.close({ noMoreUpdates: true }));
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledOnce());
+  });
+
+  it("普通关闭不改动检查更新设置", async () => {
+    (scriptClient.setCheckUpdateUrl as Mock).mockReset();
+    const { result, closeSpy } = await setupUpdateFromLink();
+
+    await act(async () => result.current.close());
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledOnce());
+    expect(scriptClient.setCheckUpdateUrl).not.toHaveBeenCalled();
+  });
+});

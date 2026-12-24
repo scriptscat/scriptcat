@@ -86,6 +86,7 @@
   "skill_warning_desc": "安装后会向 AI 注入提示词,并授予列出的工具(含 GM 权限)与配置读写 — 请谨慎安装。",
   "install": {},
   "failed": "安装失败",
+  "stop_check_update_failed": "未能停止检查更新",
   "btn_installing": "安装中…",
   "btn_installed": "已安装",
   "btn_retry_install": "重试安装",

@@ -86,6 +86,7 @@
   "skill_warning_desc": "Nach der Installation fügt er der KI einen Prompt hinzu und gewährt die aufgeführten Werkzeuge (inkl. GM-Berechtigungen) sowie Lese-/Schreibzugriff auf die Konfiguration — mit Vorsicht installieren.",
   "install": {},
   "failed": "Installation fehlgeschlagen",
+  "stop_check_update_failed": "Updateprüfung konnte nicht deaktiviert werden",
   "btn_installing": "Wird installiert…",
   "btn_installed": "Installiert",
   "btn_retry_install": "Installation wiederholen",

@@ -86,6 +86,7 @@
   "skill_warning_desc": "Dopo l'installazione inserisce un prompt nell'IA e concede gli strumenti elencati (inclusi i permessi GM) e l'accesso in lettura/scrittura alla configurazione: installa con cautela.",
   "install": {},
   "failed": "Installazione non riuscita",
+  "stop_check_update_failed": "Impossibile disattivare il controllo degli aggiornamenti",
   "btn_installing": "Installazione…",
   "btn_installed": "Installato",
   "btn_retry_install": "Riprova installazione",

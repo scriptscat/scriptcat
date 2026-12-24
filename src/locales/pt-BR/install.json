@@ -86,6 +86,7 @@
   "skill_warning_desc": "Após a instalação, a Skill injeta um prompt na IA e concede as ferramentas listadas (incl. permissões GM) e leitura/escrita de configuração — instale com cautela.",
   "install": {},
   "failed": "Falha na instalação",
+  "stop_check_update_failed": "Não foi possível desativar a verificação de atualizações",
   "btn_installing": "Instalando…",
   "btn_installed": "Instalado",
   "btn_retry_install": "Tentar instalar novamente",
