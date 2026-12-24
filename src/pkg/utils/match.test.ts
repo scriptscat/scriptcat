@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isUrlExcluded, isUrlIncluded, UrlMatch } from "./match";
+import { findIneffectiveBlacklistLines, isUrlExcluded, isUrlIncluded, UrlMatch } from "./match";
 import { uuidv4 } from "@App/pkg/utils/uuid";
 import { extractUrlPatterns } from "./url_matcher";
 
@@ -907,5 +907,56 @@ describe.concurrent("invalid or unsupported glob #1271", () => {
   it.concurrent("include *://*?*", () => {
     expect(url.urlMatch("http://www.example.com/?a=1")).toEqual(["ok1"]);
     expect(url.urlMatch("http://www.example.com/?page=1")).toEqual(["ok1", "ok2"]);
+  });
+});
+
+describe.concurrent("findIneffectiveBlacklistLines 找出不会拦截所写网站的黑名单行", () => {
+  // 期望值取自 UrlMatch 的真实结果：glob 要求整条网址匹配，而网址总带路径，只写到域名就匹配不上
+  it.concurrent.each([
+    ["https://*.example.com", "https://*.example.com/*"],
+    ["*://example.com", "*://example.com/*"],
+    ["*.example.com", "*.example.com/*"],
+    ["*example.com", "*example.com/*"],
+    ["example.com", "*://example.com/*"],
+    ["example.com/*", "*://example.com/*"],
+    ["example.com/docs", "*://example.com/docs"],
+    ["https://example.com:8080", "https://example.com:8080/*"],
+  ])("%s 不会生效，建议改为 %s", (line, suggestion) => {
+    expect(findIneffectiveBlacklistLines([line])).toEqual([{ index: 0, line, suggestion }]);
+
+    const url = new UrlMatch<string>();
+    url.addInclude(line, "before");
+    url.addInclude(suggestion, "after");
+    const site = `https://${line
+      .replace(/^.*:\/\//, "")
+      .replace(/^\*\.?/, "www.")
+      .replace(/\*$/, "")}`;
+    const page = site.endsWith("/docs") ? site : `${site.replace(/\/$/, "")}/a/b`;
+    expect(url.urlMatch(page)).toEqual(["after"]);
+  });
+
+  it.concurrent.each([
+    "https://*.example.com/*",
+    // 只拦截首页，仍是有效规则
+    "https://*.example.com/",
+    "https://example.com/docs/a",
+    "https://example.com:8080/*",
+    "*example.com*",
+    "https://example.*",
+    "*",
+    "/example\\.com/",
+    "file:///*",
+  ])("%s 能匹配页面，不提示", (line) => {
+    expect(findIneffectiveBlacklistLines([line])).toEqual([]);
+  });
+
+  it.concurrent("看不出是哪个网站时只指出行，不给修改建议", () => {
+    expect(findIneffectiveBlacklistLines(["example"])).toEqual([{ index: 0, line: "example", suggestion: undefined }]);
+  });
+
+  it.concurrent("行号按原文计算，空行不算问题", () => {
+    expect(findIneffectiveBlacklistLines(["https://ok.example.com/*", "", " example.com "])).toEqual([
+      { index: 2, line: "example.com", suggestion: "*://example.com/*" },
+    ]);
   });
 });
