@@ -18,7 +18,7 @@ import type {
   TOpenUpdatePageResult,
   TPopupPageStatus,
 } from "./types";
-import { Client } from "@Packages/message/client";
+import { Client, connect } from "@Packages/message/client";
 import type { MessageSend } from "@Packages/message/types";
 import type PermissionVerify from "./permission_verify";
 import { type UserConfirm } from "./permission_verify";
@@ -47,7 +47,7 @@ import type {
 import type { TrashScript } from "@App/app/repo/trash_script";
 import { encodeRValue, type TKeyValuePair } from "@App/pkg/utils/message_value";
 import { type TSetValuesParams } from "./value";
-import type { LocalBackupExport } from "./synchronize";
+import type { CloudBackupProgress, LocalBackupExport } from "./synchronize";
 import type { ExternalAccessUIService } from "./external_access/service";
 import type { AuthMode, ExternalAccessRejectionReason, WSEnvelope } from "./external_access/types";
 import type {
@@ -447,8 +447,34 @@ export class SynchronizeClient extends Client {
     return this.doThrow("export", uuids);
   }
 
-  backupToCloud(type: FileSystemType, params: any) {
-    return this.do("backupToCloud", { type, params });
+  /** 手动备份到云端。signal 取消后立即以 AbortError 结束；关闭页面不会取消后台的备份 */
+  async backupToCloud(
+    type: FileSystemType,
+    params: any,
+    { onProgress, signal }: { onProgress?: (progress: CloudBackupProgress) => void; signal?: AbortSignal } = {}
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    const con = await connect(this.msgSender, `${this.prefix}backupToCloud`, { type, params });
+    let cancel: (() => void) | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        con.onMessage((msg) => {
+          if (msg.action === "progress") onProgress?.(msg.data as CloudBackupProgress);
+          else if (msg.code === 0) resolve();
+          else if (msg.code !== undefined) reject(new Error(msg.message));
+        });
+        con.onDisconnect(() => reject(new Error("backup connection lost")));
+        cancel = () => {
+          reject(signal!.reason);
+          con.sendMessage({ action: "cancel" });
+        };
+        if (signal?.aborted) cancel();
+        else signal?.addEventListener("abort", cancel);
+      });
+    } finally {
+      if (cancel) signal?.removeEventListener("abort", cancel);
+      con.disconnect(true);
+    }
   }
 
   importResources(

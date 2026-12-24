@@ -15,7 +15,8 @@ import type FileSystem from "@Packages/filesystem/filesystem";
 import ZipFileSystem from "@Packages/filesystem/zip/zip";
 import FileSystemFactory, { type FileSystemType } from "@Packages/filesystem/factory";
 import { FileSystemError, isNotFoundError, isWarpTokenError } from "@Packages/filesystem/error";
-import type { Group } from "@Packages/message/server";
+import { MANUAL_MAX_RETRIES, type RetryInfo } from "@Packages/filesystem/limiter";
+import type { Group, IGetSender } from "@Packages/message/server";
 import type { MessageSend } from "@Packages/message/types";
 import { type IMessageQueue } from "@Packages/message/message_queue";
 import { createJSZip } from "@App/pkg/utils/jszip-x";
@@ -85,6 +86,9 @@ export type LocalBackupExport = {
   url: string;
   filename: string;
 };
+
+/** 手动云端备份的进度；进入 uploading 后无法再取消 */
+export type CloudBackupProgress = ({ stage: "retrying" } & RetryInfo) | { stage: "uploading" };
 
 type FileDigestMap = {
   [key: string]: string;
@@ -466,35 +470,69 @@ export class SynchronizeService {
     return { url, filename };
   }
 
-  // 备份到云端
-  async backupToCloud({ type, params }: { type: FileSystemType; params: any }) {
+  /**
+   * 手动备份到云端。以 connect 方式调用时沿途回传进度，并响应页面发来的取消；
+   * 页面只是关闭（断开连接）不算取消，备份照常完成。
+   */
+  async backupToCloud({ type, params }: { type: FileSystemType; params: any }, sender?: IGetSender) {
+    const con = sender?.getConnect();
+    const controller = new AbortController();
+    let connected = Boolean(con);
+    con?.onDisconnect(() => (connected = false));
+    con?.onMessage((msg) => {
+      if (msg.action === "cancel") controller.abort();
+    });
+    const report = (data: CloudBackupProgress) => {
+      if (connected) con!.sendMessage({ action: "progress", data });
+    };
+    try {
+      await this.uploadBackup(type, params, controller.signal, report);
+    } catch (e) {
+      if (controller.signal.aborted) {
+        this.logger.info("backup to cloud canceled");
+        return;
+      }
+      this.logger.error("backup to cloud error", Logger.E(e));
+      // 连接已断开时没有接收方，再抛出只会变成未处理的 rejection
+      if (con && !connected) return;
+      throw e;
+    }
+    return !con || connected;
+  }
+
+  private async uploadBackup(
+    type: FileSystemType,
+    params: any,
+    signal: AbortSignal,
+    report: (progress: CloudBackupProgress) => void
+  ) {
     // 首先生成zip文件
     const zipFile = createJSZip();
     const fs = new ZipFileSystem(zipFile);
     await this.backup(fs, undefined, true);
     this.logger.info("backup to cloud");
     // 然后创建云端文件系统
-    let cloudFs = await FileSystemFactory.create(type, params);
-    try {
-      await cloudFs.createDir("ScriptCat");
-      cloudFs = await cloudFs.openDir("ScriptCat");
-      // 云端文件系统写入文件
-      const file = await cloudFs.create(`scriptcat-backup-${dayFormat(new Date(), "YYYY-MM-DDTHH-mm-ss")}.zip`);
-      await file.write(
-        await zipFile.generateAsync({
-          type: "blob",
-          compression: "DEFLATE",
-          compressionOptions: {
-            level: 9,
-          },
-          comment: "Created by Scriptcat",
-        })
-      );
-    } catch (e) {
-      this.logger.error("backup to cloud error", Logger.E(e));
-      throw e;
-    }
-    return;
+    signal.throwIfAborted();
+    let cloudFs = await FileSystemFactory.create(type, params, {
+      maxRetries: MANUAL_MAX_RETRIES,
+      signal,
+      onRetry: (info) => report({ stage: "retrying", ...info }),
+    });
+    await cloudFs.createDir("ScriptCat");
+    cloudFs = await cloudFs.openDir("ScriptCat");
+    const content = await zipFile.generateAsync({
+      type: "blob",
+      compression: "DEFLATE",
+      compressionOptions: {
+        level: 9,
+      },
+      comment: "Created by Scriptcat",
+    });
+    signal.throwIfAborted();
+    // 云端文件系统写入文件；从这里起无法撤回，页面据此收起取消按钮
+    report({ stage: "uploading" });
+    const file = await cloudFs.create(`scriptcat-backup-${dayFormat(new Date(), "YYYY-MM-DDTHH-mm-ss")}.zip`);
+    await file.write(content);
   }
 
   // 开始一次云同步
