@@ -402,7 +402,7 @@ export default function ScriptList() {
   const showTrashTab = trashCount > 0;
 
   // 回落：showTrashTab 转 false 时若仍停留在 trash tab，跳回 installed。用「渲染期比较」模式
-  // （见 Logger/hooks.ts 同类写法）而非 effect 内同步 setState，避免级联渲染告警。
+  // 而非 effect 内同步 setState，避免级联渲染告警。
   const [lastShowTrashTab, setLastShowTrashTab] = useState(showTrashTab);
   if (lastShowTrashTab !== showTrashTab) {
     setLastShowTrashTab(showTrashTab);
@@ -410,7 +410,8 @@ export default function ScriptList() {
   }
 
   const tabs = (
-    <div className="flex items-center gap-0.5 p-[3px] rounded-md shrink-0 bg-muted">
+    // 顶栏极窄且语言较长时由标签让位（截断并保留 title），保证搜索框仍可输入
+    <div className="flex min-w-0 items-center gap-0.5 p-[3px] rounded-md bg-muted">
       {(showTrashTab ? (["installed", "trash"] as const) : (["installed"] as const)).map((tab) => {
         const active = activeTab === tab;
         const count = tab === "installed" ? scriptList.length : trashCount;
@@ -418,13 +419,14 @@ export default function ScriptList() {
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
-            className={`flex items-center gap-1.5 h-7 px-3 rounded-md text-[13px] ${
+            title={tab === "installed" ? t("script:tab_installed") : t("script:trash_tab")}
+            className={`flex min-w-0 items-center gap-1.5 h-7 px-3 rounded-md text-[13px] ${
               active ? "bg-card font-semibold text-foreground" : "text-muted-foreground"
             }`}
           >
-            {tab === "installed" ? t("script:tab_installed") : t("script:trash_tab")}
+            <span className="truncate">{tab === "installed" ? t("script:tab_installed") : t("script:trash_tab")}</span>
             <span
-              className={`rounded-full px-1.5 text-[11px] font-medium tabular-nums ${
+              className={`shrink-0 rounded-full px-1.5 text-[11px] font-medium tabular-nums ${
                 active ? "bg-primary/10 text-primary" : "text-muted-foreground"
               }`}
             >

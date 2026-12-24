@@ -70,6 +70,13 @@ describe("多窗口回收站实时同步", () => {
 });
 
 describe("空回收站的固定控制区", () => {
+  it("清空按钮在窄窗口收成图标后，名称不依赖可见文字", async () => {
+    renderWithRouter(<TrashTable />);
+    const purge = await screen.findByRole("button", { name: "清空回收站" });
+    expect(purge).toHaveAttribute("aria-label", "清空回收站");
+    expect(purge).toHaveAttribute("title", "清空回收站");
+  });
+
   it("桌面端保留搜索、来源筛选和清理时间设置，仅表格内容显示空状态", async () => {
     renderWithRouter(<TrashTable leading={<span>{"tabs"}</span>} />);
 

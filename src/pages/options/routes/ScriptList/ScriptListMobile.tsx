@@ -89,7 +89,7 @@ function ScriptListMobile({
   const showTrashTab = trashCount > 0;
 
   // 回落：showTrashTab 转 false 时若仍停留在 trash tab，跳回 installed。用「渲染期比较」模式
-  // （见 Logger/hooks.ts 同类写法）而非 effect 内同步 setState，避免级联渲染告警。
+  // 而非 effect 内同步 setState，避免级联渲染告警。
   const [lastShowTrashTab, setLastShowTrashTab] = useState(showTrashTab);
   if (lastShowTrashTab !== showTrashTab) {
     setLastShowTrashTab(showTrashTab);
