@@ -55,6 +55,7 @@ import {
   type TBatchUpdateResult,
   type TCheckScriptUpdateResult,
   type TOpenUpdatePageResult,
+  type ScriptSearchResult,
 } from "./types";
 import { getSimilarityScore, ScriptUpdateCheck } from "./script_update_check";
 import { LocalStorageDAO } from "@App/app/repo/localStorage";
@@ -720,14 +721,14 @@ export class ScriptService {
     // 空格分开关键字搜索
     const keys = keyword.split(/\s+/).filter((e) => e.length);
 
-    const results: Partial<Record<string, string | boolean>>[] = [];
+    const results: ScriptSearchResult[] = [];
     const codeCache: Partial<Record<string, string>> = {}; // temp cache
     if (!keys.length) return results;
     for (let i = 0, l = scripts.length; i < l; i++) {
       const script = scripts[i];
       const scriptCode = scriptCodes[i];
       const uuid = script.uuid;
-      const result: Partial<Record<string, string | boolean>> = { uuid };
+      const result: ScriptSearchResult = { uuid };
 
       const searchName = (keyword: string) => {
         if (OPTION_CASE_INSENSITIVE) {

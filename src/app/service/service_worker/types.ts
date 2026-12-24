@@ -9,6 +9,9 @@ export type InstallSource = "user" | "system" | "sync" | "subscribe" | "vscode" 
 /** 搜索类型 */
 export type SearchType = "auto" | "name" | "script_code";
 
+/** 单个脚本的搜索结果，三个字段分别对应 SearchType 的三种范围 */
+export type ScriptSearchResult = { uuid: string; auto?: boolean; name?: boolean; code?: boolean };
+
 /**
  * 脚本匹配信息。
  * 扩展自 ScriptRunResource。

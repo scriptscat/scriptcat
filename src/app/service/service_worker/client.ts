@@ -1,4 +1,4 @@
-import type { Script, ScriptCode, ScriptRunResource, TClientPageLoadInfo } from "@App/app/repo/scripts";
+import type { Script, ScriptRunResource, TClientPageLoadInfo } from "@App/app/repo/scripts";
 import {
   RESOURCE_LIST_PAGE_SIZE,
   type ResourceChunk,
@@ -13,6 +13,7 @@ import type {
   MenuClickEventInit,
   ScriptMenu,
   ScriptMenuItem,
+  ScriptSearchResult,
   TBatchUpdateListAction,
   TCheckScriptUpdateResult,
   TOpenUpdatePageResult,
@@ -214,7 +215,7 @@ export class ScriptClient extends Client {
     return this.do<Script | null>("fetchInfo", uuid);
   }
 
-  getFilterResult(req: { value: string }): Promise<ScriptCode | undefined> {
+  getFilterResult(req: { value: string }): Promise<ScriptSearchResult[] | undefined> {
     return this.do("getFilterResult", req);
   }
 
