@@ -55,9 +55,20 @@ vi.mock("@App/pages/options/routes/ScriptList/hooks", () => ({
 }));
 
 vi.mock("@App/pages/components/use-is-mobile", () => ({ useIsMobile: () => false }));
+const { getConfig, notify, requestRestoreScripts } = vi.hoisted(() => ({
+  getConfig: vi.fn(),
+  notify: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
+  requestRestoreScripts: vi.fn(),
+}));
+vi.mock("@App/pages/store/global", async () => {
+  const { createGlobalStoreMock } = await import("@Tests/mocks/pageStores.ts");
+  return createGlobalStoreMock({ systemConfig: { get: getConfig } });
+});
+vi.mock("@App/pages/components/ui/toast", () => ({ notify }));
 vi.mock("@App/pages/store/features/script", () => ({
   runtimeClient: { runScript: vi.fn() },
-  scriptClient: { install: vi.fn(), deletes: vi.fn() },
+  scriptClient: { install: vi.fn(), deletes: vi.fn(() => Promise.resolve(true)) },
+  requestRestoreScripts,
 }));
 vi.mock("./editorScriptLoaders", () => ({
   emptyScript: vi.fn(),
@@ -86,7 +97,11 @@ vi.mock("./tabs/CodePane", () => ({
     </>
   ),
 }));
-vi.mock("./ScriptListPanel", () => ({ default: () => null }));
+vi.mock("./ScriptListPanel", () => ({
+  default: ({ onDelete }: { onDelete: (script: Script) => void }) => (
+    <button data-testid="panel-delete" onClick={() => onDelete(script)} />
+  ),
+}));
 vi.mock("./EditorTabs", () => ({ default: () => null }));
 vi.mock("./EditorToolbar", () => ({
   default: ({ onPreloadSubView }: { onPreloadSubView: (view: "storage") => void }) => (
@@ -121,6 +136,7 @@ vi.mock("@App/pages/components/ui/alert-dialog", () => ({
 import ScriptEditor from "./index";
 
 beforeEach(() => {
+  getConfig.mockResolvedValue(true);
   saveScript.mockResolvedValue({ script, updated: true, updatetime: 200 });
 });
 
@@ -215,5 +231,40 @@ describe("ScriptEditor 脚本列表加载", () => {
     fireEvent.click(screen.getByRole("button", { name: "editor:retry" }));
 
     expect(scriptData.reloadScriptList).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ScriptEditor 删除脚本", () => {
+  const openConfirm = async () => {
+    renderEditor();
+    await screen.findByTestId("save");
+    await act(async () => fireEvent.click(screen.getByTestId("panel-delete")));
+  };
+  const confirmDelete = () => act(async () => fireEvent.click(screen.getByText("delete")));
+
+  it("回收站开启时说明可以还原，删除后可从提示中撤销", async () => {
+    requestRestoreScripts.mockResolvedValue({ restored: ["u1"], conflicts: [] });
+    await openConfirm();
+
+    expect(document.body).toHaveTextContent("script:confirm_trash_script_content");
+    await confirmDelete();
+
+    expect(notify.success).toHaveBeenCalledWith(
+      "script:trash_moved_single",
+      expect.objectContaining({ description: "脚本A" })
+    );
+    await act(async () => notify.success.mock.calls[0][1].action.onClick());
+    expect(requestRestoreScripts).toHaveBeenCalledWith(["u1"]);
+    expect(notify.success).toHaveBeenLastCalledWith("script:trash_undo_success");
+  });
+
+  it("回收站关闭时仍提示无法撤销，删除后不提供撤销", async () => {
+    getConfig.mockResolvedValue(false);
+    await openConfirm();
+
+    expect(document.body).toHaveTextContent("script:confirm_delete_script_content");
+    await confirmDelete();
+
+    expect(notify.success).toHaveBeenCalledWith("editor:delete_success");
   });
 });

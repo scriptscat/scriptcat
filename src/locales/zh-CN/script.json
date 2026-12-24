@@ -21,6 +21,7 @@
   "source_script_link": "脚本链接",
   "confirm_delete_scripts_content": "确定要删除选中的 {{count}} 个脚本吗？此操作无法撤销。",
   "confirm_delete_script_content": "确定要删除脚本\"{{name}}\"吗？此操作无法撤销。",
+  "confirm_trash_script_content": "确定要删除脚本\"{{name}}\"吗？脚本会移入回收站，可以在回收站中还原。",
   "delete_failed": "删除失败",
   "checking_for_updates": "检查更新中...",
   "batch_check_update_checking": "正在检查 {{count}} 个脚本的更新…",

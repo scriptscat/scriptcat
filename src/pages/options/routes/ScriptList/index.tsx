@@ -12,7 +12,6 @@ import {
 } from "@App/app/repo/scripts";
 import {
   requestDeleteScripts,
-  requestRestoreScripts,
   requestEnableScript,
   requestRunScript,
   requestStopScript,
@@ -30,6 +29,7 @@ import ScriptTable from "./ScriptTable";
 import type { ScriptTableProps } from "./ScriptTable";
 import { SearchFilter, type SearchFilterRequest } from "./SearchFilter";
 import { type TSelectFilter, useScriptDataManagement, useScriptFilters, useTrashCount } from "./hooks";
+import { notifyMovedToTrash } from "./notifyMovedToTrash";
 import type { FilterBarProps } from "./FilterBar";
 import type { BatchActionsBarProps } from "./BatchActionsBar";
 import { useIsMobile } from "@App/pages/components/use-is-mobile";
@@ -214,26 +214,7 @@ export default function ScriptList() {
           notify.success(t("delete_success"), { description: firstName });
           return;
         }
-        const undo = async () => {
-          try {
-            const ret = await requestRestoreScripts(uuids);
-            if (ret?.restored.length) {
-              // 还原会广播 installScript，列表经 hooks 的订阅自动刷新，无需手动 reload
-              notify.success(t("script:trash_undo_success"));
-            } else {
-              notify.error(t("script:trash_undo_failed"));
-            }
-          } catch {
-            notify.error(t("script:trash_undo_failed"));
-          }
-        };
-        notify.success(
-          uuids.length === 1 ? t("script:trash_moved_single") : t("script:trash_moved_batch", { count: uuids.length }),
-          {
-            description: firstName,
-            action: { label: t("script:trash_undo"), onClick: () => void undo() },
-          }
-        );
+        notifyMovedToTrash(t, uuids, firstName);
       } catch (e) {
         updateScripts(uuids, { actionLoading: false });
         notify.error(`${t("script:delete_failed")}: ${e}`);

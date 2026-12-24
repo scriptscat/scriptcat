@@ -21,6 +21,7 @@
   "source_script_link": "Link do script",
   "confirm_delete_scripts_content": "Tem certeza de que deseja excluir os {{count}} scripts selecionados? Esta ação não pode ser desfeita.",
   "confirm_delete_script_content": "Tem certeza de que deseja excluir o script \"{{name}}\"? Esta ação não pode ser desfeita.",
+  "confirm_trash_script_content": "Tem certeza de que deseja excluir o script \"{{name}}\"? Ele será movido para a lixeira, de onde pode ser restaurado.",
   "delete_failed": "Falha na exclusão",
   "checking_for_updates": "Verificando atualizações...",
   "batch_check_update_checking": "Verificando atualizações de {{count}} scripts…",

@@ -21,6 +21,7 @@
   "source_script_link": "Ссылка скрипта",
   "confirm_delete_scripts_content": "Вы уверены, что хотите удалить выбранные скрипты ({{count}})? Эта операция необратима.",
   "confirm_delete_script_content": "Вы уверены, что хотите удалить скрипт \"{{name}}\"? Эта операция необратима.",
+  "confirm_trash_script_content": "Вы уверены, что хотите удалить скрипт \"{{name}}\"? Он будет перемещён в корзину, откуда его можно восстановить.",
   "delete_failed": "Ошибка удаления",
   "checking_for_updates": "Проверка обновлений...",
   "batch_check_update_checking": "Проверка обновлений скриптов: {{count}}…",

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import type {
   MenuClickEventInit,
   ScriptMenu,
@@ -9,6 +10,8 @@ import type {
 import type { TDeleteScript, TEnableScript, TScriptRunStatus } from "@App/app/service/queue";
 import { popupClient, scriptClient, runtimeClient, requestOpenBatchUpdatePage } from "../store/features/script";
 import { subscribeMessage, systemConfig } from "../store/global";
+import { notify } from "../components/ui/toast";
+import { useSystemConfig } from "../options/hooks/useSystemConfig";
 import { SCRIPT_RUN_STATUS_RUNNING } from "@App/app/repo/scripts";
 import { ExtVersion, ExtServer } from "@App/app/const";
 import { openInCurrentTab } from "@App/pkg/utils/utils";
@@ -83,6 +86,7 @@ function filterScripts(list: ScriptMenu[], query: string): ScriptMenu[] {
 // ========== Hook ==========
 
 export function usePopupData() {
+  const { t } = useTranslation();
   const popupData = usePopupDataQuery();
   const initialData = popupData.data;
   const [initialized, setInitialized] = useState(!!initialData);
@@ -245,16 +249,26 @@ export function usePopupData() {
     [showError]
   );
 
+  // 全量脚本（未经搜索过滤/分段截断）：用于 accessKey 快捷键注册，确保对所有脚本生效
+  const allScripts = useMemo(() => [...scriptList, ...backScriptList], [scriptList, backScriptList]);
+
+  // 配置尚未读到时为 undefined，确认文案与结果提示都不承诺可以还原
+  const [trashEnabled] = useSystemConfig("trash_enabled");
   const handleDeleteScript = useCallback(
     async (uuid: string) => {
+      // 名字须在删除前取：删除广播到达后该脚本就不在列表里了
+      const name = allScripts.find((s) => s.uuid === uuid)?.name;
       try {
         // 删除后由 deleteScripts 订阅消息驱动 UI 更新
         await scriptClient.deletes([uuid]);
+        notify.success(trashEnabled === true ? t("script:trash_moved_single") : t("delete_success"), {
+          description: name,
+        });
       } catch (e) {
         showError(String(e));
       }
     },
-    [showError]
+    [showError, allScripts, trashEnabled, t]
   );
 
   const handleOpenEditor = useCallback(async (uuid: string) => {
@@ -432,9 +446,6 @@ export function usePopupData() {
   const enabledScriptCount = scriptList.filter((s) => s.enable).length;
   const enabledBackScriptCount = backScriptList.filter((s) => s.enable).length;
 
-  // 全量脚本（未经搜索过滤/分段截断）：用于 accessKey 快捷键注册，确保对所有脚本生效
-  const allScripts = useMemo(() => [...scriptList, ...backScriptList], [scriptList, backScriptList]);
-
   return {
     loading: !initialized && !popupData.isError,
     pageStatus,
@@ -459,6 +470,7 @@ export function usePopupData() {
     searchQuery,
     handleToggleScript,
     handleDeleteScript,
+    trashEnabled,
     handleOpenEditor,
     handleOpenScriptSettings,
     handleOpenUserConfig,

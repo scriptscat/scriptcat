@@ -21,6 +21,7 @@
   "source_script_link": "رابط السكربت",
   "confirm_delete_scripts_content": "هل أنت متأكد من حذف السكربتات المحددة ({{count}})؟ لا يمكن التراجع عن هذا الإجراء.",
   "confirm_delete_script_content": "هل أنت متأكد من حذف السكربت «{{name}}»؟ لا يمكن التراجع عن هذا الإجراء.",
+  "confirm_trash_script_content": "هل أنت متأكد من حذف السكربت «{{name}}»؟ سيُنقل إلى سلة المهملات، ويمكنك استعادته منها.",
   "delete_failed": "فشل الحذف",
   "checking_for_updates": "جارٍ التحقق من التحديثات...",
   "batch_check_update_checking": "جارٍ التحقق من تحديثات السكربتات ({{count}})…",

@@ -21,6 +21,7 @@
   "source_script_link": "スクリプトリンク",
   "confirm_delete_scripts_content": "選択した {{count}} 個のスクリプトを削除しますか？これは元に戻すことはできません。",
   "confirm_delete_script_content": "スクリプト\"{{name}}\"を削除しますか？これは元に戻すことはできません。",
+  "confirm_trash_script_content": "スクリプト\"{{name}}\"を削除しますか？スクリプトはゴミ箱に移動し、ゴミ箱から復元できます。",
   "delete_failed": "削除に失敗しました",
   "checking_for_updates": "更新をチェック中...",
   "batch_check_update_checking": "{{count}} 件のスクリプトの更新を確認中…",

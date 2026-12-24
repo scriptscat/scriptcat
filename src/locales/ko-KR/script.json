@@ -21,6 +21,7 @@
   "source_script_link": "스크립트 링크",
   "confirm_delete_scripts_content": "선택한 스크립트 {{count}}개를 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
   "confirm_delete_script_content": "\"{{name}}\" 스크립트를 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
+  "confirm_trash_script_content": "\"{{name}}\" 스크립트를 삭제하시겠습니까? 스크립트는 휴지통으로 이동하며 휴지통에서 복원할 수 있습니다.",
   "delete_failed": "삭제에 실패했습니다",
   "checking_for_updates": "업데이트 확인 중...",
   "batch_check_update_checking": "스크립트 {{count}}개의 업데이트 확인 중…",

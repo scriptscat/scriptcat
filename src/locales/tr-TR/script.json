@@ -21,6 +21,7 @@
   "source_script_link": "Betik Bağlantısı",
   "confirm_delete_scripts_content": "Seçili {{count}} betiği silmek istediğinizden emin misiniz? Bu işlem geri alınamaz.",
   "confirm_delete_script_content": "\"{{name}}\" betiğini silmek istediğinizden emin misiniz? Bu işlem geri alınamaz.",
+  "confirm_trash_script_content": "\"{{name}}\" betiğini silmek istediğinizden emin misiniz? Betik çöp kutusuna taşınır ve oradan geri yüklenebilir.",
   "delete_failed": "Silme Başarısız",
   "checking_for_updates": "Güncellemeler denetleniyor...",
   "batch_check_update_checking": "{{count}} betik için güncellemeler denetleniyor…",

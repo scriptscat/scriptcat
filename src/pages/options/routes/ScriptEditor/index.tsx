@@ -10,6 +10,8 @@ import { prepareScriptByCode } from "@App/pkg/utils/script";
 import { makeBlobURL } from "@App/pkg/utils/utils";
 import { runtimeClient, scriptClient } from "@App/pages/store/features/script";
 import { useScriptDataManagement } from "@App/pages/options/routes/ScriptList/hooks";
+import { notifyMovedToTrash } from "@App/pages/options/routes/ScriptList/notifyMovedToTrash";
+import { useSystemConfig } from "@App/pages/options/hooks/useSystemConfig";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -364,11 +366,17 @@ export default function ScriptEditor() {
     [state.activeUuid]
   );
 
+  const [trashEnabled] = useSystemConfig("trash_enabled");
   const onDelete = useCallback(
     async (script: Script) => {
+      const name = i18nName(script);
+      // 配置尚未读到（undefined）时不承诺可以还原
+      const toTrash = trashEnabled === true;
       const ok = await confirm({
-        title: t("editor:confirm_delete_script", { name: i18nName(script) }),
-        description: t("script:confirm_delete_script_content", { name: i18nName(script) }),
+        title: t("editor:confirm_delete_script", { name }),
+        description: toTrash
+          ? t("script:confirm_trash_script_content", { name })
+          : t("script:confirm_delete_script_content", { name }),
         destructive: true,
         confirmText: t("delete"),
       });
@@ -376,12 +384,13 @@ export default function ScriptEditor() {
       try {
         await scriptClient.deletes([script.uuid]);
         if (stateRef.current.tabs.some((x) => x.uuid === script.uuid)) void closeTab(script.uuid, true);
-        notify.success(t("editor:delete_success"));
+        if (toTrash) notifyMovedToTrash(t, [script.uuid], name);
+        else notify.success(t("editor:delete_success"));
       } catch (err) {
         notify.error(`${t("editor:delete_failed")}: ${err}`);
       }
     },
-    [confirm, closeTab, t]
+    [confirm, closeTab, t, trashEnabled]
   );
 
   // dispatch from useReducer is stable — zero deps needed

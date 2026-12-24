@@ -21,6 +21,7 @@
   "source_script_link": "Link dello script",
   "confirm_delete_scripts_content": "Eliminare i {{count}} script selezionati? L'operazione non può essere annullata.",
   "confirm_delete_script_content": "Eliminare lo script \"{{name}}\"? L'operazione non può essere annullata.",
+  "confirm_trash_script_content": "Eliminare lo script \"{{name}}\"? Verrà spostato nel Cestino, da cui potrai ripristinarlo.",
   "delete_failed": "Eliminazione non riuscita",
   "checking_for_updates": "Verifica degli aggiornamenti...",
   "batch_check_update_checking": "Verifica degli aggiornamenti per {{count}} script…",
