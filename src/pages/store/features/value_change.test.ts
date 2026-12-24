@@ -44,6 +44,16 @@ describe("脚本储存变更订阅 subscribeScriptValueChange", () => {
     expect(cb).toHaveBeenCalledTimes(1);
   });
 
+  it("脚本不停写入时仍会定期通知，不必等到写入停下", async () => {
+    const cb = vi.fn();
+    subscribeScriptValueChange("shared", cb);
+    for (let i = 0; i < 10; i++) {
+      await saveAndEmit("shared");
+      vi.advanceTimersByTime(100);
+    }
+    expect(cb.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
   it("取消订阅后不再通知，包括已在等待的那次", async () => {
     const cb = vi.fn();
     const unsubscribe = subscribeScriptValueChange("shared", cb);
