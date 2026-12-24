@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Braces, Pencil, Plus, Trash2 } from "lucide-react";
+import { Braces, Database, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { notify } from "@App/pages/components/ui/toast";
 import { fetchScript, valueClient } from "@App/pages/store/features/script";
+import { subscribeScriptValueChange } from "@App/pages/store/features/value_change";
 import { valueType } from "@App/pkg/utils/utils";
 import { encodeRValue, type TKeyValuePair } from "@App/pkg/utils/message_value";
 import { cn } from "@App/pkg/utils/cn";
@@ -10,6 +11,7 @@ import { Button } from "@App/pages/components/ui/button";
 import { DataPanel, DataPanelEmpty, DataPanelHeader, DataPanelRow } from "@App/pages/components/ui/data-panel";
 import { Input } from "@App/pages/components/ui/input";
 import { SearchInput } from "@App/pages/components/ui/search-input";
+import { StateScreen } from "@App/pages/components/ui/state-screen";
 import { TooltipIconButton } from "@App/pages/components/ui/tooltip-icon-button";
 import { Popconfirm } from "@App/pages/components/ui/popconfirm";
 import {
@@ -25,22 +27,44 @@ import { createPreloadableQuery } from "@App/pages/preloadable-query";
 import { StorageValueEditor } from "./StorageValueEditor";
 
 type Row = { key: string; value: unknown };
+type StorageRecord = Record<string, unknown>;
 type ValType = "string" | "number" | "boolean" | "object";
 const TYPES: ValType[] = ["string", "number", "boolean", "object"];
 const EMPTY_ROWS: Row[] = [];
 
-const storagePaneQuery = createPreloadableQuery<string, Row[]>({
-  key: (uuid) => uuid,
-  load: async (uuid, signal) => {
-    const script = await fetchScript(uuid);
-    if (signal.aborted || !script) return [];
+async function loadRows(uuid: string, signal?: AbortSignal): Promise<Row[]> {
+  const script = await fetchScript(uuid);
+  if (signal?.aborted || !script) return [];
 
-    const record = await valueClient.getScriptValue(script);
-    if (signal.aborted) throw new DOMException("StoragePane preload aborted", "AbortError");
+  const record = await valueClient.getScriptValue(script);
+  if (signal?.aborted) throw new DOMException("StoragePane preload aborted", "AbortError");
 
-    return Object.keys(record).map((key) => ({ key, value: record[key] }));
-  },
-});
+  return toRows(record);
+}
+
+const storagePaneQuery = createPreloadableQuery<string, Row[]>({ key: (uuid) => uuid, load: loadRows });
+
+const toRows = (record: StorageRecord): Row[] => Object.keys(record).map((key) => ({ key, value: record[key] }));
+const toRecord = (rows: Row[]): StorageRecord => Object.fromEntries(rows.map((r) => [r.key, r.value]));
+const toText = (record: StorageRecord) => JSON.stringify(record, null, 2);
+
+/** 从 base 到 next 改动过的键；next 中不存在的键以 undefined 表示删除 */
+function diffRecord(base: StorageRecord, next: StorageRecord): Row[] {
+  const changed = toRows(next).filter(
+    ({ key, value }) => !Object.hasOwn(base, key) || JSON.stringify(base[key]) !== JSON.stringify(value)
+  );
+  const removed = Object.keys(base).filter((key) => !Object.hasOwn(next, key));
+  return [...changed, ...removed.map((key) => ({ key, value: undefined }))];
+}
+
+function applyChanges(base: StorageRecord, changes: Row[]): StorageRecord {
+  const next = { ...base };
+  for (const { key, value } of changes) {
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  return next;
+}
 
 export function preloadStoragePane(uuid: string): Promise<Row[]> {
   return storagePaneQuery.preload(uuid);
@@ -103,22 +127,86 @@ interface DialogState {
   type: ValType;
 }
 
-export interface StoragePaneProps {
-  uuid: string;
+/** 批量编辑：base 为编辑所依据的储存内容，保存时据此算出用户改了哪些键 */
+interface BatchState {
+  base: StorageRecord;
+  text: string;
 }
 
-export default function StoragePane({ uuid }: StoragePaneProps) {
+export interface StoragePaneProps {
+  uuid: string;
+  storageName: string;
+  /** 脚本尚未保存过，后台没有它的记录，储存无处可写 */
+  unsavedScript?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
+  /** 放弃未保存的批量编辑前征求同意 */
+  confirmDiscard?: () => Promise<boolean>;
+}
+
+export default function StoragePane(props: StoragePaneProps) {
+  const { t } = useTranslation();
+  if (props.unsavedScript) {
+    return <StateScreen icon={Database} compact className="h-full" title={t("editor:storage_save_script_first")} />;
+  }
+  return <SavedScriptStorage {...props} />;
+}
+
+function SavedScriptStorage({ uuid, storageName, onDirtyChange, confirmDiscard }: StoragePaneProps) {
   const { t } = useTranslation();
   const storage = storagePaneQuery.useQuery(uuid);
   const data = storage.data ?? EMPTY_ROWS;
   const [keyword, setKeyword] = useState("");
-  const [batch, setBatch] = useState(false);
-  const [batchText, setBatchText] = useState("");
+  const [batch, setBatch] = useState<BatchState | null>(null);
+  const [saving, setSaving] = useState(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
 
   useEffect(() => {
     return () => invalidateStoragePane(uuid);
   }, [uuid]);
+
+  // useQuery 返回的 setData 随快照变化；直接用按 uuid 固定的引用，避免每次数据更新都重新订阅
+  const setRows = useCallback(
+    (updater: Row[] | ((prev?: Row[]) => Row[])) => storagePaneQuery.setData(uuid, updater),
+    [uuid]
+  );
+  useEffect(() => {
+    let alive = true;
+    const unsubscribe = subscribeScriptValueChange(storageName, () => {
+      loadRows(uuid).then(
+        (rows) => alive && setRows(rows),
+        (e) => console.error("reload script storage failed", e)
+      );
+    });
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, [uuid, storageName, setRows]);
+
+  const dirty = batch !== null && batch.text !== toText(batch.base);
+  useEffect(() => {
+    if (!dirty) return;
+    onDirtyChange?.(true);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
+
+  const externalChanges = useMemo(() => (batch ? diffRecord(batch.base, toRecord(data)) : []), [batch, data]);
+
+  // 等写入真正完成才更新列表与提示成功；失败时保留用户输入
+  const write = async (request: Promise<unknown>, changes: Row[], successText: string): Promise<boolean> => {
+    setSaving(true);
+    try {
+      await request;
+    } catch (e) {
+      notify.error(`${t("editor:save_failed")}: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+    setRows((prev) => toRows(applyChanges(toRecord(prev ?? EMPTY_ROWS), changes)));
+    notify.success(successText);
+    return true;
+  };
 
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
@@ -132,7 +220,7 @@ export default function StoragePane({ uuid }: StoragePaneProps) {
     setDialog({ isNew: false, key: r.key, valueStr: editValue(r.value), type });
   };
 
-  const saveDialog = () => {
+  const saveDialog = async () => {
     if (!dialog) return;
     let value: unknown;
     try {
@@ -153,56 +241,76 @@ export default function StoragePane({ uuid }: StoragePaneProps) {
       notify.error((e as Error).message);
       return;
     }
-    void valueClient.setScriptValue({ uuid, key: dialog.key, value, ts: Date.now() });
-    storage.setData((prev) => {
-      const rows = prev ?? EMPTY_ROWS;
-      const idx = rows.findIndex((r) => r.key === dialog.key);
-      if (idx >= 0) {
-        const next = rows.slice();
-        next[idx] = { key: dialog.key, value };
-        return next;
-      }
-      return [...rows, { key: dialog.key, value }];
-    });
-    notify.success(dialog.isNew ? t("add_success") : t("update_success"));
-    setDialog(null);
+    const { key, isNew } = dialog;
+    const saved = await write(
+      valueClient.setScriptValue({ uuid, key, value, ts: Date.now() }),
+      [{ key, value }],
+      isNew ? t("add_success") : t("update_success")
+    );
+    if (saved) setDialog(null);
   };
 
-  const onDelete = useCallback(
-    (key: string) => {
-      void valueClient.setScriptValue({ uuid, key, value: undefined, ts: Date.now() });
-      storage.setData((prev) => (prev ?? EMPTY_ROWS).filter((r) => r.key !== key));
-      notify.success(t("delete_success"));
-    },
-    [uuid, storage, t]
-  );
+  const onDelete = (key: string) =>
+    write(
+      valueClient.setScriptValue({ uuid, key, value: undefined, ts: Date.now() }),
+      [{ key, value: undefined }],
+      t("delete_success")
+    );
 
-  const onClear = useCallback(() => {
-    void valueClient.setScriptValues({ uuid, keyValuePairs: [], isReplace: true, ts: Date.now() });
-    storage.setData([]);
-    notify.success(t("editor:clear_success"));
-  }, [uuid, storage, t]);
+  const onClear = () =>
+    write(
+      valueClient.setScriptValues({ uuid, keyValuePairs: [], isReplace: true, ts: Date.now() }),
+      data.map(({ key }) => ({ key, value: undefined })),
+      t("editor:clear_success")
+    );
 
   const enterBatch = () => {
-    const rec: { [k: string]: unknown } = {};
-    for (const r of data) rec[r.key] = r.value;
-    setBatchText(JSON.stringify(rec, null, 2));
-    setBatch(true);
+    const base = toRecord(data);
+    setBatch({ base, text: toText(base) });
   };
 
-  const saveBatch = () => {
-    let rec: { [k: string]: unknown };
+  const exitBatch = async () => {
+    if (dirty && confirmDiscard && !(await confirmDiscard())) return;
+    setBatch(null);
+  };
+
+  // 解析失败时提示原因并返回 null
+  const parseBatch = (text: string): StorageRecord | null => {
     try {
-      rec = JSON.parse(batchText);
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) return parsed as StorageRecord;
+      notify.error(t("editor:storage_batch_not_object"));
     } catch (e) {
       notify.error((e as Error).message);
-      return;
     }
-    const keyValuePairs = Object.keys(rec).map((k) => [k, encodeRValue(rec[k])]) as TKeyValuePair[];
-    void valueClient.setScriptValues({ uuid, keyValuePairs, isReplace: true, ts: Date.now() });
-    storage.setData(Object.keys(rec).map((k) => ({ key: k, value: rec[k] })));
-    setBatch(false);
-    notify.success(t("save_success"));
+    return null;
+  };
+
+  // 以最新储存为新的基准，再叠加用户已经做出的改动
+  const loadLatest = () => {
+    if (!batch) return;
+    const edited = parseBatch(batch.text);
+    if (!edited) return;
+    const base = toRecord(data);
+    setBatch({ base, text: toText(applyChanges(base, diffRecord(batch.base, edited))) });
+  };
+
+  const saveBatch = async () => {
+    if (!batch) return;
+    const edited = parseBatch(batch.text);
+    if (!edited) return;
+    const changes = diffRecord(batch.base, edited);
+    if (changes.length > 0) {
+      // 只提交改动过的键：整体替换会用编辑前的旧值覆盖脚本在此期间写入的新值
+      const keyValuePairs = changes.map(({ key, value }) => [key, encodeRValue(value)]) as TKeyValuePair[];
+      const saved = await write(
+        valueClient.setScriptValues({ uuid, keyValuePairs, isReplace: false, ts: Date.now() }),
+        changes,
+        t("save_success")
+      );
+      if (!saved) return;
+    }
+    setBatch(null);
   };
 
   if (batch) {
@@ -212,21 +320,36 @@ export default function StoragePane({ uuid }: StoragePaneProps) {
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-foreground">{t("editor:script_storage")}</span>
             <div className="flex-1" />
-            <Button size="sm" variant="outline" onClick={() => setBatch(false)}>
+            <Button size="sm" variant="outline" onClick={() => void exitBatch()}>
               {t("editor:individual_edit")}
             </Button>
-            <Button size="sm" onClick={saveBatch}>
+            <Button size="sm" disabled={saving} onClick={() => void saveBatch()}>
               {t("save")}
             </Button>
           </div>
+          {externalChanges.length > 0 && (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-md border border-border bg-primary/[0.08] px-3 py-2 text-[13px]"
+            >
+              <RefreshCw className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">
+                {t("editor:storage_changed_by_script", { keys: externalChanges.map(({ key }) => key).join(", ") })}
+              </span>
+              <Button size="xs" variant="link" className="shrink-0" onClick={loadLatest}>
+                {t("editor:storage_load_latest")}
+              </Button>
+            </div>
+          )}
           <StorageValueEditor
             id={`storage-batch-editor-${uuid}`}
-            value={batchText}
+            value={batch.text}
             language="json"
             ariaLabel={t("editor:batch_edit")}
             className="min-h-0 flex-1"
-            onChange={setBatchText}
+            onChange={(text) => setBatch((prev) => prev && { ...prev, text })}
           />
+          <p className="text-xs text-muted-foreground">{t("editor:storage_batch_hint")}</p>
         </div>
       </div>
     );
@@ -261,7 +384,7 @@ export default function StoragePane({ uuid }: StoragePaneProps) {
               destructive
               confirmText={t("confirm")}
               cancelText={t("editor:cancel")}
-              onConfirm={onClear}
+              onConfirm={() => void onClear()}
             >
               <Button
                 size="sm"
@@ -308,7 +431,7 @@ export default function StoragePane({ uuid }: StoragePaneProps) {
                       icon={Trash2}
                       size="icon-xs"
                       destructive
-                      onClick={() => onDelete(r.key)}
+                      onClick={() => void onDelete(r.key)}
                     />
                   </div>
                 </div>
@@ -358,7 +481,9 @@ export default function StoragePane({ uuid }: StoragePaneProps) {
             <Button variant="outline" onClick={() => setDialog(null)}>
               {t("editor:cancel")}
             </Button>
-            <Button onClick={saveDialog}>{t("save")}</Button>
+            <Button disabled={saving} onClick={() => void saveDialog()}>
+              {t("save")}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
