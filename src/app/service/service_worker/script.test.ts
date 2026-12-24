@@ -2076,8 +2076,36 @@ describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退
 
     const results = await service.checkUpdatesAvailable(["u-broken", "u-fallback"], { MIN_DELAY: 0, MAX_DELAY: 0 });
 
-    expect(results[0]).toBe(false);
+    // 失败必须能与「已是最新」（false）区分开，否则批量更新页会把断网说成均为最新
+    expect(results[0]).toMatchObject({ failure: { kind: "unknown", message: "fetch script info failed" } });
     expect(results[1]).toMatchObject({ updateAvailable: true, metadata: { version: ["1.9.4.4-2026-11-08"] } });
+  });
+
+  it("批量检查的记录带上检查总数与失败原因，不检查更新的脚本不计入", async () => {
+    vi.useFakeTimers();
+    try {
+      const { service, scriptDAO } = buildService();
+      // 批量检查覆盖全部脚本，而 storage mock 在用例间共享：先清掉其它用例留下的脚本
+      for (const script of await scriptDAO.all()) await scriptDAO.delete(script.uuid);
+      const brokenUrl = "https://broken.example.test/a.meta.js";
+      await saveTarget(scriptDAO, { checkUpdateUrl: brokenUrl, checkUpdate: true }, "u-broken");
+      await saveTarget(scriptDAO, { checkUpdate: true }, "u-latest");
+      await saveTarget(scriptDAO, { checkUpdate: false }, "u-off");
+      h.fetchScriptBody.mockImplementation(async (url: string) => {
+        if (url === brokenUrl) throw new Error("offline");
+        return userscript("1.9.4.4-2026-11-01");
+      });
+
+      const checking = service.checkScriptUpdate({ checkType: "user" });
+      await vi.runAllTimersAsync();
+      await expect(checking).resolves.toMatchObject({ ok: true, fresh: true });
+
+      const lite = JSON.parse(service["scriptUpdateCheck"].makeDeliveryPacket(0).chunk);
+      expect(lite.list).toEqual([]);
+      expect(lite.summary).toEqual({ total: 2, failures: [{ kind: "unknown", message: "offline" }] });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

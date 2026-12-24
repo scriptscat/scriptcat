@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { notify } from "@App/pages/components/ui/toast";
-import type { TBatchUpdateRecord, TBatchUpdateResult } from "@App/app/service/service_worker/types";
+import type {
+  TBatchUpdateCheckSummary,
+  TBatchUpdateRecord,
+  TBatchUpdateRecordObject,
+  TBatchUpdateResult,
+} from "@App/app/service/service_worker/types";
 import { BatchUpdateListActionCode, UpdateStatusCode } from "@App/app/service/service_worker/types";
 import { openInCurrentTab } from "@App/pkg/utils/utils";
 import {
@@ -48,6 +53,8 @@ function parseSite(): string {
 export function useBatchUpdate(): BatchUpdateViewProps {
   const { t } = useTranslation();
   const [records, setRecords] = useState<TBatchUpdateRecord[]>([]);
+  // 上一次检查的汇总；null 表示后台没有检查结果（从未检查，或 Service Worker 回收后丢失）
+  const [checkSummary, setCheckSummary] = useState<TBatchUpdateCheckSummary | null>(null);
   const [checktime, setChecktime] = useState(0);
   const [checking, setChecking] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -69,8 +76,10 @@ export function useBatchUpdate(): BatchUpdateViewProps {
   const openingRef = useRef<Set<string>>(new Set());
 
   const loadingRef = useRef(false);
-  // 标记本次检查由用户主动发起（点击「检查更新」），用于在检查完成后弹出反馈 toast
-  const userCheckPendingRef = useRef(false);
+  const recordChecktimeRef = useRef(0);
+  // 非 null 表示用户主动发起的检查正等待完成反馈，值为发起时记录的检查时间：检查中途出错时后台
+  // 同样会广播「结束」，但记录仍是上一次的，时间没变就不能据此宣布结果
+  const userCheckBaselineRef = useRef<number | null>(null);
   // rowStates 的同步镜像：更新流程在 async 循环里推进，需要读到最新值而不是闭包里的快照
   const rowStatesRef = useRef<Record<string, RowState>>({});
   // 更新过程中收到的 refreshRecord 广播：先记下，等行状态全部落地后再补做，避免全量刷新冲掉乐观 UI
@@ -81,16 +90,17 @@ export function useBatchUpdate(): BatchUpdateViewProps {
   // 按 uuid 索引当前列表项，供打开详情等异步回调取用而不必把整张列表塞进依赖
   const itemsRef = useRef<Map<string, UpdateItem>>(new Map());
 
-  const loadRecord = useCallback(async (): Promise<TBatchUpdateRecord[] | null> => {
+  const loadRecord = useCallback(async (): Promise<TBatchUpdateRecordObject | null> => {
     if (loadingRef.current) return null;
     loadingRef.current = true;
     try {
-      const obj = await assembleRecord((i) => scriptClient.getBatchUpdateRecordLite(i));
-      const list = obj?.list ?? [];
-      setRecords(list);
-      if (typeof obj?.checktime === "number") setChecktime(obj.checktime);
+      const obj = (await assembleRecord((i) => scriptClient.getBatchUpdateRecordLite(i))) ?? {};
+      setRecords(obj.list ?? []);
+      setCheckSummary(obj.summary ?? null);
+      recordChecktimeRef.current = obj.checktime ?? 0;
+      if (typeof obj.checktime === "number") setChecktime(obj.checktime);
       setLoadError(null);
-      return list;
+      return obj;
     } finally {
       loadingRef.current = false;
       setLoading(false);
@@ -127,18 +137,23 @@ export function useBatchUpdate(): BatchUpdateViewProps {
 
   const applyReload = useCallback(
     (finished: boolean) => {
-      void loadRecordSafely().then((list) => {
-        // list 为 null 表示这次刷新被并发的加载挡掉了，记录并未更新，此时不能清掉已退场的行
-        if (list) setDismissed((prev) => (prev.size === 0 ? prev : new Set()));
-        // 仅对用户主动发起的检查在完成后给出 toast 反馈（后台/系统检查不打扰）
-        if (finished && userCheckPendingRef.current && list) {
-          userCheckPendingRef.current = false;
-          const { updates } = categorize(list);
-          notify.success(
-            updates.length > 0
-              ? t("install:updatepage.toast_found", { count: updates.length })
-              : t("install:updatepage.toast_uptodate")
-          );
+      void loadRecordSafely().then((record) => {
+        // record 为 null 表示这次刷新被并发的加载挡掉了，记录并未更新，此时不能清掉已退场的行
+        if (!record) return;
+        setDismissed((prev) => (prev.size === 0 ? prev : new Set()));
+        // 仅对用户主动发起的检查在完成后给出 toast 反馈（后台/系统检查不打扰）；
+        // 没有产生新结果的失败由检查请求的回执提示
+        const baseline = userCheckBaselineRef.current;
+        if (!finished || baseline === null || recordChecktimeRef.current === baseline) return;
+        userCheckBaselineRef.current = null;
+        const { updates } = categorize(record.list ?? []);
+        const failed = record.summary?.failures.length ?? 0;
+        if (updates.length > 0) {
+          notify.success(t("install:updatepage.toast_found", { count: updates.length }));
+        } else if (failed > 0) {
+          notify.error(t("install:updatepage.check_failed_count", { count: failed }));
+        } else {
+          notify.success(t("install:updatepage.toast_uptodate"));
         }
       });
     },
@@ -237,10 +252,10 @@ export function useBatchUpdate(): BatchUpdateViewProps {
   const refreshPending = useCallback(
     async (pending: UpdateItem[]): Promise<UpdateItem[]> => {
       await requestCheckScriptUpdate({ checkType: "user" });
-      const list = await loadRecord();
-      // list 为 null 表示这次刷新被并发的加载挡掉了，无从判断谁还需要更新，整批照原样重试
-      if (!list) return pending;
-      const alive = new Set(list.filter((record) => record.checkUpdate).map((record) => record.uuid));
+      const record = await loadRecord();
+      // record 为 null 表示这次刷新被并发的加载挡掉了，无从判断谁还需要更新，整批照原样重试
+      if (!record) return pending;
+      const alive = new Set((record.list ?? []).filter((record) => record.checkUpdate).map((record) => record.uuid));
       return pending.filter((item) => alive.has(item.uuid));
     },
     [loadRecord]
@@ -422,20 +437,20 @@ export function useBatchUpdate(): BatchUpdateViewProps {
     setRecordExpired(false);
     // 中断汇总是上一轮的结论，重新检查即作废；正常跑完的汇总由驻留计时自己收
     setBatchProgress((p) => (p?.interrupted ? null : p));
-    userCheckPendingRef.current = true;
+    userCheckBaselineRef.current = recordChecktimeRef.current;
     setPendingCheck(true);
     try {
       const res = await requestCheckScriptUpdate({ checkType: "user" });
       if (res?.ok && res.fresh) return;
       // 没有真的发起检查，就不会有「检查完成」的广播，待反馈标记必须就地清掉，
       // 否则会在下一次后台检查完成时冒出一条用户没点过的 toast
-      userCheckPendingRef.current = false;
+      userCheckBaselineRef.current = null;
       if (res?.ok) notify.success(t("install:updatepage.check_skipped"));
       else if (res?.reason === "busy") notify.warning(t("install:updatepage.check_busy"));
       else notify.error(t("install:updatepage.check_failed"));
     } catch (e) {
       // 消息通道本身失败（Service Worker 未就绪等）同样没有广播可等
-      userCheckPendingRef.current = false;
+      userCheckBaselineRef.current = null;
       notify.error(`${t("install:updatepage.check_failed")}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setPendingCheck(false);
@@ -504,7 +519,7 @@ export function useBatchUpdate(): BatchUpdateViewProps {
     site,
     updates,
     ignored,
-    totalChecked: records.length,
+    checkSummary,
     checktime,
     // 本地空窗期与服务端广播的检查中状态对页面是同一件事，合成一个对外的忙态
     checking: checking || pendingCheck,

@@ -7,6 +7,7 @@ import { DesktopView } from "./components";
 import type { BatchUpdateViewProps } from "./components";
 import { MobileView } from "./mobile";
 import type { UpdateItem } from "./logic";
+import type { TCheckUpdateFailure } from "@App/app/service/service_worker/script";
 
 function mkItem(p: Partial<UpdateItem> = {}): UpdateItem {
   return {
@@ -32,7 +33,7 @@ function mkView(p: Partial<BatchUpdateViewProps> = {}): BatchUpdateViewProps {
     site: "",
     updates: [],
     ignored: [],
-    totalChecked: 0,
+    checkSummary: null,
     checktime: 0,
     checking: false,
     loading: false,
@@ -118,9 +119,12 @@ describe("批量更新移动视图 检查中反馈", () => {
   });
 });
 
+const networkFailure: TCheckUpdateFailure = { kind: "network", message: "Failed to fetch" };
+const notFound: TCheckUpdateFailure = { kind: "http", status: 404, message: "404" };
+
 describe("批量更新空状态", () => {
   it("没有可检查更新的脚本时说明原因，而不是声称全部最新", () => {
-    renderDesktop({ updates: [], ignored: [], totalChecked: 0 });
+    renderDesktop({ checkSummary: { total: 0, failures: [] } });
     const empty = screen.getByTestId("update-empty");
     expect(empty).toHaveTextContent(t("install:updatepage.empty_none_title"));
     expect(empty).toHaveTextContent(t("install:updatepage.empty_none_desc"));
@@ -128,7 +132,7 @@ describe("批量更新空状态", () => {
   });
 
   it("检查过脚本且没有更新时显示全部最新与检查数量", () => {
-    renderDesktop({ updates: [], ignored: [], totalChecked: 3 });
+    renderDesktop({ checkSummary: { total: 3, failures: [] } });
     const empty = screen.getByTestId("update-empty");
     expect(empty).toHaveTextContent(t("install:updatepage.empty_title"));
     expect(empty).toHaveTextContent(t("install:updatepage.empty_desc", { count: 3 }));
@@ -137,12 +141,58 @@ describe("批量更新空状态", () => {
   it.each([
     ["桌面", renderDesktop],
     ["移动", renderMobile],
-  ])("%s空状态不重复提供检查按钮，检查入口只在顶栏", (_name, renderView) => {
+  ])("%s检查失败时说明失败数量与原因，并可重新检查", (_name, renderView) => {
     const onCheckNow = vi.fn();
-    renderView({ updates: [], ignored: [], totalChecked: 3, onCheckNow });
+    renderView({ checkSummary: { total: 2, failures: [networkFailure, notFound] }, onCheckNow });
+    const empty = screen.getByTestId("update-empty");
+    expect(empty).toHaveTextContent(t("install:updatepage.check_failed_count", { count: 2 }));
+    expect(empty).toHaveTextContent(t("install:updatepage.empty_failed_desc"));
+    expect(empty).toHaveTextContent(t("script:update_check.reason.network.title"));
+    expect(empty).toHaveTextContent(t("script:update_check.reason.http_404.title"));
+    expect(empty).not.toHaveTextContent(t("install:updatepage.empty_title"));
+
+    fireEvent.click(within(empty).getByRole("button", { name: t("install:updatepage.recheck") }));
+    expect(onCheckNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("部分失败时同时说明其余脚本均为最新", () => {
+    renderDesktop({ checkSummary: { total: 5, failures: [networkFailure] } });
+    expect(screen.getByTestId("update-empty")).toHaveTextContent(
+      t("install:updatepage.empty_failed_partial_desc", { count: 4 })
+    );
+  });
+
+  it("还没有检查结果时提供检查入口，而不是说没有可检查的脚本", () => {
+    const onCheckNow = vi.fn();
+    renderDesktop({ checkSummary: null, onCheckNow });
+    const empty = screen.getByTestId("update-empty");
+    expect(empty).toHaveTextContent(t("install:updatepage.empty_unchecked_title"));
+    expect(empty).not.toHaveTextContent(t("install:updatepage.empty_none_title"));
+
+    fireEvent.click(within(empty).getByRole("button", { name: t("install:updatepage.main_header") }));
+    expect(onCheckNow).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["桌面", renderDesktop],
+    ["移动", renderMobile],
+  ])("%s已有明确结论的空状态不重复提供检查按钮，检查入口只在顶栏", (_name, renderView) => {
+    const onCheckNow = vi.fn();
+    renderView({ checkSummary: { total: 3, failures: [] }, onCheckNow });
     expect(within(screen.getByTestId("update-empty")).queryByRole("button")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: t("install:updatepage.main_header") }));
     expect(onCheckNow).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["桌面", renderDesktop],
+    ["移动", renderMobile],
+  ])("%s仍有可用更新时，在列表上方提示有脚本检查失败", (_name, renderView) => {
+    renderView({ updates: [mkItem()], checkSummary: { total: 3, failures: [networkFailure] } });
+    expect(screen.getByTestId("check-failed-notice")).toHaveTextContent(
+      t("install:updatepage.check_failed_count", { count: 1 })
+    );
+    expect(screen.getByText("示例脚本")).toBeInTheDocument();
   });
 });
 
@@ -421,7 +471,7 @@ describe("批量更新 记录加载失败", () => {
 
 describe("批量更新 空态下重新检查", () => {
   it("检查过一次之后再检查，空态原地保留而不是闪回骨架", () => {
-    renderDesktop({ checking: true, checktime: 1_700_000_000_000, updates: [], ignored: [] });
+    renderDesktop({ checking: true, checktime: 1_700_000_000_000, checkSummary: { total: 3, failures: [] } });
 
     expect(screen.getByTestId("update-empty")).toBeTruthy();
     expect(screen.queryByTestId("update-skeleton")).toBeNull();

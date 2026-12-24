@@ -11,6 +11,7 @@ import { splitBySite, type RowState, type UpdateItem } from "./logic";
 import {
   BatchSummary,
   CHECKBOX_HIT,
+  CheckFailedNotice,
   ConnectBadge,
   EmptyState,
   LoadErrorScreen,
@@ -306,6 +307,7 @@ export function MobileView({ view }: { view: BatchUpdateViewProps }) {
 
       {view.checking && <TopProgressBar />}
       {view.recordExpired && <RecordExpiredNotice onCheckNow={view.onCheckNow} className="px-4" />}
+      <CheckFailedNotice view={view} className="px-4" />
       {view.batchProgress && (
         <BatchSummary progress={view.batchProgress} onOpenScriptList={view.onOpenScriptList} className="px-4" />
       )}
@@ -334,7 +336,7 @@ export function MobileView({ view }: { view: BatchUpdateViewProps }) {
         ) : skeleton ? (
           <SkeletonCards />
         ) : empty ? (
-          <EmptyState totalChecked={view.totalChecked} />
+          <EmptyState view={view} />
         ) : (
           <div className="flex flex-col gap-2.5 p-4">
             {groups ? (

@@ -1,4 +1,5 @@
 import type { Script, SCRIPT_RUN_STATUS, ScriptLoadInfo } from "@App/app/repo/scripts";
+import type { TCheckUpdateFailure } from "./script";
 import { type URLRuleEntry } from "@App/pkg/utils/url_matcher";
 import { type IGetSender } from "@Packages/message/server";
 
@@ -254,10 +255,19 @@ export type TBatchUpdateRecord =
       withNewConnect: boolean;
     };
 
+/** 一次批量检查的汇总。list 只含发现更新的脚本，「均为最新」「检查失败」「没有可检查的脚本」要靠它区分 */
+export type TBatchUpdateCheckSummary = {
+  /** 本次纳入检查的脚本数 */
+  total: number;
+  /** 未能确认是否有更新的脚本，每个一条原因 */
+  failures: TCheckUpdateFailure[];
+};
+
 /** 批量更新记录对象 */
 export type TBatchUpdateRecordObject = {
   checktime?: number;
   list?: TBatchUpdateRecord[];
+  summary?: TBatchUpdateCheckSummary;
 };
 
 /** 更新状态码 */
