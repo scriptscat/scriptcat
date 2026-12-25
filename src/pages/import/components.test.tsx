@@ -291,8 +291,14 @@ describe("导入桌面视图 状态屏", () => {
   });
 
   it("完成屏写明移除的本地脚本数量", () => {
-    renderDesktop({ phase: "done", removedLocal: { count: 14, recoverable: true } });
+    renderDesktop({ phase: "done", removedLocal: { count: 14, replaced: 0, recoverable: true } });
     expect(screen.getByText("14 个本地脚本已移入回收站")).toBeInTheDocument();
+  });
+
+  it("完成屏把被备份版本覆盖的脚本与移入回收站的分开写", () => {
+    renderDesktop({ phase: "done", removedLocal: { count: 14, replaced: 10, recoverable: true } });
+    expect(screen.getByText("4 个本地脚本已移入回收站")).toBeInTheDocument();
+    expect(screen.getByText("10 个本地脚本已被备份中的版本覆盖")).toBeInTheDocument();
   });
 });
 
@@ -305,7 +311,7 @@ describe.each([
       scripts: [mkScriptItem()],
       selectedScripts: new Set(["u1"]),
       overwriteLocal: true,
-      localScripts: { count: 14, recoverable: true },
+      localScripts: { count: 14, replaced: 0, recoverable: true },
       ...p,
     });
 
@@ -319,14 +325,28 @@ describe.each([
     expect(onImport).toHaveBeenCalledOnce();
   });
 
+  it("备份中也有的脚本写明会被覆盖且无法恢复，不算进可恢复的数量", () => {
+    armed({ localScripts: { count: 14, replaced: 10, recoverable: true } });
+    fireEvent.click(screen.getByTestId("import-btn"));
+    const dialog = within(screen.getByRole("alertdialog"));
+    expect(dialog.getByText("将移除 4 个本地脚本，可从回收站恢复")).toBeInTheDocument();
+    expect(dialog.getByText("10 个本地脚本会被备份中的版本覆盖，无法恢复")).toBeInTheDocument();
+  });
+
+  it("本地脚本全部会被覆盖时，不提可从回收站恢复", () => {
+    armed({ localScripts: { count: 14, replaced: 14, recoverable: true } });
+    expect(screen.getByText("14 个本地脚本会被备份中的版本覆盖，无法恢复")).toBeInTheDocument();
+    expect(screen.queryByText(/可从回收站恢复/)).not.toBeInTheDocument();
+  });
+
   it("回收站关闭时说明无法恢复", () => {
-    armed({ localScripts: { count: 14, recoverable: false } });
+    armed({ localScripts: { count: 14, replaced: 0, recoverable: false } });
     expect(screen.getByText("将永久删除 14 个本地脚本，无法恢复")).toBeInTheDocument();
   });
 
   it("本地没有脚本时无需确认", () => {
     const onImport = vi.fn();
-    armed({ onImport, localScripts: { count: 0, recoverable: true } });
+    armed({ onImport, localScripts: { count: 0, replaced: 0, recoverable: true } });
     fireEvent.click(screen.getByTestId("import-btn"));
     expect(onImport).toHaveBeenCalledOnce();
   });

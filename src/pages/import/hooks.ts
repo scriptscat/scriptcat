@@ -35,6 +35,19 @@ import type { ImportItemStatus, ImportPhase, ImportView, LocalScripts } from "./
 /** 「还原设置」在失败清单中的 id */
 const SETTINGS_ID = "settings";
 
+/** 清空前读到的本地脚本 */
+interface LocalSnapshot {
+  uuids: string[];
+  recoverable: boolean;
+}
+
+const summarizeLocal = (local: LocalSnapshot | undefined, imported: ReadonlySet<string>): LocalScripts | undefined =>
+  local && {
+    count: local.uuids.length,
+    replaced: local.uuids.filter((uuid) => imported.has(uuid)).length,
+    recoverable: local.recoverable,
+  };
+
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** 解析脚本启用态(对照 v1.4-agent:item.enabled / options.settings.enabled / background|crontab 推断) */
@@ -68,8 +81,10 @@ export function useImport(): ImportView {
   const [totalCount, setTotalCount] = useState(0);
   // 导入失败的原因(脚本 uuid / 订阅 url / SETTINGS_ID → 原因)
   const [failReasons, setFailReasons] = useState<Record<string, string>>({});
-  const [localScripts, setLocalScripts] = useState<LocalScripts | undefined>(undefined);
-  const [removedLocal, setRemovedLocal] = useState<LocalScripts | undefined>(undefined);
+  const [localSnapshot, setLocalSnapshot] = useState<LocalSnapshot | undefined>(undefined);
+  const [removedSnapshot, setRemovedSnapshot] = useState<LocalSnapshot | undefined>(undefined);
+  // 已写入本地的脚本；之后的资源或数据步骤失败也算，因为回收站里的同 uuid 条目此时已被删除
+  const [installedScripts, setInstalledScripts] = useState<Set<string>>(() => new Set());
   // 重试时自增以重跑装配 effect(对照 install useInstallData 的 reloadKey)
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -246,6 +261,7 @@ export function useImport(): ImportView {
               updatetime: d.lastModificationDate,
               overwriteSelfMetadata: true,
             });
+            setInstalledScripts((prev) => new Set(prev).add(s.uuid));
             let failedResources: string[] = [];
             if (hasResources(d)) {
               // 资源逐项导入，单个资源失败不影响脚本本体已安装；失败清单逐项回显而非只落后台 log(#1150)
@@ -309,8 +325,9 @@ export function useImport(): ImportView {
         const all = await scriptClient.getAllScripts();
         const recoverable = await systemConfig.getTrashEnabled();
         if (all.length > 0) {
-          await scriptClient.deletes(all.map((s) => s.uuid));
-          setRemovedLocal({ count: all.length, recoverable });
+          const uuids = all.map((s) => s.uuid);
+          await scriptClient.deletes(uuids);
+          setRemovedSnapshot({ uuids, recoverable });
         }
       } catch (e) {
         notify.error(`${t("install:importpage.overwrite_failed")}: ${errorText(e)}`);
@@ -338,15 +355,21 @@ export function useImport(): ImportView {
     return Object.entries(failReasons).map(([id, reason]) => ({ id, name: names.get(id) ?? "", reason }));
   }, [failReasons, scripts, subscribes]);
 
+  const localScripts = useMemo(() => summarizeLocal(localSnapshot, selectedScripts), [localSnapshot, selectedScripts]);
+  const removedLocal = useMemo(
+    () => summarizeLocal(removedSnapshot, installedScripts),
+    [removedSnapshot, installedScripts]
+  );
+
   // 勾选时就读出会移除多少脚本、能否找回，让用户在点导入前看到后果
   const onToggleOverwrite = useCallback(async () => {
     const next = !overwriteLocal;
     setOverwriteLocal(next);
-    setLocalScripts(undefined);
+    setLocalSnapshot(undefined);
     if (!next) return;
     try {
       const [all, recoverable] = await Promise.all([scriptClient.getAllScripts(), systemConfig.getTrashEnabled()]);
-      setLocalScripts({ count: all.length, recoverable });
+      setLocalSnapshot({ uuids: all.map((s) => s.uuid), recoverable });
     } catch (e) {
       setOverwriteLocal(false);
       notify.error(errorText(e));

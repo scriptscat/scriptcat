@@ -70,7 +70,9 @@ export type ImportItemStatus = "pending" | "importing" | "done" | "skipped" | "w
 /** 覆盖模式下会被移除(或已移除)的本地脚本 */
 export interface LocalScripts {
   count: number;
-  /** 回收站开启时可恢复 */
+  /** 其中被备份里同一脚本覆盖的数量；导入会删掉它们在回收站里的条目，因此始终无法恢复 */
+  replaced: number;
+  /** 回收站开启时，未被覆盖的可恢复 */
   recoverable: boolean;
 }
 
@@ -788,10 +790,17 @@ function RestoreSettingsControl({ view }: { view: ImportView }) {
   );
 }
 
-const localScriptsText = (t: TFunction, { count, recoverable }: LocalScripts) =>
-  recoverable
-    ? t("install:importpage.overwrite_local_trash", { count })
-    : t("install:importpage.overwrite_local_permanent", { count });
+/** 清空本地脚本的后果,每种结局一行 */
+function LocalScriptsNotice({ local: { count, replaced, recoverable } }: { local: LocalScripts }) {
+  const { t } = useTranslation();
+  if (!recoverable) return <span>{t("install:importpage.overwrite_local_permanent", { count })}</span>;
+  return (
+    <>
+      {count > replaced && <span>{t("install:importpage.overwrite_local_trash", { count: count - replaced })}</span>}
+      {replaced > 0 && <span>{t("install:importpage.overwrite_local_replaced", { count: replaced })}</span>}
+    </>
+  );
+}
 
 /** 覆盖模式选项文案;勾选后紧跟着说明会移除多少脚本、能否恢复 */
 export function OverwriteLocalLabel({ view }: { view: ImportView }) {
@@ -800,7 +809,9 @@ export function OverwriteLocalLabel({ view }: { view: ImportView }) {
     <span className="flex flex-col">
       {t("install:importpage.overwrite_local")}
       {view.overwriteLocal && !!view.localScripts?.count && (
-        <span className="text-xs text-warning-fg">{localScriptsText(t, view.localScripts)}</span>
+        <span className="flex flex-col text-xs text-warning-fg">
+          <LocalScriptsNotice local={view.localScripts} />
+        </span>
       )}
     </span>
   );
@@ -836,7 +847,9 @@ export function ImportButton({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("install:importpage.overwrite_confirm_title")}</AlertDialogTitle>
-            <AlertDialogDescription>{localScripts && localScriptsText(t, localScripts)}</AlertDialogDescription>
+            <AlertDialogDescription className="flex flex-col gap-1">
+              {localScripts && <LocalScriptsNotice local={localScripts} />}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("install:importpage.cancel")}</AlertDialogCancel>
@@ -1062,11 +1075,19 @@ export function ImportComplete({ view }: { view: ImportView }) {
                 {t("install:importpage.done_stat_values", { count: summary.values })}
               </StatChip>
             )}
-            {removedLocal && (
+            {removedLocal && !removedLocal.recoverable && (
               <StatChip icon={<Trash2 className="size-3.5 shrink-0 text-fg-secondary" />}>
-                {removedLocal.recoverable
-                  ? t("install:importpage.done_removed_trash", { count: removedLocal.count })
-                  : t("install:importpage.done_removed_permanent", { count: removedLocal.count })}
+                {t("install:importpage.done_removed_permanent", { count: removedLocal.count })}
+              </StatChip>
+            )}
+            {removedLocal?.recoverable && removedLocal.count > removedLocal.replaced && (
+              <StatChip icon={<Trash2 className="size-3.5 shrink-0 text-fg-secondary" />}>
+                {t("install:importpage.done_removed_trash", { count: removedLocal.count - removedLocal.replaced })}
+              </StatChip>
+            )}
+            {removedLocal?.recoverable && removedLocal.replaced > 0 && (
+              <StatChip icon={<RefreshCw className="size-3.5 shrink-0 text-fg-secondary" />}>
+                {t("install:importpage.done_replaced", { count: removedLocal.replaced })}
               </StatChip>
             )}
           </div>

@@ -386,11 +386,35 @@ describe("导入前清空本地脚本", () => {
   it("勾选后给出将移除的数量与能否从回收站恢复，完成后报告实际移除数量", async () => {
     const { result } = await renderLoaded([mkBackupScript({ name: "A", uuid: "a" })]);
     await act(async () => void (await result.current.onToggleOverwrite()));
-    expect(result.current.localScripts).toEqual({ count: 2, recoverable: true });
+    expect(result.current.localScripts).toEqual({ count: 2, replaced: 0, recoverable: true });
 
     await act(async () => void (await result.current.onImport()));
     expect(h.deletes).toHaveBeenCalledWith(["l1", "l2"]);
-    expect(result.current.removedLocal).toEqual({ count: 2, recoverable: true });
+    expect(result.current.removedLocal).toEqual({ count: 2, replaced: 0, recoverable: true });
+  });
+
+  // 导入同 uuid 的脚本会删掉回收站里的那一条，本地版本找不回来
+  it("备份中也有的脚本单独计为被覆盖，并随勾选变化", async () => {
+    const { result } = await renderLoaded([
+      mkBackupScript({ name: "A", uuid: "l1" }),
+      mkBackupScript({ name: "B", uuid: "b" }),
+    ]);
+    await act(async () => void (await result.current.onToggleOverwrite()));
+    expect(result.current.localScripts).toEqual({ count: 2, replaced: 1, recoverable: true });
+
+    act(() => result.current.onToggleScript("l1"));
+    expect(result.current.localScripts).toEqual({ count: 2, replaced: 0, recoverable: true });
+  });
+
+  it("完成后只把实际写入成功的脚本计为被覆盖，重试成功后补上", async () => {
+    h.install.mockRejectedValueOnce(new Error("write failed"));
+    const { result } = await renderLoaded([mkBackupScript({ name: "A", uuid: "l1" })]);
+    await act(async () => void (await result.current.onToggleOverwrite()));
+    await act(async () => void (await result.current.onImport()));
+    expect(result.current.removedLocal).toEqual({ count: 2, replaced: 0, recoverable: true });
+
+    await act(async () => void (await result.current.onRetryFailed()));
+    expect(result.current.removedLocal).toEqual({ count: 2, replaced: 1, recoverable: true });
   });
 
   it("清空失败时回到可导入状态并提示，不继续导入", async () => {
