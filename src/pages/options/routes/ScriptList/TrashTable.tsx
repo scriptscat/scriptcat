@@ -170,10 +170,10 @@ export default function TrashTable({
   return (
     <div className="flex flex-col h-full">
       {/* 顶栏：tabs + 搜索 + 清空回收站（与已安装 tab 共用同一条 h-14 顶栏的形状） */}
-      <div className="flex items-center gap-4 h-14 px-6 shrink-0 bg-card">
+      <div className="@container/toolbar flex items-center gap-4 h-14 px-6 shrink-0 bg-card">
         {leading}
         <SearchInput
-          className="flex-1 rounded-lg"
+          className="flex-1 min-w-[280px] @max-[960px]/toolbar:min-w-[200px] rounded-lg"
           inputClassName="text-[13px]"
           aria-label={t("script:trash_search_placeholder")}
           placeholder={t("script:trash_search_placeholder")}
@@ -190,12 +190,15 @@ export default function TrashTable({
           onChange={setSortState}
         />
         <button
-          className="flex items-center gap-1.5 h-8 px-4 text-[13px] font-medium border rounded-md shrink-0 border-destructive text-destructive disabled:cursor-not-allowed disabled:opacity-40"
+          type="button"
+          aria-label={t("script:trash_empty_all")}
+          title={t("script:trash_empty_all")}
+          className="flex items-center gap-1.5 h-8 px-4 text-[13px] font-medium border rounded-md shrink-0 border-destructive text-destructive disabled:cursor-not-allowed disabled:opacity-40 @max-[960px]/toolbar:px-2"
           disabled={!list.length}
           onClick={() => setPurgeAllOpen(true)}
         >
           <Trash2 className="w-3.5 h-3.5" />
-          {t("script:trash_empty_all")}
+          <span className="@max-[960px]/toolbar:hidden">{t("script:trash_empty_all")}</span>
         </button>
       </div>
 

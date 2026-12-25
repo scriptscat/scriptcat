@@ -27,6 +27,7 @@
   "allow_action": "Permitir",
   "deny_action": "Negar",
   "ignore_action": "Ignorar",
+  "ignore_action_countdown": "Ignorar (automático em {{second}} s)",
   "cancel_action": "Cancelar",
   "loading_confirm": "Carregando solicitação de autorização…",
   "cookie_warning_title": "Permissão altamente sensível",

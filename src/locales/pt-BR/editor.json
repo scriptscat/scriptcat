@@ -1,6 +1,9 @@
 {
   "save": "Salvar",
   "save_success": "Salvo com sucesso",
+  "saved": "Salvo",
+  "unsaved": "Não salvo",
+  "storage_unsaved": "Armazenamento não salvo",
   "copy": "Copiar",
   "find": "Localizar",
   "replace": "Substituir",

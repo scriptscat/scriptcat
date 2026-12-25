@@ -27,6 +27,7 @@
   "allow_action": "許可",
   "deny_action": "拒否",
   "ignore_action": "無視",
+  "ignore_action_countdown": "無視（{{second}} 秒後に自動で無視）",
   "cancel_action": "キャンセル",
   "loading_confirm": "許可リクエストを読み込んでいます…",
   "cookie_warning_title": "高機密性の権限",

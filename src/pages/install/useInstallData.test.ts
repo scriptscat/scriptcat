@@ -86,6 +86,19 @@ const makeScriptInfo = (metadata: Record<string, string[]>, url = "https://examp
 const makeAction = (metadata: Record<string, string[]>): Script =>
   ({ name: "示例脚本", metadata, status: SCRIPT_STATUS_ENABLE }) as unknown as Script;
 
+/**
+ * 渲染并等到加载完成，之后改走虚拟时间。安装成功后会延时离开页面，用真实计时器时，
+ * 没等到离开就结束的用例会把关闭动作漏给后面的用例，机器越慢越容易撞上；统一由文件级 afterEach 收尾。
+ */
+const renderReady = async (status: "ready" | "skill" = "ready") => {
+  const { result } = renderHook(() => useInstallData());
+  await waitFor(() => expect(result.current.state.status).toBe(status));
+  vi.spyOn(window, "close").mockImplementation(() => {});
+  vi.spyOn(window.history, "back").mockImplementation(() => {});
+  vi.useFakeTimers();
+  return result;
+};
+
 /** 把 hook 推到「?uuid= 全新安装、脚本已就绪」的起点，供安装动作相关用例共用 */
 const setupReady = async () => {
   window.history.replaceState({}, "", "/install.html?uuid=u1");
@@ -102,12 +115,21 @@ const setupReady = async () => {
   (getTempCode as Mock).mockResolvedValue("// code");
   (prepareScriptByCode as Mock).mockResolvedValue({ script: { ...makeAction(metadata), uuid: "s-uuid" } });
   (scriptClient.install as Mock).mockResolvedValue(undefined);
-  const { result } = renderHook(() => useInstallData());
-  await waitFor(() => expect(result.current.state.status).toBe("ready"));
-  return result;
+  return renderReady();
 };
 
 beforeAll(() => initTestLanguage("zh-CN"));
+
+afterEach(async () => {
+  if (vi.isFakeTimers()) {
+    // 走完剩余的离开流程再还原，而不是丢弃计时器：模块内的「正在离开」标记要等它执行完才会复位
+    await vi.advanceTimersByTimeAsync(1000);
+    vi.useRealTimers();
+  }
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  window.history.replaceState({}, "", "/install.html");
+});
 
 describe("assembleInstallView 组装安装视图", () => {
   it("应透出 inTrash 标记；缺省为 false", () => {
@@ -243,12 +265,6 @@ describe("assembleInstallView 组装安装视图", () => {
 });
 
 describe("useInstallData 数据流编排", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-    window.history.replaceState({}, "", "/install.html");
-  });
-
   it("无 uuid 参数时进入 invalid 状态", () => {
     window.history.replaceState({}, "", "/install.html");
     const { result } = renderHook(() => useInstallData());
@@ -353,16 +369,11 @@ describe("useInstallData 数据流编排", () => {
       const removeSpy = vi.spyOn(chrome.tabs, "remove").mockResolvedValue();
       vi.spyOn(window.history, "length", "get").mockReturnValue(1);
 
-      vi.useFakeTimers();
-      try {
-        await act(async () => {
-          await result.current.install();
-          // leaveInstallPage 延后到 install() 里的关闭定时器再叠一帧 rAF 才真正执行
-          await vi.advanceTimersByTimeAsync(800);
-        });
-      } finally {
-        vi.useRealTimers();
-      }
+      await act(async () => {
+        await result.current.install();
+        // leaveInstallPage 延后到 install() 里的关闭定时器再叠一帧 rAF 才真正执行
+        await vi.advanceTimersByTimeAsync(800);
+      });
 
       expect(closeSpy).toHaveBeenCalledOnce();
       expect(removeSpy).not.toHaveBeenCalled();
@@ -375,15 +386,10 @@ describe("useInstallData 数据流编排", () => {
       const backSpy = vi.spyOn(window.history, "back").mockImplementation(() => {});
       vi.spyOn(window.history, "length", "get").mockReturnValue(2);
 
-      vi.useFakeTimers();
-      try {
-        await act(async () => {
-          await result.current.install();
-          await vi.advanceTimersByTimeAsync(800);
-        });
-      } finally {
-        vi.useRealTimers();
-      }
+      await act(async () => {
+        await result.current.install();
+        await vi.advanceTimersByTimeAsync(800);
+      });
 
       expect(backSpy).toHaveBeenCalledOnce();
       expect(closeSpy).not.toHaveBeenCalled();
@@ -395,15 +401,10 @@ describe("useInstallData 数据流编排", () => {
       const backSpy = vi.spyOn(window.history, "back").mockImplementation(() => {});
       vi.spyOn(window.history, "length", "get").mockReturnValue(1);
 
-      vi.useFakeTimers();
-      try {
-        await act(async () => {
-          await result.current.install();
-          await vi.advanceTimersByTimeAsync(800);
-        });
-      } finally {
-        vi.useRealTimers();
-      }
+      await act(async () => {
+        await result.current.install();
+        await vi.advanceTimersByTimeAsync(800);
+      });
 
       expect(closeSpy).toHaveBeenCalledOnce();
       expect(backSpy).not.toHaveBeenCalled();
@@ -422,15 +423,10 @@ describe("useInstallData 数据流编排", () => {
       const replaceSpy = vi.spyOn(window.location, "replace").mockImplementation(() => {});
       const backSpy = vi.spyOn(window.history, "back").mockImplementation(() => {});
       vi.spyOn(window.history, "length", "get").mockReturnValue(2);
-      vi.useFakeTimers();
-      try {
-        await act(async () => {
-          await result.current.install(opts);
-          await vi.advanceTimersByTimeAsync(800);
-        });
-      } finally {
-        vi.useRealTimers();
-      }
+      await act(async () => {
+        await result.current.install(opts);
+        await vi.advanceTimersByTimeAsync(800);
+      });
       return { replaceSpy, backSpy };
     };
 
@@ -510,8 +506,7 @@ describe("useInstallData 数据流编排", () => {
         oldScriptCode: "// old code",
       });
       (scriptClient.install as Mock).mockResolvedValue(undefined);
-      const { result } = renderHook(() => useInstallData());
-      await waitFor(() => expect(result.current.state.status).toBe("ready"));
+      const result = await renderReady();
 
       const { replaceSpy, backSpy } = await installAndLeave(result);
 
@@ -767,8 +762,7 @@ describe("useInstallData 数据流编排", () => {
     });
     (scriptClient.install as Mock).mockResolvedValue(undefined);
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
 
     await act(async () => result.current.toggleWatch());
     expect(result.current.watching).toBe(true);
@@ -791,8 +785,7 @@ describe("useInstallData 数据流编排", () => {
     (prepareScriptByCode as Mock).mockResolvedValue({ script: oldScript });
     (scriptClient.install as Mock).mockResolvedValue(undefined);
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
     await act(async () => result.current.toggleWatch());
 
     const setCode = (startFileTrack as Mock).mock.calls[0][1].setCode as (code: string) => void;
@@ -817,8 +810,7 @@ describe("useInstallData 数据流编排", () => {
     });
     (scriptClient.install as Mock).mockRejectedValue(new Error("装不上"));
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
 
     await act(async () => result.current.toggleWatch());
     expect(result.current.watching).toBe(false);
@@ -827,11 +819,6 @@ describe("useInstallData 数据流编排", () => {
 });
 
 describe("安装反馈:主按钮就地状态机 + 常驻成功条/错误条", () => {
-  afterEach(() => {
-    vi.clearAllMocks();
-    window.history.replaceState({}, "", "/install.html");
-  });
-
   it("装完就关的默认路径不再弹飘窗提示", async () => {
     const result = await setupReady();
     await act(async () => {
@@ -868,58 +855,43 @@ describe("安装反馈:主按钮就地状态机 + 常驻成功条/错误条", ()
     const result = await setupReady();
     const closeSpy = vi.spyOn(window, "close").mockImplementation(() => {});
 
-    vi.useFakeTimers();
-    try {
-      await act(async () => {
-        await result.current.install();
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(690);
-      });
-      expect(closeSpy).not.toHaveBeenCalled();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(110);
-      });
-      expect(closeSpy).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
+    await act(async () => {
+      await result.current.install();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(690);
+    });
+    expect(closeSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(110);
+    });
+    expect(closeSpy).toHaveBeenCalledOnce();
   });
 
   it("默认路径标记 closing,供页面淡出并隐藏常驻成功条", async () => {
     const result = await setupReady();
-    vi.useFakeTimers();
-    try {
-      vi.spyOn(window, "close").mockImplementation(() => {});
-      await act(async () => {
-        await result.current.install();
-      });
-      const outcome = result.current.outcome;
-      if (outcome.phase !== "installed") throw new Error("not installed");
-      expect(outcome.result.closing).toBe(true);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(800);
-      });
-    } finally {
-      vi.useRealTimers();
-    }
+    vi.spyOn(window, "close").mockImplementation(() => {});
+    await act(async () => {
+      await result.current.install();
+    });
+    const outcome = result.current.outcome;
+    if (outcome.phase !== "installed") throw new Error("not installed");
+    expect(outcome.result.closing).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
   });
 
   it("「不关闭窗口」路径给出常驻成功条内容,且不排关闭定时器", async () => {
     const result = await setupReady();
     const closeSpy = vi.spyOn(window, "close").mockImplementation(() => {});
 
-    vi.useFakeTimers();
-    try {
-      await act(async () => {
-        await result.current.install({ closeAfterInstall: false });
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(3000);
-      });
-    } finally {
-      vi.useRealTimers();
-    }
+    await act(async () => {
+      await result.current.install({ closeAfterInstall: false });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
 
     expect(closeSpy).not.toHaveBeenCalled();
     const outcome = result.current.outcome;
@@ -950,8 +922,7 @@ describe("安装反馈:主按钮就地状态机 + 常驻成功条/错误条", ()
     (prepareSubscribeByCode as Mock).mockResolvedValue({ subscribe: { name: "示例订阅", metadata, status: 1 } });
     (subscribeClient.install as Mock).mockResolvedValue(undefined);
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
 
     await act(async () => {
       await result.current.install({ closeAfterInstall: false });
@@ -979,7 +950,7 @@ describe("安装反馈:主按钮就地状态机 + 常驻成功条/错误条", ()
     await act(async () => {
       result.current.retryInstall();
     });
-    await waitFor(() => expect(result.current.outcome.phase).toBe("installed"));
+    expect(result.current.outcome.phase).toBe("installed");
   });
 
   it("重试重放上一次的安装选项,不退化成默认的装完就关", async () => {
@@ -992,17 +963,12 @@ describe("安装反馈:主按钮就地状态机 + 常驻成功条/错误条", ()
     });
     (scriptClient.install as Mock).mockResolvedValue(undefined);
 
-    vi.useFakeTimers();
-    try {
-      await act(async () => {
-        result.current.retryInstall();
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(3000);
-      });
-    } finally {
-      vi.useRealTimers();
-    }
+    await act(async () => {
+      result.current.retryInstall();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
     expect(result.current.outcome.phase).toBe("installed");
     expect(closeSpy).not.toHaveBeenCalled();
   });
@@ -1018,8 +984,7 @@ describe("安装反馈:主按钮就地状态机 + 常驻成功条/错误条", ()
     (prepareScriptByCode as Mock).mockResolvedValue({ script: { ...makeAction(metadata), uuid: "u9" } });
     (scriptClient.install as Mock).mockRejectedValue(new Error("装不上"));
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
 
     await act(async () => result.current.toggleWatch());
     const outcome = result.current.outcome;
@@ -1041,26 +1006,20 @@ describe("安装反馈:主按钮就地状态机 + 常驻成功条/错误条", ()
     (agentClient.completeSkillInstall as Mock).mockResolvedValue(undefined);
     const closeSpy = vi.spyOn(window, "close").mockImplementation(() => {});
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("skill"));
+    const result = await renderReady("skill");
 
-    vi.useFakeTimers();
-    try {
-      await act(async () => {
-        await result.current.installSkill();
-      });
-      const outcome = result.current.outcome;
-      if (outcome.phase !== "installed") throw new Error("not installed");
-      expect(outcome.result).toMatchObject({ name: "技能X", version: "0.3.0", closing: true });
-      expect(notify.success).not.toHaveBeenCalled();
-      expect(closeSpy).not.toHaveBeenCalled();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(800);
-      });
-      expect(closeSpy).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
+    await act(async () => {
+      await result.current.installSkill();
+    });
+    const outcome = result.current.outcome;
+    if (outcome.phase !== "installed") throw new Error("not installed");
+    expect(outcome.result).toMatchObject({ name: "技能X", version: "0.3.0", closing: true });
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(closeSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(closeSpy).toHaveBeenCalledOnce();
   });
 });
 
@@ -1068,11 +1027,6 @@ describe("MCP 来源的安装请求", () => {
   beforeAll(async () => {
     await initTestLanguage();
   });
-  afterEach(() => {
-    vi.clearAllMocks();
-    window.history.replaceState({}, "", "/install.html");
-  });
-
   function mcpScriptInfo(overrides: Partial<ScriptInfo> = {}): ScriptInfo {
     return {
       url: "",
@@ -1095,8 +1049,7 @@ describe("MCP 来源的安装请求", () => {
       script: { name: "MCP 脚本", metadata: info.metadata, status: 2 } as unknown as Script,
     });
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
     const state = result.current.state;
     if (state.status !== "ready") throw new Error("not ready");
     expect(state.view.externalAccess).toEqual({ operationId: "op-1", contentHash: "abc123" });
@@ -1112,8 +1065,7 @@ describe("MCP 来源的安装请求", () => {
     });
     (externalAccessClient.decideOperation as Mock).mockResolvedValue({ operationId: "op-1", status: "approved" });
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
 
     await act(async () => result.current.install({ closeAfterInstall: false }));
     expect(externalAccessClient.decideOperation).toHaveBeenCalledWith({
@@ -1135,8 +1087,7 @@ describe("MCP 来源的安装请求", () => {
     });
     (externalAccessClient.decideOperation as Mock).mockResolvedValue({ operationId: "op-1", status: "approved" });
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
 
     act(() => result.current.setEnabled(true));
     await act(async () => result.current.install({ closeAfterInstall: false }));
@@ -1158,8 +1109,7 @@ describe("MCP 来源的安装请求", () => {
     });
     (externalAccessClient.decideOperation as Mock).mockResolvedValue({ operationId: "op-1", status: "approved" });
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
 
     await act(async () => result.current.install({ closeAfterInstall: false, rememberSession: true }));
     expect(externalAccessClient.decideOperation).toHaveBeenCalledWith(
@@ -1178,8 +1128,7 @@ describe("MCP 来源的安装请求", () => {
     vi.spyOn(window, "close").mockImplementation(() => {});
     (externalAccessClient.decideOperation as Mock).mockImplementation(() => new Promise<void>(() => {}));
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
 
     await act(async () => {
       void result.current.rejectExternalAccess();
@@ -1202,8 +1151,7 @@ describe("MCP 来源的安装请求", () => {
     });
     (externalAccessClient.decideOperation as Mock).mockResolvedValue({ operationId: "op-1", status: "rejected" });
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
 
     await act(async () => result.current.rejectExternalAccess());
     expect(externalAccessClient.decideOperation).toHaveBeenCalledWith({ operationId: "op-1", approved: false });
@@ -1220,18 +1168,12 @@ describe("MCP 来源的安装请求", () => {
     (externalAccessClient.decideOperation as Mock).mockResolvedValue({ operationId: "op-1", status: "approved" });
     const closeSpy = vi.spyOn(window, "close").mockImplementation(() => {});
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
 
-    vi.useFakeTimers();
-    try {
-      await act(async () => result.current.install());
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(3000);
-      });
-    } finally {
-      vi.useRealTimers();
-    }
+    await act(async () => result.current.install());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
 
     const outcome = result.current.outcome;
     if (outcome.phase !== "installed") throw new Error("not installed");
@@ -1250,8 +1192,7 @@ describe("MCP 来源的安装请求", () => {
     });
     (externalAccessClient.decideOperation as Mock).mockRejectedValue(new Error("操作已过期"));
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
     await act(async () => result.current.install({ closeAfterInstall: false }));
     expect(result.current.outcome).toMatchObject({ phase: "failed", message: "操作已过期" });
 
@@ -1277,8 +1218,7 @@ describe("MCP 来源的安装请求", () => {
     });
     (scriptClient.install as Mock).mockResolvedValue(undefined);
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
 
     await act(async () => result.current.install({ closeAfterInstall: false }));
     expect(scriptClient.install).toHaveBeenCalled();
@@ -1287,12 +1227,6 @@ describe("MCP 来源的安装请求", () => {
 });
 
 describe("useInstallData 提交中的忙态与防重入", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-    window.history.replaceState({}, "", "/install.html");
-  });
-
   it("开启监听会先真的装一次,这期间置忙态并挡住重复点击", async () => {
     window.history.replaceState({}, "", "/install.html?file=fid1");
     const metadata = { name: ["本地脚本"], version: ["1.0.0"] };
@@ -1309,8 +1243,7 @@ describe("useInstallData 提交中的忙态与防重入", () => {
       () => new Promise<void>((resolve) => (finishInstall = resolve as () => void))
     );
 
-    const { result } = renderHook(() => useInstallData());
-    await waitFor(() => expect(result.current.state.status).toBe("ready"));
+    const result = await renderReady();
 
     await act(async () => {
       void result.current.toggleWatch();

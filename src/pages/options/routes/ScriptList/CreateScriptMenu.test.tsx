@@ -32,6 +32,12 @@ function renderMenu(variant: "default" | "icon" = "default") {
 }
 
 describe("CreateScriptMenu 下拉菜单", () => {
+  it("带文字按钮在窄窗口收成图标后，名称不依赖可见文字", () => {
+    renderMenu();
+    expect(screen.getByTestId("create-script")).toHaveAttribute("aria-label", "新建脚本");
+    expect(screen.getByTestId("create-script")).toHaveAttribute("title", "新建脚本");
+  });
+
   it("hover trigger 后菜单展开,包含三个导入项", async () => {
     const { container } = renderMenu();
     const trigger = container.querySelector("button")!;

@@ -27,6 +27,7 @@
   "allow_action": "허용",
   "deny_action": "거부",
   "ignore_action": "무시",
+  "ignore_action_countdown": "무시({{second}}초 후 자동으로 무시)",
   "cancel_action": "취소",
   "loading_confirm": "권한 요청을 불러오는 중…",
   "cookie_warning_title": "민감도가 높은 권한",

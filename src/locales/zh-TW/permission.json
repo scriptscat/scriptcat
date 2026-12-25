@@ -27,6 +27,7 @@
   "allow_action": "允許",
   "deny_action": "拒絕",
   "ignore_action": "忽略",
+  "ignore_action_countdown": "忽略（{{second}} 秒後自動忽略）",
   "cancel_action": "取消",
   "loading_confirm": "正在讀取授權請求…",
   "cookie_warning_title": "高敏感權限",

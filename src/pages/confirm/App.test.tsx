@@ -177,13 +177,39 @@ describe("授权确认页 · 移动外壳", () => {
     expect(row.className).not.toContain("flex-col");
   });
 
-  it("移动端下允许/拒绝按钮应纵向堆叠", async () => {
+  it("移动端下操作与倒计时应固定在滚动区之外，长地址不会把它们挤出首屏", async () => {
+    isMobile.value = true;
+    getPermissionInfo.mockResolvedValue(
+      baseInfo({ metadata: { 请求地址: `https://api.example.com/${"a".repeat(2000)}` } })
+    );
+    render(<PermissionConfirm uuid="u1" />);
+    const actions = await screen.findByTestId("confirm-actions");
+    const scroll = screen.getByTestId("confirm-scroll");
+    expect(scroll).toContainElement(screen.getByTestId("confirm-card"));
+    expect(scroll).not.toContainElement(actions);
+    expect(actions).toContainElement(screen.getByTestId("confirm-allow"));
+    expect(actions).toContainElement(screen.getByTestId("confirm-deny"));
+    expect(actions).toContainElement(screen.getByTestId("confirm-ignore"));
+    expect(screen.getByTestId("confirm-ignore")).toHaveTextContent("30 秒后自动忽略");
+  });
+
+  it("移动端下固定操作区的允许/拒绝仍按所选时长确认", async () => {
     isMobile.value = true;
     getPermissionInfo.mockResolvedValue(baseInfo());
     render(<PermissionConfirm uuid="u1" />);
-    const row = await screen.findByTestId("confirm-button-row");
-    expect(row.className).toContain("flex-col");
-    expect(row.className).not.toContain("flex-row");
+    fireEvent.click(await screen.findByTestId("confirm-duration-permanent"));
+    fireEvent.click(screen.getByTestId("confirm-deny"));
+    expect(confirm).toHaveBeenCalledWith("u1", { allow: false, type: 5 });
+  });
+
+  it("移动端站点访问授权的操作也固定在滚动区之外", async () => {
+    isMobile.value = true;
+    getPermissionInfo.mockResolvedValue(baseInfo({ permission: "extension-site-access", wildcard: false }));
+    render(<PermissionConfirm uuid="u1" />);
+    const actions = await screen.findByTestId("confirm-actions");
+    expect(screen.getByTestId("confirm-scroll")).not.toContainElement(actions);
+    expect(actions).toContainElement(screen.getByTestId("confirm-request"));
+    expect(actions).toContainElement(screen.getByTestId("confirm-cancel"));
   });
 });
 

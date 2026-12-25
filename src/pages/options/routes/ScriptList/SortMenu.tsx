@@ -30,6 +30,9 @@ export function SortMenu<K extends string>({ options, value, onChange, className
   const { t } = useTranslation();
   const active = options.find((o) => o.key === value.key);
 
+  const order = value.order === "asc" ? t("script:sort_ascending") : t("script:sort_descending");
+  const label = `${t("script:sort_by")}：${active ? `${active.label} · ${order}` : t("script:sort_default")}`;
+
   const reset = () => onChange({ key: null, order: "asc" });
 
   return (
@@ -37,7 +40,8 @@ export function SortMenu<K extends string>({ options, value, onChange, className
       {/* 排序状态会跨会话持久化，激活态必须一眼可辨：否则用户忘了排序开着，会误以为拖拽手柄消失是功能坏了（#1751） */}
       <div
         className={cn(
-          "flex h-8 shrink-0 items-stretch overflow-hidden rounded-md border text-[13px] transition-colors",
+          "flex h-8 min-w-24 shrink-[999] items-stretch overflow-hidden rounded-md border text-[13px] whitespace-nowrap transition-colors",
+          "@max-[960px]/toolbar:min-w-fit @max-[960px]/toolbar:shrink-0",
           active ? "border-primary/40 bg-primary-light text-primary" : "border-border text-foreground",
           className
         )}
@@ -47,29 +51,33 @@ export function SortMenu<K extends string>({ options, value, onChange, className
             type="button"
             data-testid="sort-menu"
             data-active={active ? "true" : undefined}
+            aria-label={label}
+            title={label}
             className={cn(
-              "flex items-center gap-1.5 px-2.5 transition-colors",
+              "flex min-w-0 items-center gap-1.5 px-2.5 transition-colors [&>svg]:shrink-0",
               active ? "hover:bg-primary/10" : "hover:bg-accent"
             )}
           >
             <ArrowUpDown className={cn("h-3.5 w-3.5", !active && "text-muted-foreground")} />
-            <span>{`${t("script:sort_by")}：${active ? active.label : t("script:sort_default")}`}</span>
+            {/* 顶栏放不下时只留图标；方向箭头与激活色始终保留，仍能看出排序开着 */}
+            <span className="truncate @max-[960px]/toolbar:hidden">{`${t("script:sort_by")}：${active ? active.label : t("script:sort_default")}`}</span>
             {active &&
               (value.order === "asc" ? (
                 <ArrowUp className="h-3.5 w-3.5" aria-label={t("script:sort_ascending")} />
               ) : (
                 <ArrowDown className="h-3.5 w-3.5" aria-label={t("script:sort_descending")} />
               ))}
-            <ChevronDown className={cn("h-3 w-3", !active && "text-muted-foreground")} />
+            <ChevronDown className={cn("h-3 w-3 @max-[960px]/toolbar:hidden", !active && "text-muted-foreground")} />
           </button>
         </DropdownMenuTrigger>
+        {/* 顶栏很窄时不占位：菜单第一项同样能一步恢复默认 */}
         {active && (
           <button
             type="button"
             aria-label={t("script:sort_reset")}
             title={t("script:sort_reset")}
             onClick={reset}
-            className="flex items-center border-l border-primary/40 px-2 transition-colors hover:bg-primary/10"
+            className="flex shrink-0 items-center @max-[960px]/toolbar:hidden border-l border-primary/40 px-2 transition-colors hover:bg-primary/10"
           >
             <X className="h-3.5 w-3.5" />
           </button>

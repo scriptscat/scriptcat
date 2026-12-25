@@ -1,6 +1,9 @@
 {
   "save": "Save",
   "save_success": "Saved successfully",
+  "saved": "Saved",
+  "unsaved": "Unsaved",
+  "storage_unsaved": "Storage not saved",
   "copy": "Copy",
   "find": "Find",
   "replace": "Replace",

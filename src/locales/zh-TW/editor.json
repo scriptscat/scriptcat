@@ -1,6 +1,9 @@
 {
   "save": "儲存",
   "save_success": "儲存成功",
+  "saved": "已儲存",
+  "unsaved": "未儲存",
+  "storage_unsaved": "儲存資料未儲存",
   "copy": "複製",
   "find": "尋找",
   "replace": "取代",

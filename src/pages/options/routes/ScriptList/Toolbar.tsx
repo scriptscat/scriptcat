@@ -44,7 +44,12 @@ export interface ToolbarProps {
   leading?: React.ReactNode;
 }
 
-/** 脚本列表顶栏：标题+数量（或 leading 槽位）、搜索框、排序、新建脚本。 */
+/**
+ * 脚本列表顶栏：标题+数量（或 leading 槽位）、搜索框、排序、新建脚本。
+ * 声明为 toolbar 容器：排序与新建按顶栏自身宽度收成图标，把空间让给搜索框；
+ * 侧栏展开与否会让同一视口下的可用宽度相差 144px，不能按视口断点判断。
+ * 搜索框有最小宽度；空间仍不够时依次由排序文字、标签文字截断让位。
+ */
 export function Toolbar({
   totalCount,
   sortState,
@@ -56,7 +61,7 @@ export function Toolbar({
   const { t } = useTranslation();
   const sortOptions = scriptSortOptions(t);
   return (
-    <div className="flex items-center gap-4 h-14 px-6 shrink-0 bg-card">
+    <div className="@container/toolbar flex items-center gap-4 h-14 px-6 shrink-0 bg-card">
       {leading ?? (
         // 标题 + 数量
         <div className="flex items-center gap-2 shrink-0">
@@ -70,7 +75,7 @@ export function Toolbar({
       {/* 搜索框 */}
       <SearchInput
         data-testid="script-search"
-        className="flex-1 rounded-lg pr-1.5"
+        className="flex-1 min-w-[280px] @max-[960px]/toolbar:min-w-[200px] rounded-lg pr-1.5"
         inputClassName="text-[13px]"
         aria-label={t("script:search_scripts")}
         placeholder={t("script:search_scripts")}
@@ -82,9 +87,10 @@ export function Toolbar({
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
+                title={scopeLabelOf(searchRequest.type, t)}
                 className="flex h-6 shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
               >
-                {scopeLabelOf(searchRequest.type, t)}
+                <span className="truncate @max-[960px]/toolbar:max-w-12">{scopeLabelOf(searchRequest.type, t)}</span>
                 <ChevronDown className="w-3 h-3" />
               </button>
             </DropdownMenuTrigger>
