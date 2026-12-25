@@ -25,17 +25,9 @@ import { subscribeMessage } from "@App/pages/store/global";
 import { HookManager } from "@App/pkg/utils/hookManager";
 import type { TDeleteScript, TInstallScript } from "@App/app/service/queue";
 import SelectionBar, { SelectionBarButton } from "./SelectionBar";
-import { ScriptIcon } from "./components";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@App/pages/components/ui/alert-dialog";
+import { ScriptIcon, ScriptListEmpty } from "./components";
+import { PurgeConfirmDialog } from "./PurgeConfirmDialog";
+import { keepVisible, summarizeSelection, toggleAllVisible } from "./selection";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -76,6 +68,7 @@ export default function TrashTable({
   const [list, setList] = useState<TrashScript[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [purgeAllOpen, setPurgeAllOpen] = useState(false);
+  const [purgeSelectedOpen, setPurgeSelectedOpen] = useState(false);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [keyword, setKeyword] = useState("");
   // null 表示页面默认顺序：按删除时间倒序。这样 SortMenu 的「默认」与重置入口语义一致。
@@ -171,10 +164,8 @@ export default function TrashTable({
     return [...filtered].sort((a, b) => dir * cmp(a, b));
   }, [list, sourceFilter, keyword, sortState]);
 
-  const allSelected = useMemo(
-    () => visible.length > 0 && visible.every((item) => selected.has(item.uuid)),
-    [visible, selected]
-  );
+  const visibleIds = useMemo(() => visible.map((item) => item.uuid), [visible]);
+  const { allSelected, hiddenCount } = summarizeSelection(visibleIds, selected);
 
   return (
     <div className="flex flex-col h-full">
@@ -215,26 +206,20 @@ export default function TrashTable({
       <div className="h-11 shrink-0 overflow-hidden contain-layout">
         <SelectionBar
           selectedCount={selected.size}
+          hiddenCount={hiddenCount}
+          onDeselectHidden={() => setSelected(keepVisible(selected, visibleIds))}
           allSelected={allSelected}
-          onToggleSelectAll={() => setSelected(allSelected ? new Set() : new Set(visible.map((i) => i.uuid)))}
+          onToggleSelectAll={() => setSelected(toggleAllVisible(selected, visibleIds))}
           onClose={() => setSelected(new Set())}
         >
           <SelectionBarButton color="primary" onClick={() => void onRestore([...selected])}>
             <RotateCcw className="w-3 h-3" />
             {t("script:trash_restore")}
           </SelectionBarButton>
-          <Popconfirm
-            description={t("script:trash_purge_confirm_body", { count: selected.size })}
-            destructive
-            confirmText={t("script:trash_purge")}
-            cancelText={t("editor:cancel")}
-            onConfirm={() => void onPurge([...selected])}
-          >
-            <SelectionBarButton color="destructive">
-              <Trash2 className="w-3 h-3" />
-              {t("script:trash_purge")}
-            </SelectionBarButton>
-          </Popconfirm>
+          <SelectionBarButton color="destructive" onClick={() => setPurgeSelectedOpen(true)}>
+            <Trash2 className="w-3 h-3" />
+            {t("script:trash_purge")}
+          </SelectionBarButton>
         </SelectionBar>
 
         {/* 筛选行：来源 chips + 右侧保留提示 */}
@@ -272,26 +257,23 @@ export default function TrashTable({
       </div>
 
       <div className="flex flex-col flex-1 min-h-0 px-6 pb-6">
-        <AlertDialog open={purgeAllOpen} onOpenChange={setPurgeAllOpen}>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{t("script:trash_purge_confirm_title")}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {t("script:trash_purge_confirm_body", { count: list.length })}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <div className="flex items-center gap-2 px-3 py-2.5 rounded-sm bg-destructive/10">
-              <TriangleAlert className="w-3.5 h-3.5 shrink-0 text-destructive" />
-              <span className="text-xs font-medium text-destructive">{t("script:trash_purge_confirm_warn")}</span>
-            </div>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t("editor:cancel")}</AlertDialogCancel>
-              <AlertDialogAction variant="destructive" onClick={() => void onPurge(list.map((i) => i.uuid))}>
-                {t("script:trash_purge")}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        <PurgeConfirmDialog
+          open={purgeAllOpen}
+          onOpenChange={setPurgeAllOpen}
+          title={t("script:trash_purge_confirm_title")}
+          count={list.length}
+          onConfirm={() => void onPurge(list.map((item) => item.uuid))}
+        />
+        <PurgeConfirmDialog
+          open={purgeSelectedOpen}
+          onOpenChange={setPurgeSelectedOpen}
+          title={t("script:trash_purge_selected_title", { count: selected.size })}
+          count={selected.size}
+          names={list
+            .filter((item) => selected.has(item.uuid))
+            .map(({ uuid, name }) => (visibleIds.includes(uuid) ? name : t("script:selection_hidden_name", { name })))}
+          onConfirm={() => void onPurge([...selected])}
+        />
 
         <div className="flex-1 overflow-y-auto">
           {!list.length ? (
@@ -304,6 +286,15 @@ export default function TrashTable({
                 <span className="max-w-[380px] text-center text-sm text-muted-foreground">{emptyDesc}</span>
               </div>
             </div>
+          ) : !visible.length ? (
+            <ScriptListEmpty
+              filtered
+              onClearFilters={() => {
+                setKeyword("");
+                setSourceFilter("all");
+              }}
+              navigate={navigate}
+            />
           ) : (
             visible.map((item) => {
               const left = daysLeftOf(item);

@@ -28,6 +28,7 @@ import {
   Server,
   ShieldCheck,
   Timer,
+  Trash2,
   TriangleAlert,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -36,6 +37,16 @@ import { cn } from "@App/pkg/utils/cn";
 import { Button } from "@App/pages/components/ui/button";
 import { Progress } from "@App/pages/components/ui/progress";
 import { StateScreen } from "@App/pages/components/ui/state-screen";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@App/pages/components/ui/alert-dialog";
 import { DataPanel } from "@App/pages/components/ui/data-panel";
 import { Checkbox } from "@App/pages/components/ui/checkbox";
 import { Switch } from "@App/pages/components/ui/switch";
@@ -54,7 +65,23 @@ import {
 export type ImportPhase = "loading" | "invalid" | "error" | "empty" | "ready" | "importing" | "done";
 
 /** 导入过程中单项的逐行状态(warning=脚本已导入但部分资源失败) */
-export type ImportItemStatus = "pending" | "importing" | "done" | "skipped" | "warning";
+export type ImportItemStatus = "pending" | "importing" | "done" | "skipped" | "warning" | "failed";
+
+/** 覆盖模式下会被移除(或已移除)的本地脚本 */
+export interface LocalScripts {
+  count: number;
+  /** 其中被备份里同一脚本覆盖的数量；导入会删掉它们在回收站里的条目，因此始终无法恢复 */
+  replaced: number;
+  /** 回收站开启时，未被覆盖的可恢复 */
+  recoverable: boolean;
+}
+
+/** 导入失败项;name 为空表示「还原设置」 */
+export interface ImportFailure {
+  id: string;
+  name: string;
+  reason: string;
+}
 
 /** 导入页视图(桌面/移动共用)所需的数据与回调 */
 export interface ImportView {
@@ -83,18 +110,25 @@ export interface ImportView {
   onToggleAllSections: () => void;
   doneCount: number;
   totalCount: number;
-  /** 完成屏统计(已勾选可导入项) */
+  /** 完成屏统计(实际导入成功的项) */
   summary: { scripts: number; subscribes: number; values: number };
+  failures: ImportFailure[];
+  /** 勾选覆盖模式后读到的本地脚本;未读到前为 undefined */
+  localScripts?: LocalScripts;
+  /** 本次导入实际移除的本地脚本 */
+  removedLocal?: LocalScripts;
   onToggleScript: (id: string) => void;
   onToggleAllScripts: () => void;
   onToggleSubscribe: (id: string) => void;
   onToggleAllSubscribes: () => void;
   onSetEnabled: (id: string, enabled: boolean) => void;
-  onToggleOverwrite: () => void;
+  onToggleOverwrite: () => void | Promise<void>;
   onImport: () => void | Promise<void>;
   onCancel: () => void;
   onClose: () => void;
   onRetry: () => void;
+  /** 只重新导入失败项 */
+  onRetryFailed: () => void | Promise<void>;
   onOpenScriptList: () => void;
 }
 
@@ -133,7 +167,8 @@ export function TopProgressBar({ done, total }: { done: number; total: number })
 }
 
 /** TopBar 上下文 chip:随阶段切换语义色 + 图标(审阅/解析/导入/完成/失败) */
-const CHIP: Record<ImportPhase, { cls: string; icon: ReactNode; key: string }> = {
+type ChipState = ImportPhase | "partial";
+const CHIP: Record<ChipState, { cls: string; icon: ReactNode; key: string }> = {
   ready: { cls: "bg-muted text-fg-secondary", icon: <Download className="size-3.5 shrink-0" />, key: "context_review" },
   empty: { cls: "bg-muted text-fg-secondary", icon: <Download className="size-3.5 shrink-0" />, key: "context_review" },
   loading: {
@@ -151,6 +186,11 @@ const CHIP: Record<ImportPhase, { cls: string; icon: ReactNode; key: string }> =
     icon: <CircleCheck className="size-3.5 shrink-0" />,
     key: "context_done",
   },
+  partial: {
+    cls: "bg-warning-bg text-warning-fg",
+    icon: <TriangleAlert className="size-3.5 shrink-0" />,
+    key: "failed_title",
+  },
   error: {
     cls: "bg-destructive/10 text-destructive",
     icon: <CircleX className="size-3.5 shrink-0" />,
@@ -163,7 +203,7 @@ const CHIP: Record<ImportPhase, { cls: string; icon: ReactNode; key: string }> =
   },
 };
 
-function ContextChip({ phase }: { phase: ImportPhase }) {
+function ContextChip({ phase }: { phase: ChipState }) {
   const { t } = useTranslation();
   const c = CHIP[phase];
   return (
@@ -183,7 +223,8 @@ export function ImportLayout({
   actions,
   children,
 }: {
-  phase: ImportPhase;
+  /** 顶栏状态;"partial" 为完成但有失败项 */
+  phase: ChipState;
   progress?: { done: number; total: number };
   actions?: ReactNode;
   children: ReactNode;
@@ -342,6 +383,7 @@ const STATUS_ICON: Record<ImportItemStatus, ReactNode> = {
   done: <CircleCheck className="size-4 text-success" />,
   skipped: <Ban className="size-4 text-muted-foreground" />,
   warning: <TriangleAlert className="size-4 text-warning" />,
+  failed: <CircleX className="size-4 text-destructive" />,
 };
 
 export function ImportStatusIcon({
@@ -748,6 +790,79 @@ function RestoreSettingsControl({ view }: { view: ImportView }) {
   );
 }
 
+/** 清空本地脚本的后果,每种结局一行 */
+function LocalScriptsNotice({ local: { count, replaced, recoverable } }: { local: LocalScripts }) {
+  const { t } = useTranslation();
+  if (!recoverable) return <span>{t("install:importpage.overwrite_local_permanent", { count })}</span>;
+  return (
+    <>
+      {count > replaced && <span>{t("install:importpage.overwrite_local_trash", { count: count - replaced })}</span>}
+      {replaced > 0 && <span>{t("install:importpage.overwrite_local_replaced", { count: replaced })}</span>}
+    </>
+  );
+}
+
+/** 覆盖模式选项文案;勾选后紧跟着说明会移除多少脚本、能否恢复 */
+export function OverwriteLocalLabel({ view }: { view: ImportView }) {
+  const { t } = useTranslation();
+  return (
+    <span className="flex flex-col">
+      {t("install:importpage.overwrite_local")}
+      {view.overwriteLocal && !!view.localScripts?.count && (
+        <span className="flex flex-col text-xs text-warning-fg">
+          <LocalScriptsNotice local={view.localScripts} />
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** 导入按钮(桌面/移动共用):覆盖模式会移除本地脚本时先确认 */
+export function ImportButton({
+  view,
+  canImport,
+  label,
+  className,
+}: {
+  view: ImportView;
+  canImport: boolean;
+  label: string;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  const [confirming, setConfirming] = useState(false);
+  const { overwriteLocal, localScripts } = view;
+  return (
+    <>
+      <Button
+        data-testid="import-btn"
+        className={className}
+        disabled={!canImport || (overwriteLocal && !localScripts)}
+        onClick={() => (overwriteLocal && localScripts?.count ? setConfirming(true) : void view.onImport())}
+      >
+        <Download />
+        {label}
+      </Button>
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("install:importpage.overwrite_confirm_title")}</AlertDialogTitle>
+            <AlertDialogDescription className="flex flex-col gap-1">
+              {localScripts && <LocalScriptsNotice local={localScripts} />}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("install:importpage.cancel")}</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => void view.onImport()}>
+              {t("install:importpage.overwrite_confirm_action")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
 function ReadyActions({ view }: { view: ImportView }) {
   const { t } = useTranslation();
   const scriptTotal = view.selectedScripts.size + view.selectedSubscribes.size;
@@ -772,7 +887,7 @@ function ReadyActions({ view }: { view: ImportView }) {
           checked={view.overwriteLocal}
           onCheckedChange={view.onToggleOverwrite}
         />
-        {t("install:importpage.overwrite_local")}
+        <OverwriteLocalLabel view={view} />
       </label>
       {view.hasConfig && <RestoreSettingsControl view={view} />}
       <span className="hidden items-center gap-1.5 text-[13px] text-muted-foreground sm:flex">
@@ -783,10 +898,7 @@ function ReadyActions({ view }: { view: ImportView }) {
         <Button variant="outline" onClick={view.onClose}>
           {t("common:close")}
         </Button>
-        <Button data-testid="import-btn" disabled={!canImport} onClick={view.onImport}>
-          <Download />
-          {importLabel}
-        </Button>
+        <ImportButton view={view} canImport={canImport} label={importLabel} />
       </div>
     </div>
   );
@@ -903,43 +1015,105 @@ export function EmptyBackup({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** 完成屏上需要用户知道的问题:失败项,以及已导入但缺资源的脚本 */
+function ImportIssues({ view }: { view: ImportView }) {
+  const { t } = useTranslation();
+  const missing = view.scripts.filter((s) => view.importStatus[s.id] === "warning");
+  if (view.failures.length + missing.length === 0) return null;
+  const row = "flex items-start gap-2 border-b border-border px-3 py-2 last:border-b-0";
+  return (
+    <ul className="scrollbar-custom max-h-60 w-[440px] max-w-full overflow-y-auto rounded-lg border border-border bg-card text-left text-[13px]">
+      {view.failures.map(({ id, name, reason }) => (
+        <li key={id} className={row}>
+          <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />
+          <span className="flex min-w-0 flex-col">
+            <span className="break-words">{name || t("install:importpage.restore_settings_title")}</span>
+            <span className="break-words text-xs text-muted-foreground">{reason}</span>
+          </span>
+        </li>
+      ))}
+      {missing.map(({ id, name }) => (
+        <li key={id} className={row}>
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+          <span className="flex min-w-0 flex-col">
+            <span className="break-words">{name}</span>
+            <span className="break-all text-xs text-muted-foreground">
+              {`${t("install:importpage.resource_import_failed")} ${(view.resourceErrors[id] ?? []).join(", ")}`}
+            </span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function ImportComplete({ view }: { view: ImportView }) {
   const { t } = useTranslation();
-  const { summary } = view;
+  const { summary, failures, removedLocal } = view;
+  const failed = failures.length > 0;
   return (
     <StateScreen
       data-testid="import-complete"
       className="min-h-[60vh]"
-      icon={CircleCheck}
-      tone="success"
-      title={t("install:importpage.done_title")}
-      description={t("install:importpage.done_desc")}
+      icon={failed ? TriangleAlert : CircleCheck}
+      tone={failed ? "warning" : "success"}
+      title={failed ? t("install:importpage.failed_title") : t("install:importpage.done_title")}
+      description={failed ? t("install:importpage.failed_desc") : t("install:importpage.done_desc")}
       progress={
-        <div className="flex flex-wrap items-center justify-center gap-2.5">
-          <StatChip icon={<FileCode className="size-3.5 shrink-0 text-fg-secondary" />}>
-            {t("install:importpage.done_stat_scripts", { count: summary.scripts })}
-          </StatChip>
-          {summary.subscribes > 0 && (
-            <StatChip icon={<Rss className="size-3.5 shrink-0 text-fg-secondary" />}>
-              {t("install:importpage.done_stat_subscribes", { count: summary.subscribes })}
+        <>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <StatChip icon={<FileCode className="size-3.5 shrink-0 text-fg-secondary" />}>
+              {t("install:importpage.done_stat_scripts", { count: summary.scripts })}
             </StatChip>
-          )}
-          {summary.values > 0 && (
-            <StatChip icon={<Database className="size-3.5 shrink-0 text-fg-secondary" />}>
-              {t("install:importpage.done_stat_values", { count: summary.values })}
-            </StatChip>
-          )}
-        </div>
+            {summary.subscribes > 0 && (
+              <StatChip icon={<Rss className="size-3.5 shrink-0 text-fg-secondary" />}>
+                {t("install:importpage.done_stat_subscribes", { count: summary.subscribes })}
+              </StatChip>
+            )}
+            {summary.values > 0 && (
+              <StatChip icon={<Database className="size-3.5 shrink-0 text-fg-secondary" />}>
+                {t("install:importpage.done_stat_values", { count: summary.values })}
+              </StatChip>
+            )}
+            {removedLocal && !removedLocal.recoverable && (
+              <StatChip icon={<Trash2 className="size-3.5 shrink-0 text-fg-secondary" />}>
+                {t("install:importpage.done_removed_permanent", { count: removedLocal.count })}
+              </StatChip>
+            )}
+            {removedLocal?.recoverable && removedLocal.count > removedLocal.replaced && (
+              <StatChip icon={<Trash2 className="size-3.5 shrink-0 text-fg-secondary" />}>
+                {t("install:importpage.done_removed_trash", { count: removedLocal.count - removedLocal.replaced })}
+              </StatChip>
+            )}
+            {removedLocal?.recoverable && removedLocal.replaced > 0 && (
+              <StatChip icon={<RefreshCw className="size-3.5 shrink-0 text-fg-secondary" />}>
+                {t("install:importpage.done_replaced", { count: removedLocal.replaced })}
+              </StatChip>
+            )}
+          </div>
+          <ImportIssues view={view} />
+        </>
       }
       action={
-        <div className="flex gap-3">
+        <div className="flex flex-wrap justify-center gap-3">
           <Button variant="outline" onClick={view.onClose} className="min-w-24">
             {t("common:close")}
           </Button>
-          <Button data-testid="view-scripts-btn" onClick={view.onOpenScriptList} className="min-w-24">
+          <Button
+            data-testid="view-scripts-btn"
+            variant={failed ? "outline" : "default"}
+            onClick={view.onOpenScriptList}
+            className="min-w-24"
+          >
             <List />
             {t("install:importpage.view_scripts")}
           </Button>
+          {failed && (
+            <Button onClick={() => void view.onRetryFailed()}>
+              <RefreshCw />
+              {t("install:importpage.retry_failed", { count: failures.length })}
+            </Button>
+          )}
         </div>
       }
     />
@@ -984,7 +1158,7 @@ export function DesktopView({ view }: { view: ImportView }) {
   }
   if (view.phase === "done") {
     return (
-      <ImportLayout phase={view.phase}>
+      <ImportLayout phase={view.failures.length > 0 ? "partial" : "done"}>
         <ImportComplete view={view} />
       </ImportLayout>
     );

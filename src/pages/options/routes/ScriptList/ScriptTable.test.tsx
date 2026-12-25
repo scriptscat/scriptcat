@@ -92,6 +92,7 @@ const TableHarness = ({
         selectedUuids={selectedUuids}
         toggleSelect={toggleSelect}
         toggleSelectAll={toggleSelectAll}
+        deselectHidden={() => {}}
         clearSelection={noop}
         onBatchEnable={noop}
         onBatchDisable={noop}

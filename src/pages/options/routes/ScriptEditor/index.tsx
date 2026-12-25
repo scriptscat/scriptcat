@@ -7,7 +7,7 @@ import type { Script } from "@App/app/repo/scripts";
 import { ScriptDAO, SCRIPT_TYPE_NORMAL } from "@App/app/repo/scripts";
 import { i18nName } from "@App/locales/locales";
 import { prepareScriptByCode } from "@App/pkg/utils/script";
-import { makeBlobURL } from "@App/pkg/utils/utils";
+import { getStorageName, makeBlobURL } from "@App/pkg/utils/utils";
 import { isModShortcut } from "@App/pkg/utils/shortcut";
 import { runtimeClient, scriptClient } from "@App/pages/store/features/script";
 import { useScriptDataManagement } from "@App/pages/options/routes/ScriptList/hooks";
@@ -21,12 +21,19 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@App/pages/components/ui/alert-dialog";
+import { ConfirmNameList } from "@App/pages/components/ConfirmNameList";
 import { notify } from "@App/pages/components/ui/toast";
 import { LoadingState } from "@App/pages/components/ui/loading-state";
 import { StateScreen } from "@App/pages/components/ui/state-screen";
 import { Button } from "@App/pages/components/ui/button";
 import { useIsMobile } from "@App/pages/components/use-is-mobile";
-import { editorTabsReducer, initialEditorTabsState, isUnsaved } from "./useEditorTabs";
+import {
+  editorTabsReducer,
+  initialEditorTabsState,
+  isUnsaved,
+  type EditorTab,
+  type EditorTabsAction,
+} from "./useEditorTabs";
 import { useActiveEditorFocus } from "./useActiveEditorFocus";
 import { emptyScript, loadScriptCode } from "./editorScriptLoaders";
 import { saveScript, SAVE_CANCELED, SAVE_EMPTY_NAME } from "./saveScript";
@@ -47,6 +54,7 @@ const DIALOG_SELECTOR = '[role="dialog"][data-state="open"], [role="alertdialog"
 interface ConfirmState {
   title: string;
   description?: string;
+  items?: string[];
   confirmText?: string;
   destructive?: boolean;
   resolve: (ok: boolean) => void;
@@ -65,6 +73,8 @@ export default function ScriptEditor() {
   const [state, dispatch] = useReducer(editorTabsReducer, initialEditorTabsState);
   const [status, setStatus] = useState<EditorStatus | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  // 当前标签页的储存批量编辑是否有未保存内容；储存页同一时刻只挂载激活标签的一份
+  const [storageDirty, setStorageDirty] = useState(false);
   const [scriptListCollapsed, setScriptListCollapsed] = useState(
     () => localStorage.getItem(SCRIPT_LIST_COLLAPSED_KEY) === "1"
   );
@@ -85,11 +95,13 @@ export default function ScriptEditor() {
   // refs 避免 stale closure
   const stateRef = useRef(state);
   const scriptListRef = useRef(scriptList);
+  const storageDirtyRef = useRef(storageDirty);
   // 每次渲染提交后同步最新值到 ref(供回调/effect 读取),避免在渲染期写 ref。
   // 用 useLayoutEffect 在提交阶段同步写入,保持与原渲染期赋值一致的可见时机。
   useLayoutEffect(() => {
     stateRef.current = state;
     scriptListRef.current = scriptList;
+    storageDirtyRef.current = storageDirty;
   });
   const templateRef = useRef(searchParams.get("template") || undefined);
   const targetRef = useRef(searchParams.get("target") || undefined);
@@ -180,7 +192,7 @@ export default function ScriptEditor() {
   useEffect(() => () => void (document.title = "ScriptCat"), []);
 
   // 离开未保存提醒
-  const anyChanged = state.tabs.some((x) => x.isChanged);
+  const anyChanged = storageDirty || state.tabs.some((x) => x.isChanged);
   const navigationBlocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
       anyChanged &&
@@ -227,21 +239,39 @@ export default function ScriptEditor() {
     [t]
   );
 
+  // 离开储存页会卸载它，未保存的批量编辑随之丢失，先征得同意
+  const confirmLeaveStorage = useCallback(
+    async () =>
+      !storageDirtyRef.current ||
+      (await confirm({
+        title: t("editor:storage_unsaved_confirm"),
+        confirmText: t("editor:discard_changes"),
+        destructive: true,
+      })),
+    [confirm, t]
+  );
+
   const selectSubView = useCallback(
-    (view: SubView) => {
+    async (view: SubView) => {
       const uuid = stateRef.current.activeUuid;
       if (!uuid) return;
+      if (view !== "storage" && !(await confirmLeaveStorage())) return;
       preloadSubView(view);
       dispatch({ type: "setSubView", uuid, subView: view });
     },
-    [preloadSubView]
+    [confirmLeaveStorage, preloadSubView]
   );
 
   // ---- 标签操作 ----
+  const hasUnsaved = useCallback(
+    (tab: EditorTab) => tab.isChanged || (storageDirtyRef.current && tab.uuid === stateRef.current.activeUuid),
+    []
+  );
+
   const closeTab = useCallback(
     async (uuid: string, skipConfirm = false) => {
       const tab = stateRef.current.tabs.find((x) => x.uuid === uuid);
-      if (!skipConfirm && tab?.isChanged) {
+      if (!skipConfirm && tab && hasUnsaved(tab)) {
         const ok = await confirm({ title: t("editor:script_modified_close_confirm"), destructive: true });
         if (!ok) return;
       }
@@ -250,7 +280,28 @@ export default function ScriptEditor() {
       dispatch({ type: "close", uuid });
       if (wasLast) void openScript(undefined, templateRef.current, targetRef.current);
     },
-    [confirm, openScript, t]
+    [confirm, hasUnsaved, openScript, t]
+  );
+
+  const closeTabs = useCallback(
+    async (action: Extract<EditorTabsAction, { type: "closeOthers" | "closeLeft" | "closeRight" }>) => {
+      const kept = new Set(editorTabsReducer(stateRef.current, action).tabs.map((x) => x.uuid));
+      const closing = stateRef.current.tabs.filter((x) => !kept.has(x.uuid));
+      const unsaved = closing.filter(hasUnsaved);
+      if (unsaved.length) {
+        const ok = await confirm({
+          title: t("editor:close_unsaved_tabs_title"),
+          description: t("editor:close_unsaved_tabs_description"),
+          items: unsaved.map((x) => i18nName(x.script)),
+          confirmText: t("editor:discard_and_close"),
+          destructive: true,
+        });
+        if (!ok) return;
+      }
+      for (const { uuid } of closing) editorsRef.current.delete(uuid);
+      dispatch(action);
+    },
+    [confirm, hasUnsaved, t]
   );
 
   // ---- 保存 / 另存为 / 运行 ----
@@ -413,17 +464,29 @@ export default function ScriptEditor() {
     [confirm, closeTab, t]
   );
 
-  // dispatch from useReducer is stable — zero deps needed
-  const onActivateTab = useCallback((uuid: string) => dispatch({ type: "activate", uuid }), []);
-  const onCloseOthersTab = useCallback((uuid: string) => dispatch({ type: "closeOthers", uuid }), []);
-  const onCloseLeftTab = useCallback((uuid: string) => dispatch({ type: "closeLeft", uuid }), []);
-  const onCloseRightTab = useCallback((uuid: string) => dispatch({ type: "closeRight", uuid }), []);
+  const onActivateTab = useCallback(
+    async (uuid: string) => {
+      if (uuid === stateRef.current.activeUuid || !(await confirmLeaveStorage())) return;
+      dispatch({ type: "activate", uuid });
+    },
+    [confirmLeaveStorage]
+  );
+  const onCloseOthersTab = useCallback((uuid: string) => closeTabs({ type: "closeOthers", uuid }), [closeTabs]);
+  const onCloseLeftTab = useCallback((uuid: string) => closeTabs({ type: "closeLeft", uuid }), [closeTabs]);
+  const onCloseRightTab = useCallback((uuid: string) => closeTabs({ type: "closeRight", uuid }), [closeTabs]);
   // template 未传时沿用 URL 默认模板；「＋」菜单显式选择类型时以所选为准
   const onNewTab = useCallback(
-    (template?: string) => void openScript(undefined, template ?? templateRef.current, targetRef.current),
-    [openScript]
+    async (template?: string) => {
+      if (await confirmLeaveStorage()) await openScript(undefined, template ?? templateRef.current, targetRef.current);
+    },
+    [confirmLeaveStorage, openScript]
   );
-  const onOpenScript = useCallback((uuid: string) => void openScript(uuid), [openScript]);
+  const onOpenScript = useCallback(
+    async (uuid: string) => {
+      if (uuid === stateRef.current.activeUuid || (await confirmLeaveStorage())) await openScript(uuid);
+    },
+    [confirmLeaveStorage, openScript]
+  );
   const onBack = useCallback(() => navigate("/"), [navigate]);
 
   const openUuids = useMemo(() => new Set(state.tabs.map((x) => x.uuid)), [state.tabs]);
@@ -511,7 +574,14 @@ export default function ScriptEditor() {
         ))}
         {activeTab && subView === "storage" && (
           <div className="absolute inset-0">
-            <StoragePane uuid={activeTab.uuid} />
+            <StoragePane
+              key={activeTab.uuid}
+              uuid={activeTab.uuid}
+              storageName={getStorageName(activeTab.script)}
+              unsavedScript={activeTab.script.createtime === 0}
+              onDirtyChange={setStorageDirty}
+              confirmDiscard={confirmLeaveStorage}
+            />
           </div>
         )}
         {activeTab && subView === "resource" && (
@@ -538,6 +608,7 @@ export default function ScriptEditor() {
       doSave,
       doSaveAs,
       doRun,
+      confirmLeaveStorage,
     ]
   );
 
@@ -620,6 +691,7 @@ export default function ScriptEditor() {
             <AlertDialogTitle>{confirmState?.title}</AlertDialogTitle>
             {confirmState?.description && <AlertDialogDescription>{confirmState.description}</AlertDialogDescription>}
           </AlertDialogHeader>
+          {confirmState?.items && <ConfirmNameList names={confirmState.items} />}
           <AlertDialogFooter>
             <AlertDialogCancel
               onClick={() => {

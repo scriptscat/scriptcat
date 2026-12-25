@@ -41,6 +41,7 @@ import { Button } from "@App/pages/components/ui/button";
 import { StateScreen } from "@App/pages/components/ui/state-screen";
 import { useUserConfigPreload } from "./preload";
 import { reindexScriptList } from "./sort";
+import { keepVisible, toggleAllVisible } from "./selection";
 import type { SortState } from "./sort";
 import { type ScriptListPreferences, readScriptListPreferences, writeScriptListPreferences } from "./preferences";
 import { useOnboardingDemoActive } from "@App/pages/options/onboarding/OnboardingProvider";
@@ -52,6 +53,7 @@ type SelectionProps = {
   selectedUuids: Set<string>;
   toggleSelect: (uuid: string) => void;
   toggleSelectAll: () => void;
+  deselectHidden: () => void;
   clearSelection: () => void;
 };
 
@@ -174,10 +176,17 @@ export default function ScriptList() {
   );
 
   // 5. 选择状态
-  const [selectedUuids, setSelectedUuids] = useState<Set<string>>(new Set());
+  const [selection, setSelection] = useState<Set<string>>(new Set());
+  // 脚本可能在别处（其他窗口、同步）被删除，批量操作只作用于仍然存在的脚本
+  const knownScripts = demoActive ? demoScripts : scriptList;
+  const selectedUuids = useMemo(
+    () => new Set(knownScripts.filter((s) => selection.has(s.uuid)).map((s) => s.uuid)),
+    [knownScripts, selection]
+  );
+  const visibleUuids = useMemo(() => displayScripts.map((s) => s.uuid), [displayScripts]);
 
   const toggleSelect = useCallback((uuid: string) => {
-    setSelectedUuids((prev) => {
+    setSelection((prev) => {
       const next = new Set(prev);
       if (next.has(uuid)) next.delete(uuid);
       else next.add(uuid);
@@ -185,14 +194,14 @@ export default function ScriptList() {
     });
   }, []);
 
-  const toggleSelectAll = useCallback(() => {
-    setSelectedUuids((prev) => {
-      if (prev.size === filterScriptList.length && prev.size > 0) return new Set();
-      return new Set(filterScriptList.map((s) => s.uuid));
-    });
-  }, [filterScriptList]);
+  const toggleSelectAll = useCallback(
+    () => setSelection((prev) => toggleAllVisible(prev, visibleUuids)),
+    [visibleUuids]
+  );
 
-  const clearSelection = useCallback(() => setSelectedUuids(new Set()), []);
+  const deselectHidden = useCallback(() => setSelection((prev) => keepVisible(prev, visibleUuids)), [visibleUuids]);
+
+  const clearSelection = useCallback(() => setSelection(new Set()), []);
 
   // 回收站开关：决定删除后是「移入回收站可撤销」还是「彻底销毁不可撤销」，deleteScripts 需要提前拿到它
   const [trashEnabled] = useSystemConfig("trash_enabled");
@@ -206,6 +215,7 @@ export default function ScriptList() {
       updateScripts(uuids, { actionLoading: true });
       try {
         await requestDeleteScripts(uuids);
+        setSelection((prev) => new Set([...prev].filter((uuid) => !uuids.includes(uuid))));
         // 回收站关闭时 requestDeleteScripts 已彻底销毁脚本，不能再提供撤销入口；
         // 配置尚未加载完成（undefined）时无法确认回收站状态，同样不承诺撤销，与行内/批量删除的确认逻辑一致
         if (trashEnabled !== true) {
@@ -258,7 +268,7 @@ export default function ScriptList() {
     [updateScripts, t]
   );
 
-  // 7. 批量操作（操作后保留选中状态）
+  // 7. 批量操作（除删除外，操作后保留选中状态）
   const handleBatchEnable = useCallback(() => {
     selectedUuids.forEach((uuid) => void requestEnableScript({ uuid, enable: true }));
   }, [selectedUuids]);
@@ -518,6 +528,7 @@ export default function ScriptList() {
             selectedUuids={selectedUuids}
             toggleSelect={toggleSelect}
             toggleSelectAll={toggleSelectAll}
+            deselectHidden={deselectHidden}
             clearSelection={clearSelection}
             onBatchEnable={handleBatchEnable}
             onBatchDisable={handleBatchDisable}

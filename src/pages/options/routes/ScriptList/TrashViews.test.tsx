@@ -412,3 +412,78 @@ describe("回收站移动端多选", () => {
     expect(document.querySelector('[data-slot="mobile-batch-bar"]')).toBeNull();
   });
 });
+
+describe("回收站搜索与彻底删除", () => {
+  const items = ["旧版下载器", "表格导出"].map((name, i) => ({
+    uuid: `t${i}`,
+    name,
+    namespace: "verify",
+    deleteBy: "user",
+    deleteTime: Date.now() - i,
+  }));
+  const purgeInBar = (bar: HTMLElement) => fireEvent.click(within(bar).getByRole("button", { name: "彻底删除" }));
+
+  beforeEach(() => {
+    requestTrashScripts.mockResolvedValue(items);
+    requestPurgeScripts.mockResolvedValue(undefined);
+  });
+
+  it("桌面端：搜不到时说明没有匹配，清除搜索后恢复列表", async () => {
+    renderWithRouter(<TrashTable />);
+    await screen.findByText("表格导出");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "夜间" } });
+
+    expect(screen.getByText("没有匹配的脚本")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(screen.getByText("表格导出")).toBeInTheDocument();
+  });
+
+  it("移动端：筛选不到时说明没有匹配", async () => {
+    renderWithRouter(<TrashListMobile keyword="夜间" />);
+    expect(await screen.findByText("没有匹配的脚本")).toBeInTheDocument();
+  });
+
+  it("桌面端：选中项被搜索筛掉后给出提示，彻底删除前列出全部名称并标明哪些不在列表", async () => {
+    renderWithRouter(<TrashTable />);
+    await screen.findByText("表格导出");
+    fireEvent.click(screen.getByLabelText("全选"));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "表格" } });
+
+    const bar = screen.getByText("已选择 2 项").parentElement!;
+    expect(within(bar).getByText("其中 1 项不在当前列表")).toBeInTheDocument();
+    purgeInBar(bar);
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent)
+    ).toEqual(["旧版下载器（不在当前列表）", "表格导出"]);
+    expect(requestPurgeScripts).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "彻底删除" }));
+    await waitFor(() => expect(requestPurgeScripts).toHaveBeenCalledWith(["t0", "t1"]));
+  });
+
+  it("桌面端：可以一键取消看不见的选中项", async () => {
+    renderWithRouter(<TrashTable />);
+    await screen.findByText("表格导出");
+    fireEvent.click(screen.getByLabelText("全选"));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "表格" } });
+    fireEvent.click(screen.getByRole("button", { name: "取消选择这些" }));
+    expect(screen.getByText("已选择 1 项")).toBeInTheDocument();
+  });
+
+  it("移动端：批量彻底删除前列出脚本名，确认后退出多选", async () => {
+    renderWithRouter(<TrashListMobile />);
+    await screen.findByText("表格导出");
+    fireEvent.click(screen.getByRole("button", { name: "多选" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "表格导出" }));
+    purgeInBar(document.querySelector<HTMLElement>('[data-slot="mobile-batch-bar"]')!);
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByRole("listitem")).toHaveTextContent("表格导出");
+    fireEvent.click(within(dialog).getByRole("button", { name: "彻底删除" }));
+    await waitFor(() => expect(requestPurgeScripts).toHaveBeenCalledWith(["t1"]));
+    expect(document.querySelector('[data-slot="mobile-batch-bar"]')).toBeNull();
+  });
+});
