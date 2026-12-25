@@ -6,6 +6,7 @@ import { getCurrentTab } from "@App/pkg/utils/utils";
 import { createPreloadableQuery } from "@App/pages/preloadable-query";
 import { popupClient } from "../store/features/script";
 import { systemConfig } from "../store/global";
+import { activeSponsorTiers, type Sponsor, type SponsorData } from "@App/pkg/sponsors";
 
 export type ScriptProvider = "scriptcat" | "greasyfork" | "openuserjs";
 
@@ -22,6 +23,7 @@ export type PopupInitialData = {
   pageStatus: TPopupPageStatus;
   scriptList: ScriptMenu[];
   backScriptList: ScriptMenu[];
+  sponsor?: Sponsor;
 };
 
 /** 排序：启用优先 → 菜单数量多者优先 → 执行次数多者优先 → 更新时间新者优先 */
@@ -31,19 +33,36 @@ export const scriptListSorter = (a: ScriptMenu, b: ScriptMenu) =>
   b.runNum - a.runNum ||
   b.updatetime - a.updatetime;
 
+/** 每次打开弹窗随机取一家大席位。 */
+function pickSponsor(data: SponsorData): Sponsor | undefined {
+  const sponsors = activeSponsorTiers(data, "popup", Date.now())[0]?.sponsors ?? [];
+  return sponsors[Math.floor(Math.random() * sponsors.length)];
+}
+
 const popupDataQuery = createPreloadableQuery<"popup", PopupInitialData>({
   key: (key) => key,
   load: async (_key, signal) => {
-    const [tab, isEnableScript, checkUpdate, menuExpandNum, scriptListExpandNum, popupCompactLayout, provider] =
-      await Promise.all([
-        getCurrentTab(),
-        systemConfig.getEnableScript(),
-        systemConfig.getCheckUpdate(),
-        systemConfig.getMenuExpandNum(),
-        systemConfig.getScriptListExpandNum(),
-        systemConfig.getPopupCompactLayout(),
-        cacheInstance.get<ScriptProvider>("default_script_provider"),
-      ]);
+    const [
+      tab,
+      isEnableScript,
+      checkUpdate,
+      menuExpandNum,
+      scriptListExpandNum,
+      popupCompactLayout,
+      provider,
+      sponsors,
+      showSponsor,
+    ] = await Promise.all([
+      getCurrentTab(),
+      systemConfig.getEnableScript(),
+      systemConfig.getCheckUpdate(),
+      systemConfig.getMenuExpandNum(),
+      systemConfig.getScriptListExpandNum(),
+      systemConfig.getPopupCompactLayout(),
+      cacheInstance.get<ScriptProvider>("default_script_provider"),
+      systemConfig.getSponsors(),
+      systemConfig.getShowSponsor(),
+    ]);
 
     if (signal.aborted) throw new DOMException("Popup preload aborted", "AbortError");
 
@@ -71,6 +90,7 @@ const popupDataQuery = createPreloadableQuery<"popup", PopupInitialData>({
       pageStatus: popupData.pageStatus,
       scriptList: popupData.scriptList.sort(scriptListSorter),
       backScriptList: popupData.backScriptList,
+      sponsor: showSponsor ? pickSponsor(sponsors) : undefined,
     };
   },
 });

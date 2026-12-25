@@ -108,6 +108,7 @@ export function usePopupData() {
   const [menuExpandNum, setMenuExpandNum] = useState(initialData?.menuExpandNum ?? 5);
   const [scriptListExpandNum, setScriptListExpandNum] = useState(initialData?.scriptListExpandNum ?? 5);
   const [popupCompactLayout, setPopupCompactLayout] = useState(initialData?.popupCompactLayout ?? false);
+  const [sponsor, setSponsor] = useState(initialData?.sponsor);
   const [defaultScriptProvider, setDefaultScriptProvider] = useState<ScriptProvider>(
     initialData?.defaultScriptProvider ?? "scriptcat"
   );
@@ -151,6 +152,7 @@ export function usePopupData() {
     setMenuExpandNum(initialData.menuExpandNum);
     setScriptListExpandNum(initialData.scriptListExpandNum);
     setPopupCompactLayout(initialData.popupCompactLayout);
+    setSponsor(initialData.sponsor);
     setDefaultScriptProvider(initialData.defaultScriptProvider);
     setInitialized(true);
   }
@@ -407,6 +409,11 @@ export function usePopupData() {
     setCheckUpdateStatus((prev) => (prev === 1 ? prev : 1));
   }, []);
 
+  const handleHideSponsor = useCallback(() => {
+    setSponsor(undefined);
+    systemConfig.setShowSponsor(false);
+  }, []);
+
   const handleMenuCheckUpdate = useCallback(() => {
     void requestOpenBatchUpdatePage(extractHost(stateRef.current.currentUrl));
   }, []);
@@ -487,6 +494,8 @@ export function usePopupData() {
     handleNotificationClick,
     handleVersionClick,
     handleMenuCheckUpdate,
+    sponsor,
+    handleHideSponsor,
     defaultScriptProvider,
     handleGetMoreScript,
     isEnableScript,

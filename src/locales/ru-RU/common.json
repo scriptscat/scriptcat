@@ -100,5 +100,10 @@
   "s3_access_key_id": "Идентификатор ключа доступа",
   "s3_secret_access_key": "Секретный ключ доступа",
   "s3_custom_endpoint": "Пользовательская конечная точка (необязательно)",
-  "cancel": "Отмена"
+  "cancel": "Отмена",
+  "sponsor_tag": "Спонсор",
+  "sponsor_hide": "Скрыть",
+  "sponsor_hide_label": "Скрыть спонсора",
+  "sponsor_hidden": "Скрыто. Включить снова можно в «Настройки › Интерфейс»",
+  "about_scriptcat": "О ScriptCat"
 }

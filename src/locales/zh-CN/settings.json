@@ -178,5 +178,19 @@
   "sync_state_attention_desc": "同步时有 {{conflict}} 个脚本冲突已暂停，请打开日志确认",
   "sync_state_overwrite_info": "上次同步有 {{overwrite}} 个脚本被覆盖，可查看日志",
   "sync_state_error": "同步失败，已暂停",
-  "sync_state_failed_desc": "{{failed}} 个脚本同步失败，请打开日志查看详情"
+  "sync_state_failed_desc": "{{failed}} 个脚本同步失败，请打开日志查看详情",
+  "about": "关于",
+  "about_desc": "版本信息、相关链接与赞助商",
+  "about_changelog": "更新日志",
+  "about_website": "官网",
+  "about_feedback": "反馈问题",
+  "about_license": "开源协议 {{license}}",
+  "about_sponsors": "赞助商",
+  "about_sponsors_privacy": "赞助商不会获得你的任何浏览或脚本数据",
+  "about_expand_sponsors": "展开全部 {{total}} 家",
+  "about_support": "脚本猫免费开源，你的赞助帮助它持续维护",
+  "about_become_sponsor": "成为赞助商",
+  "about_donate": "赞助支持",
+  "show_sponsor": "在侧栏和弹窗显示赞助商",
+  "show_sponsor_desc": "关闭后侧栏和弹窗不再显示赞助信息，「关于」不受影响"
 }

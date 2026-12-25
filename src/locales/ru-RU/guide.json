@@ -29,5 +29,6 @@
   "demo_normal_name": "Пример скрипта",
   "demo_normal_desc": "Пример скрипта для этого руководства",
   "demo_background_name": "Пример фонового скрипта",
-  "demo_background_desc": "Пример фонового скрипта для руководства"
+  "demo_background_desc": "Пример фонового скрипта для руководства",
+  "welcome_sponsors": "Спасибо спонсорам, которые поддерживают ScriptCat"
 }

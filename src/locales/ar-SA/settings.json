@@ -178,5 +178,19 @@
   "sync_state_attention_desc": "توقفت مزامنة {{conflict}} من السكربتات بسبب تعارضات أثناء المزامنة. افتح السجلات للمراجعة.",
   "sync_state_overwrite_info": "تم استبدال {{overwrite}} من السكربتات أثناء آخر مزامنة. اعرض السجلات للتفاصيل.",
   "sync_state_error": "فشلت المزامنة وتوقفت مؤقتاً",
-  "sync_state_failed_desc": "فشلت مزامنة {{failed}} من السكربتات. افتح السجلات للتفاصيل."
+  "sync_state_failed_desc": "فشلت مزامنة {{failed}} من السكربتات. افتح السجلات للتفاصيل.",
+  "about": "حول",
+  "about_desc": "معلومات الإصدار والروابط والرعاة",
+  "about_changelog": "سجل التغييرات",
+  "about_website": "الموقع الرسمي",
+  "about_feedback": "الإبلاغ عن مشكلة",
+  "about_license": "رخصة {{license}}",
+  "about_sponsors": "الرعاة",
+  "about_sponsors_privacy": "لا يحصل الرعاة على أي من بيانات تصفحك أو سكربتاتك",
+  "about_expand_sponsors": "عرض الكل ({{total}})",
+  "about_support": "ScriptCat مجاني ومفتوح المصدر، ودعمك يساعد على استمرار صيانته",
+  "about_become_sponsor": "كن راعياً",
+  "about_donate": "تبرّع",
+  "show_sponsor": "عرض الرعاة في الشريط الجانبي والنافذة المنبثقة",
+  "show_sponsor_desc": "عند الإيقاف لا يظهر الرعاة في الشريط الجانبي أو النافذة المنبثقة، ولا يتأثر قسم «حول»"
 }

@@ -54,6 +54,9 @@ import type {
 import { serializeMenuEvent } from "@App/pkg/utils/menu_event";
 import { ScriptIcon } from "@App/pages/options/routes/ScriptList/components";
 import PopupWarnings from "./PopupWarnings";
+import { SponsorSpot } from "../components/sponsors/SponsorSpot";
+import { notify } from "../components/ui/toast";
+import type { Sponsor } from "@App/pkg/sponsors";
 import { SCRIPT_RUN_STATUS_RUNNING, SCRIPT_RUN_STATUS_ERROR } from "@App/app/repo/scripts";
 import { Discord, DocumentationSite } from "@App/app/const";
 import { isChineseUser, localePath } from "@App/locales/locales";
@@ -238,6 +241,8 @@ export default function App() {
       <Footer
         checkUpdate={data.checkUpdate}
         checkUpdateStatus={data.checkUpdateStatus}
+        sponsor={data.sponsor}
+        onHideSponsor={data.handleHideSponsor}
         onVersionClick={data.handleVersionClick}
       />
     </div>
@@ -929,10 +934,14 @@ function Tag({ variant, children }: TagProps) {
 function Footer({
   checkUpdate,
   checkUpdateStatus,
+  sponsor,
+  onHideSponsor,
   onVersionClick,
 }: {
   checkUpdate: { version: string };
   checkUpdateStatus: number;
+  sponsor?: Sponsor;
+  onHideSponsor: () => void;
   onVersionClick: () => void;
 }) {
   const { t } = useTranslation();
@@ -965,6 +974,19 @@ function Footer({
         >
           {t("script:latest_version")}
         </button>
+      )}
+      {/* 有新版本或正在检查更新时让位给版本信息 */}
+      {sponsor && !hasNewVersion && checkUpdateStatus !== 1 && (
+        <SponsorSpot
+          sponsor={sponsor}
+          onHide={() => {
+            onHideSponsor();
+            notify.info(t("sponsor_hidden"));
+          }}
+          className="ml-auto max-w-[200px]"
+          linkClassName="h-6 gap-1.5 px-1.5 text-[11px] text-fg-secondary hover:text-foreground"
+          logoClassName="size-4 rounded"
+        />
       )}
     </footer>
   );

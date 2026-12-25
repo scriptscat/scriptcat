@@ -17,6 +17,7 @@ import {
   Bot,
   ChevronRight,
   GraduationCap,
+  Info,
 } from "lucide-react";
 import { GithubIcon } from "../../components/icons/GithubIcon";
 import {
@@ -35,6 +36,7 @@ import { DocumentationSite, EnableAgent } from "@App/app/const";
 import { localePath } from "@App/locales/locales";
 import { mainNav, agentNav, auxNav } from "./nav-items";
 import { useOnboarding } from "../onboarding/OnboardingProvider";
+import { SidebarSponsor } from "./SidebarSponsor";
 
 const SIDEBAR_KEY = "scriptcat-sidebar-collapsed";
 
@@ -107,6 +109,8 @@ export default function Sidebar() {
 
       {/* 弹性空间 */}
       <div className="flex-1" />
+
+      {!collapsed && <SidebarSponsor />}
 
       {/* 底部区域 */}
       <div className="flex flex-col gap-0.5 px-2 pb-3 pt-2">
@@ -296,6 +300,7 @@ function AgentMenuCollapsed({ isActive }: { isActive: boolean }) {
 function HelpMenu({ collapsed }: { collapsed: boolean }) {
   const { t } = useTranslation();
   const { start } = useOnboarding();
+  const navigate = useNavigate();
   const { isOpen, close, rootProps, hoverProps, contentProps } = useHoverMenu();
 
   const openUrl = (url: string) => {
@@ -383,6 +388,15 @@ function HelpMenu({ collapsed }: { collapsed: boolean }) {
         >
           <GraduationCap className="w-4 h-4" />
           {t("guide:title")}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => {
+            close();
+            void navigate("/settings?section=about");
+          }}
+        >
+          <Info className="w-4 h-4" />
+          {t("about_scriptcat")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

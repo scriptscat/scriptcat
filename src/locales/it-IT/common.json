@@ -100,5 +100,10 @@
   "s3_access_key_id": "ID chiave di accesso",
   "s3_secret_access_key": "Chiave di accesso segreta",
   "s3_custom_endpoint": "Endpoint personalizzato (facoltativo)",
-  "cancel": "Annulla"
+  "cancel": "Annulla",
+  "sponsor_tag": "Sponsor",
+  "sponsor_hide": "Nascondi",
+  "sponsor_hide_label": "Nascondi sponsor",
+  "sponsor_hidden": "Nascosto. Puoi riattivarlo in “Impostazioni › Interfaccia”",
+  "about_scriptcat": "Informazioni su ScriptCat"
 }

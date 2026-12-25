@@ -178,5 +178,19 @@
   "sync_state_attention_desc": "Có {{conflict}} script bị tạm dừng do xung đột khi đồng bộ. Mở nhật ký để kiểm tra.",
   "sync_state_overwrite_info": "Lần đồng bộ gần nhất có {{overwrite}} script bị ghi đè. Xem nhật ký để biết chi tiết.",
   "sync_state_error": "Đồng bộ thất bại, đã tạm dừng",
-  "sync_state_failed_desc": "Không thể đồng bộ {{failed}} script. Mở nhật ký để xem chi tiết."
+  "sync_state_failed_desc": "Không thể đồng bộ {{failed}} script. Mở nhật ký để xem chi tiết.",
+  "about": "Giới thiệu",
+  "about_desc": "Phiên bản, liên kết và nhà tài trợ",
+  "about_changelog": "Nhật ký thay đổi",
+  "about_website": "Trang chủ",
+  "about_feedback": "Báo lỗi",
+  "about_license": "Giấy phép {{license}}",
+  "about_sponsors": "Nhà tài trợ",
+  "about_sponsors_privacy": "Nhà tài trợ không nhận được dữ liệu duyệt web hay dữ liệu script của bạn",
+  "about_expand_sponsors": "Hiện tất cả {{total}}",
+  "about_support": "ScriptCat miễn phí và mã nguồn mở. Sự ủng hộ của bạn giúp dự án được duy trì",
+  "about_become_sponsor": "Trở thành nhà tài trợ",
+  "about_donate": "Ủng hộ",
+  "show_sponsor": "Hiện nhà tài trợ ở thanh bên và cửa sổ bật lên",
+  "show_sponsor_desc": "Khi tắt, thanh bên và cửa sổ bật lên không còn hiện nhà tài trợ. Mục “Giới thiệu” không bị ảnh hưởng"
 }

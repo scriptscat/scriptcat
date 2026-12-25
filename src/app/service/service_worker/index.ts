@@ -37,6 +37,7 @@ import { ExternalAccessUIService } from "@App/app/service/service_worker/externa
 import { ExternalAccessRunLogs } from "@App/app/service/service_worker/external_access/run_logs";
 import { ExternalAccessConnectClient } from "@App/app/service/offscreen/client";
 import { hookFirefoxEventPageKeepAliveLoop, hookServiceWorkerKeepAliveLoop } from "../offscreen/keep_alive";
+import { fetchSponsors } from "@App/pkg/sponsors";
 import { NetworkRuleStateDAO } from "@App/app/repo/network_rule";
 import { NetworkRuleService } from "./network_rule";
 import { DeclarativeNetRequestUserRuleApplier, compileNetworkRules } from "./network_rule_compiler";
@@ -267,6 +268,13 @@ export default class ServiceWorkerManager {
         .catch((e) => this.serviceLogger.error("check extension update failed", RuntimeLogger.E(e)));
     };
 
+    // 失败时保留上次的数据
+    const refreshSponsors = () => {
+      fetchSponsors()
+        .then((data) => systemConfig.setSponsors(data))
+        .catch((e) => this.serviceLogger.error("refresh sponsors failed", RuntimeLogger.E(e)));
+    };
+
     this.mq.subscribe<any>("msgUpdatePageOpened", () => {
       pendingOpen = 0;
     });
@@ -297,6 +305,7 @@ export default class ServiceWorkerManager {
         case "checkUpdate":
           // 检查扩展更新
           regularExtensionUpdateCheck();
+          refreshSponsors();
           break;
         case "agentTaskScheduler":
           agent.onSchedulerTick();

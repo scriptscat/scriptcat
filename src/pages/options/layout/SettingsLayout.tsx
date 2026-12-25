@@ -23,15 +23,15 @@ const navItemColors = (active: boolean) =>
 
 export function SettingsLayout({ title, categories, children }: SettingsLayoutProps) {
   const ids = useMemo(() => categories.map((c) => c.id), [categories]);
-  const { activeId, register, scrollContainerRef, scrollTo } = useScrollSpy(ids);
+  const { activeId, register, scrollContainerRef, scrollTo, pinTo } = useScrollSpy(ids);
   const isMobile = useIsMobile();
   const [searchParams] = useSearchParams();
   const activeChipRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const section = searchParams.get("section");
-    if (section && ids.includes(section)) scrollTo(section);
-  }, [ids, scrollTo, searchParams]);
+    if (section && ids.includes(section)) return pinTo(section);
+  }, [ids, pinTo, searchParams]);
 
   // 移动横向栏:激活分类滚动到可视区域(仅横向,不影响页面纵向滚动)
   useEffect(() => {

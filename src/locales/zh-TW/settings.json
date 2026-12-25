@@ -178,5 +178,19 @@
   "sync_state_attention_desc": "同步時有 {{conflict}} 個腳本衝突已暫停，請開啟日誌確認",
   "sync_state_overwrite_info": "上次同步有 {{overwrite}} 個腳本被覆蓋，可檢視日誌",
   "sync_state_error": "同步失敗，已暫停",
-  "sync_state_failed_desc": "{{failed}} 個腳本同步失敗，請開啟日誌查看詳細資訊"
+  "sync_state_failed_desc": "{{failed}} 個腳本同步失敗，請開啟日誌查看詳細資訊",
+  "about": "關於",
+  "about_desc": "版本資訊、相關連結與贊助商",
+  "about_changelog": "更新日誌",
+  "about_website": "官方網站",
+  "about_feedback": "回報問題",
+  "about_license": "開源授權 {{license}}",
+  "about_sponsors": "贊助商",
+  "about_sponsors_privacy": "贊助商不會取得你的任何瀏覽或腳本資料",
+  "about_expand_sponsors": "展開全部 {{total}} 家",
+  "about_support": "腳本貓免費且開源，你的贊助能協助它持續維護",
+  "about_become_sponsor": "成為贊助商",
+  "about_donate": "贊助支持",
+  "show_sponsor": "在側邊欄與彈出視窗顯示贊助商",
+  "show_sponsor_desc": "關閉後側邊欄與彈出視窗不再顯示贊助資訊，「關於」不受影響"
 }

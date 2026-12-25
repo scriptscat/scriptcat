@@ -100,5 +100,10 @@
   "s3_access_key_id": "액세스 키 ID",
   "s3_secret_access_key": "비밀 액세스 키",
   "s3_custom_endpoint": "사용자 지정 엔드포인트(선택 사항)",
-  "cancel": "취소"
+  "cancel": "취소",
+  "sponsor_tag": "후원",
+  "sponsor_hide": "숨기기",
+  "sponsor_hide_label": "후원사 숨기기",
+  "sponsor_hidden": "숨겼습니다. 「설정 › 인터페이스」에서 다시 켤 수 있습니다",
+  "about_scriptcat": "ScriptCat 정보"
 }

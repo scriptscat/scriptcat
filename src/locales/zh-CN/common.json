@@ -100,5 +100,10 @@
   "s3_access_key_id": "访问密钥 ID",
   "s3_secret_access_key": "访问密钥密文",
   "s3_custom_endpoint": "自定义端点（可选）",
-  "cancel": "取消"
+  "cancel": "取消",
+  "sponsor_tag": "赞助",
+  "sponsor_hide": "隐藏",
+  "sponsor_hide_label": "隐藏赞助商",
+  "sponsor_hidden": "已隐藏，可在「设置 › 界面」重新打开",
+  "about_scriptcat": "关于脚本猫"
 }

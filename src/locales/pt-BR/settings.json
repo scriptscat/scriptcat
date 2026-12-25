@@ -178,5 +178,19 @@
   "sync_state_attention_desc": "Scripts pausados por conflitos durante a sincronização: {{conflict}}. Abra os logs para revisar.",
   "sync_state_overwrite_info": "Scripts sobrescritos durante a última sincronização: {{overwrite}}. Veja os logs para obter detalhes.",
   "sync_state_error": "Sincronização pausada após falha",
-  "sync_state_failed_desc": "Scripts cuja sincronização falhou: {{failed}}. Abra os logs para ver os detalhes."
+  "sync_state_failed_desc": "Scripts cuja sincronização falhou: {{failed}}. Abra os logs para ver os detalhes.",
+  "about": "Sobre",
+  "about_desc": "Versão, links e patrocinadores",
+  "about_changelog": "Registro de alterações",
+  "about_website": "Site",
+  "about_feedback": "Relatar um problema",
+  "about_license": "Licença {{license}}",
+  "about_sponsors": "Patrocinadores",
+  "about_sponsors_privacy": "Os patrocinadores não recebem nenhum dado de navegação ou de scripts seus",
+  "about_expand_sponsors": "Mostrar todos ({{total}})",
+  "about_support": "O ScriptCat é gratuito e de código aberto. Seu apoio ajuda a mantê-lo",
+  "about_become_sponsor": "Seja um patrocinador",
+  "about_donate": "Doar",
+  "show_sponsor": "Mostrar patrocinadores na barra lateral e no popup",
+  "show_sponsor_desc": "Quando desativado, a barra lateral e o popup não mostram patrocinadores. “Sobre” não é afetado"
 }

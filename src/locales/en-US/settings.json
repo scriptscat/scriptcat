@@ -178,5 +178,19 @@
   "sync_state_attention_desc": "{{conflict}} script(s) paused by conflicts during sync. Open the logs to review.",
   "sync_state_overwrite_info": "{{overwrite}} script(s) overwritten during the last sync. View the logs for details.",
   "sync_state_error": "Sync failed, paused",
-  "sync_state_failed_desc": "{{failed}} script(s) failed to sync. Open the logs for details."
+  "sync_state_failed_desc": "{{failed}} script(s) failed to sync. Open the logs for details.",
+  "about": "About",
+  "about_desc": "Version, links, and sponsors",
+  "about_changelog": "Changelog",
+  "about_website": "Website",
+  "about_feedback": "Report an issue",
+  "about_license": "{{license}} License",
+  "about_sponsors": "Sponsors",
+  "about_sponsors_privacy": "Sponsors receive none of your browsing or script data",
+  "about_expand_sponsors": "Show all {{total}}",
+  "about_support": "ScriptCat is free and open source. Your support keeps it maintained",
+  "about_become_sponsor": "Become a sponsor",
+  "about_donate": "Donate",
+  "show_sponsor": "Show sponsors in the sidebar and popup",
+  "show_sponsor_desc": "When off, sponsors no longer appear in the sidebar or popup. About is not affected"
 }

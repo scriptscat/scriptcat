@@ -29,5 +29,6 @@
   "demo_normal_name": "Beispielskript",
   "demo_normal_desc": "Ein Beispielskript für diese Einführung",
   "demo_background_name": "Beispiel-Hintergrundskript",
-  "demo_background_desc": "Ein Hintergrundskript-Beispiel für diese Einführung"
+  "demo_background_desc": "Ein Hintergrundskript-Beispiel für diese Einführung",
+  "welcome_sponsors": "Danke an die Sponsoren von ScriptCat"
 }

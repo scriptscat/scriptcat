@@ -6,6 +6,7 @@ import { Input } from "@App/pages/components/ui/input";
 import { useSystemConfig } from "../../../hooks/useSystemConfig";
 import { useTranslation } from "react-i18next";
 import type { FaviconService } from "@App/pkg/config/config";
+import { useSponsorTiers } from "../../../hooks/useSponsorTiers";
 
 export function InterfaceSection({ register }: { register: (id: string) => (el: HTMLElement | null) => void }) {
   const { t } = useTranslation();
@@ -17,6 +18,9 @@ export function InterfaceSection({ register }: { register: (id: string) => (el: 
   const [scriptListExpandNum, setScriptListExpandNum] = useSystemConfig("script_list_expand_num");
   const [favicon, setFavicon] = useSystemConfig("favicon_service");
   const [popupCompactLayout, setPopupCompactLayout] = useSystemConfig("popup_compact_layout");
+  const [showSponsor, setShowSponsor] = useSystemConfig("show_sponsor");
+  const hasSidebarSponsor = useSponsorTiers("sidebar").length > 0;
+  const hasPopupSponsor = useSponsorTiers("popup").length > 0;
 
   return (
     <SettingCard id="interface" title={t("settings:interface_settings")} register={register}>
@@ -102,6 +106,16 @@ export function InterfaceSection({ register }: { register: (id: string) => (el: 
           </SelectContent>
         </Select>
       </SettingRow>
+      {/* 没有可显示的赞助商时开关不起作用；已经隐藏过的用户仍要能找到它 */}
+      {(hasSidebarSponsor || hasPopupSponsor || showSponsor === false) && (
+        <SettingRow label={t("settings:show_sponsor")} description={t("settings:show_sponsor_desc")}>
+          <Switch
+            aria-label={t("settings:show_sponsor")}
+            checked={showSponsor ?? true}
+            onCheckedChange={setShowSponsor}
+          />
+        </SettingRow>
+      )}
     </SettingCard>
   );
 }

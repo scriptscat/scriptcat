@@ -1,13 +1,17 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from "vitest";
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 
-const { get, set } = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn() }));
+const { get, set, getSponsors } = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), getSponsors: vi.fn() }));
 vi.mock("@App/pages/store/global", async () => {
   const { createGlobalStoreMock } = await import("@Tests/mocks/pageStores.ts");
-  return createGlobalStoreMock({ systemConfig: { get, set } });
+  // 多数用例让 get 对所有键返回同一个标量，赞助数据是对象，单独提供
+  return createGlobalStoreMock({
+    systemConfig: { get: (key: string) => (key === "sponsors" ? getSponsors() : get(key)), set },
+  });
 });
 
 import { initTestLanguage } from "@Tests/initTestLanguage";
+import { makeSponsor, makeSponsorData } from "@Tests/mocks/sponsors";
 import { InterfaceSection } from "./InterfaceSection";
 
 beforeAll(() => {
@@ -18,6 +22,7 @@ afterEach(() => {
   cleanup();
   get.mockReset();
   set.mockReset();
+  getSponsors.mockReset();
 });
 
 describe("界面分区-图标服务", () => {
@@ -88,5 +93,31 @@ describe("界面分区-展开数量", () => {
     fireEvent.change(input, { target: { value: "3" } });
 
     expect(set).toHaveBeenCalledWith("menu_expand_num", 3);
+  });
+});
+
+describe("界面分区-赞助商展示开关", () => {
+  const name = "在侧栏和弹窗显示赞助商";
+  const renderWith = (showSponsor: boolean) => {
+    get.mockImplementation((key: string) => (key === "show_sponsor" ? showSponsor : ""));
+    render(<InterfaceSection register={() => () => {}} />);
+  };
+
+  it("有赞助商时可以关闭", async () => {
+    getSponsors.mockReturnValue(makeSponsorData({ large: [makeSponsor("Alpha")] }));
+    renderWith(true);
+    fireEvent.click(await screen.findByRole("switch", { name }));
+    expect(set).toHaveBeenCalledWith("show_sponsor", false);
+  });
+
+  it("没有赞助商时不出现", async () => {
+    renderWith(true);
+    await screen.findByText("图标服务");
+    expect(screen.queryByRole("switch", { name })).not.toBeInTheDocument();
+  });
+
+  it("没有赞助商但用户隐藏过时，仍能找到并重新打开", async () => {
+    renderWith(false);
+    expect(await screen.findByRole("switch", { name })).not.toBeChecked();
   });
 });

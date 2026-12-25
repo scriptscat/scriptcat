@@ -178,5 +178,19 @@
   "sync_state_attention_desc": "同期中に {{conflict}} 個のスクリプトが競合で停止中です。ログを確認してください",
   "sync_state_overwrite_info": "前回の同期で {{overwrite}} 個のスクリプトが上書きされました。ログで確認できます",
   "sync_state_error": "同期に失敗し、停止しました",
-  "sync_state_failed_desc": "{{failed}} 件のスクリプトを同期できませんでした。ログで詳細を確認してください。"
+  "sync_state_failed_desc": "{{failed}} 件のスクリプトを同期できませんでした。ログで詳細を確認してください。",
+  "about": "ScriptCat について",
+  "about_desc": "バージョン情報、関連リンク、スポンサー",
+  "about_changelog": "更新履歴",
+  "about_website": "公式サイト",
+  "about_feedback": "問題を報告",
+  "about_license": "{{license}} ライセンス",
+  "about_sponsors": "スポンサー",
+  "about_sponsors_privacy": "スポンサーに閲覧データやスクリプトのデータが渡ることはありません",
+  "about_expand_sponsors": "すべて表示（{{total}} 件）",
+  "about_support": "ScriptCat は無料のオープンソースです。ご支援が継続的なメンテナンスを支えます",
+  "about_become_sponsor": "スポンサーになる",
+  "about_donate": "寄付する",
+  "show_sponsor": "サイドバーとポップアップにスポンサーを表示",
+  "show_sponsor_desc": "オフにすると、サイドバーとポップアップにスポンサーが表示されなくなります。「ScriptCat について」には影響しません"
 }

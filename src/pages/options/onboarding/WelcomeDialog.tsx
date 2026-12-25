@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@App/page
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from "@App/pages/components/ui/sheet";
 import { Button } from "@App/pages/components/ui/button";
 import { useOnboarding } from "./OnboardingProvider";
+import { useWelcomeSponsors, WelcomeSponsors } from "./WelcomeSponsors";
 
 type FeatureItem = [typeof Blocks, string, string];
 
@@ -15,6 +16,7 @@ interface WelcomeBodyProps {
 function WelcomeBody({ titleSlot, subtitleSlot }: WelcomeBodyProps) {
   const { t } = useTranslation();
   const { startTour, skip } = useOnboarding();
+  const sponsors = useWelcomeSponsors();
   const features: FeatureItem[] = [
     [Blocks, t("guide:welcome_feature_manage_title"), t("guide:welcome_feature_manage_desc")],
     [Store, t("guide:welcome_feature_market_title"), t("guide:welcome_feature_market_desc")],
@@ -49,6 +51,7 @@ function WelcomeBody({ titleSlot, subtitleSlot }: WelcomeBodyProps) {
           <ArrowRight className="h-4 w-4" />
         </Button>
       </div>
+      <WelcomeSponsors sponsors={sponsors} />
     </div>
   );
 }
@@ -78,7 +81,7 @@ export function WelcomeDialog() {
 
   return (
     <Dialog open onOpenChange={(o) => !o && skip()}>
-      <DialogContent className="max-w-[460px]">
+      <DialogContent className="max-w-[460px] overflow-hidden">
         <WelcomeBody
           titleSlot={
             <DialogTitle className="text-xl font-bold text-foreground">{t("guide:welcome_title")}</DialogTitle>

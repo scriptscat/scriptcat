@@ -1,5 +1,6 @@
 import { SettingsLayout } from "../../layout/SettingsLayout";
 import { getSettingCategories } from "./categories";
+import { AboutSection } from "./sections/AboutSection";
 import { GeneralSection } from "./sections/GeneralSection";
 import { InterfaceSection } from "./sections/InterfaceSection";
 import { SyncSection } from "./sections/SyncSection";
@@ -22,6 +23,7 @@ export default function Setting() {
           <RuntimeSection register={register} />
           <SecuritySection register={register} />
           <DeveloperSection register={register} />
+          <AboutSection register={register} />
         </>
       )}
     </SettingsLayout>

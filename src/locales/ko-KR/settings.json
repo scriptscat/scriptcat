@@ -178,5 +178,19 @@
   "sync_state_attention_desc": "동기화 중 충돌로 스크립트 {{conflict}}개의 동기화가 중지되었습니다. 로그를 열어 확인하세요.",
   "sync_state_overwrite_info": "마지막 동기화에서 스크립트 {{overwrite}}개를 덮어썼습니다. 자세한 내용은 로그에서 확인하세요.",
   "sync_state_error": "동기화 실패로 일시 중지됨",
-  "sync_state_failed_desc": "스크립트 {{failed}}개를 동기화하지 못했습니다. 자세한 내용은 로그에서 확인하세요."
+  "sync_state_failed_desc": "스크립트 {{failed}}개를 동기화하지 못했습니다. 자세한 내용은 로그에서 확인하세요.",
+  "about": "정보",
+  "about_desc": "버전 정보, 관련 링크 및 후원사",
+  "about_changelog": "업데이트 내역",
+  "about_website": "공식 사이트",
+  "about_feedback": "문제 신고",
+  "about_license": "{{license}} 라이선스",
+  "about_sponsors": "후원사",
+  "about_sponsors_privacy": "후원사는 사용자의 탐색 데이터나 스크립트 데이터를 받지 않습니다",
+  "about_expand_sponsors": "전체 {{total}}곳 보기",
+  "about_support": "ScriptCat은 무료 오픈 소스입니다. 후원은 지속적인 유지 관리에 도움이 됩니다",
+  "about_become_sponsor": "후원사 되기",
+  "about_donate": "후원하기",
+  "show_sponsor": "사이드바와 팝업에 후원사 표시",
+  "show_sponsor_desc": "끄면 사이드바와 팝업에 후원사가 표시되지 않습니다. 「정보」에는 영향을 주지 않습니다"
 }

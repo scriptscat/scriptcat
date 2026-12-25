@@ -7,12 +7,14 @@ import { SettingsLayout } from "./SettingsLayout";
 import { useIsMobile } from "@App/pages/components/use-is-mobile";
 
 const scrollTo = vi.fn();
+const pinTo = vi.fn();
 vi.mock("../hooks/useScrollSpy", () => ({
   useScrollSpy: () => ({
     activeId: "general",
     register: () => () => {},
     scrollContainerRef: { current: null },
     scrollTo,
+    pinTo,
   }),
 }));
 
@@ -22,6 +24,7 @@ const mockedUseIsMobile = vi.mocked(useIsMobile);
 afterEach(cleanup);
 beforeEach(() => {
   scrollTo.mockClear();
+  pinTo.mockClear();
   mockedUseIsMobile.mockReturnValue(false);
 });
 
@@ -43,7 +46,7 @@ describe("设置外壳 SettingsLayout", () => {
 
   it("通知入口指定云同步分区时自动滚动到同步设置", () => {
     renderLayout("/settings?section=sync");
-    expect(scrollTo).toHaveBeenCalledWith("sync");
+    expect(pinTo).toHaveBeenCalledWith("sync");
   });
 
   describe("桌面端(竖向左栏)", () => {

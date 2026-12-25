@@ -100,5 +100,10 @@
   "s3_access_key_id": "ID Khóa Truy Cập",
   "s3_secret_access_key": "Khóa Truy Cập Bí Mật",
   "s3_custom_endpoint": "Điểm Cuối Tùy Chỉnh (Tùy Chọn)",
-  "cancel": "Hủy"
+  "cancel": "Hủy",
+  "sponsor_tag": "Tài trợ",
+  "sponsor_hide": "Ẩn",
+  "sponsor_hide_label": "Ẩn nhà tài trợ",
+  "sponsor_hidden": "Đã ẩn. Có thể bật lại trong “Cài đặt › Giao diện”",
+  "about_scriptcat": "Giới thiệu ScriptCat"
 }

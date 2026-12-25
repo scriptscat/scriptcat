@@ -29,5 +29,6 @@
   "demo_normal_name": "Example Script",
   "demo_normal_desc": "An example script for this guide",
   "demo_background_name": "Example Background Script",
-  "demo_background_desc": "An example background script for this guide"
+  "demo_background_desc": "An example background script for this guide",
+  "welcome_sponsors": "Thanks to the sponsors supporting ScriptCat"
 }

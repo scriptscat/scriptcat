@@ -100,5 +100,10 @@
   "s3_access_key_id": "アクセスキーID",
   "s3_secret_access_key": "シークレットアクセスキー",
   "s3_custom_endpoint": "カスタムエンドポイント（オプション）",
-  "cancel": "キャンセル"
+  "cancel": "キャンセル",
+  "sponsor_tag": "スポンサー",
+  "sponsor_hide": "非表示",
+  "sponsor_hide_label": "スポンサーを非表示にする",
+  "sponsor_hidden": "非表示にしました。「設定 › インターフェース」で再表示できます",
+  "about_scriptcat": "ScriptCat について"
 }

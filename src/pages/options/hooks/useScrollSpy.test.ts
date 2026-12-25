@@ -52,3 +52,35 @@ describe("滚动监听 useScrollSpy", () => {
     expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
   });
 });
+
+describe("useScrollSpy 深链定位", () => {
+  it("上方内容撑开时重新对齐，用户开始滚动后不再干预", () => {
+    let onResize = () => {};
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          onResize = callback;
+        }
+        observe() {}
+        disconnect = disconnect;
+      }
+    );
+    const { result } = renderHook(() => useScrollSpy(["general", "about"]));
+    const target = document.createElement("section");
+    target.scrollIntoView = vi.fn();
+    (result.current.scrollContainerRef as { current: HTMLElement | null }).current = document.createElement("div");
+    result.current.register("about")(target);
+
+    act(() => void result.current.pinTo("about"));
+    expect(target.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(result.current.activeId).toBe("about");
+    act(() => onResize());
+    expect(target.scrollIntoView).toHaveBeenCalledTimes(2);
+
+    window.dispatchEvent(new Event("wheel"));
+    expect(disconnect).toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+});

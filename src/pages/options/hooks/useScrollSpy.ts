@@ -6,7 +6,12 @@ export interface ScrollSpyResult {
   register: (id: string) => (el: HTMLElement | null) => void;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   scrollTo: (id: string) => void;
+  /** 直接定位到分区，返回停止函数。 */
+  pinTo: (id: string) => (() => void) | undefined;
 }
+
+// 深链定位后继续对齐的时长，覆盖编辑器等异步内容撑开页面的时间
+const PIN_DURATION = 5000;
 
 // 触发线距滚动容器顶部的固定像素：top 落在该线之上的最后一个分区即“当前阅读”分区。
 // 必须是固定像素而非视口百分比——百分比会随视口增高而下移，使过短的首个分区永远
@@ -91,5 +96,33 @@ export function useScrollSpy(ids: string[]): ScrollSpyResult {
     elements.current.get(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, []);
 
-  return useMemo(() => ({ activeId, register, scrollContainerRef, scrollTo }), [activeId, register, scrollTo]);
+  // 刚进入页面时上方的编辑器等内容还没加载，加载后会把目标分区推走。
+  // 在用户开始操作之前，内容高度每变一次就重新对齐一次。
+  const pinTo = useCallback((id: string) => {
+    const root = scrollContainerRef.current;
+    const target = elements.current.get(id);
+    if (!root || !target) return undefined;
+    const align = () => {
+      setActiveId(id);
+      suppressUntil.current = performance.now() + 200;
+      target.scrollIntoView({ block: "start" });
+    };
+    align();
+    const observer = new ResizeObserver(align);
+    for (const section of elements.current.values()) observer.observe(section);
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    const stop = () => {
+      observer.disconnect();
+      clearTimeout(timer);
+      for (const event of events) window.removeEventListener(event, stop);
+    };
+    const timer = setTimeout(stop, PIN_DURATION);
+    for (const event of events) window.addEventListener(event, stop, { passive: true });
+    return stop;
+  }, []);
+
+  return useMemo(
+    () => ({ activeId, register, scrollContainerRef, scrollTo, pinTo }),
+    [activeId, register, scrollTo, pinTo]
+  );
 }

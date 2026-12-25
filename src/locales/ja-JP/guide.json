@@ -29,5 +29,6 @@
   "demo_normal_name": "サンプルスクリプト",
   "demo_normal_desc": "このガイド用のサンプルスクリプト",
   "demo_background_name": "サンプルバックグラウンドスクリプト",
-  "demo_background_desc": "このガイド用のバックグラウンドスクリプト"
+  "demo_background_desc": "このガイド用のバックグラウンドスクリプト",
+  "welcome_sponsors": "ScriptCat を支援してくださるスポンサー"
 }

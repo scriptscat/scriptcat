@@ -100,5 +100,10 @@
   "s3_access_key_id": "存取金鑰 ID",
   "s3_secret_access_key": "私密存取金鑰",
   "s3_custom_endpoint": "自訂端點（選用）",
-  "cancel": "取消"
+  "cancel": "取消",
+  "sponsor_tag": "贊助",
+  "sponsor_hide": "隱藏",
+  "sponsor_hide_label": "隱藏贊助商",
+  "sponsor_hidden": "已隱藏，可在「設定 › 介面」重新開啟",
+  "about_scriptcat": "關於腳本貓"
 }

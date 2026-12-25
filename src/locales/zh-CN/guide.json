@@ -29,5 +29,6 @@
   "demo_normal_name": "示例脚本",
   "demo_normal_desc": "这是一个用于演示的示例脚本",
   "demo_background_name": "示例后台脚本",
-  "demo_background_desc": "这是一个用于演示的后台脚本"
+  "demo_background_desc": "这是一个用于演示的后台脚本",
+  "welcome_sponsors": "感谢以下赞助商支持脚本猫"
 }

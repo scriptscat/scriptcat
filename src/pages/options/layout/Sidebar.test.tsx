@@ -5,7 +5,13 @@ import { initTestLanguage } from "@Tests/initTestLanguage";
 import { mockMatchMedia } from "@Tests/mockMatchMedia";
 import { renderWithThemeRouter } from "@Tests/renderWithThemeRouter";
 import { TooltipProvider } from "@App/pages/components/ui/tooltip";
+import { useLocation } from "react-router-dom";
 import Sidebar from "./Sidebar";
+
+function LocationProbe() {
+  const { pathname, search } = useLocation();
+  return <output>{pathname + search}</output>;
+}
 
 const start = vi.fn();
 vi.mock("../onboarding/OnboardingProvider", () => ({
@@ -66,6 +72,18 @@ describe("Sidebar 帮助中心", () => {
     fireEvent.mouseEnter(getByText(t("helpcenter")).closest("button")!);
     fireEvent.click(getByText(t("guide:title")).closest('[role="menuitem"]')!);
     expect(start).toHaveBeenCalled();
+  });
+
+  it("帮助中心里的「关于脚本猫」进入设置的关于分区", () => {
+    const { getByText } = renderWithThemeRouter(
+      <TooltipProvider>
+        <Sidebar />
+        <LocationProbe />
+      </TooltipProvider>
+    );
+    fireEvent.mouseEnter(getByText(t("helpcenter")).closest("button")!);
+    fireEvent.click(getByText(t("about_scriptcat")).closest('[role="menuitem"]')!);
+    expect(getByText("/settings?section=about")).toBeInTheDocument();
   });
 });
 

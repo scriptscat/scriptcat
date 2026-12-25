@@ -100,5 +100,10 @@
   "s3_access_key_id": "Erişim Anahtarı Kimliği",
   "s3_secret_access_key": "Gizli Erişim Anahtarı",
   "s3_custom_endpoint": "Özel Uç Nokta (İsteğe Bağlı)",
-  "cancel": "İptal"
+  "cancel": "İptal",
+  "sponsor_tag": "Sponsor",
+  "sponsor_hide": "Gizle",
+  "sponsor_hide_label": "Sponsoru gizle",
+  "sponsor_hidden": "Gizlendi. “Ayarlar › Arayüz” bölümünden yeniden açabilirsiniz",
+  "about_scriptcat": "ScriptCat Hakkında"
 }

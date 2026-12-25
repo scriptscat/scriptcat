@@ -10,6 +10,7 @@ import type { ScriptTemplateOverrides } from "@App/pkg/utils/script_template";
 import { BrowserType, getBrowserType, getBrowserVersion, toCamelCase } from "../utils/utils";
 import EventEmitter from "eventemitter3";
 import { STORAGE_LOCAL_KEYS } from "./consts";
+import { EMPTY_SPONSORS, type SponsorData } from "../sponsors";
 
 export const SystemConfigChange = "systemConfigChange";
 
@@ -684,6 +685,23 @@ export class SystemConfig {
       isRead: false,
       version: ExtVersion,
     });
+  }
+
+  setSponsors(data: SponsorData) {
+    this._set("sponsors", data);
+  }
+
+  getSponsors() {
+    return this._get<SponsorData>("sponsors", EMPTY_SPONSORS);
+  }
+
+  // 侧栏与弹窗的赞助商展示，用户可以隐藏；欢迎弹窗和关于页不受影响
+  setShowSponsor(show: boolean) {
+    this._set("show_sponsor", show);
+  }
+
+  getShowSponsor() {
+    return this._get<boolean>("show_sponsor", true);
   }
 
   setEnableScript(enable: boolean) {

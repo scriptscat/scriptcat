@@ -178,5 +178,19 @@
   "sync_state_attention_desc": "{{conflict}} Skript(e) wurden bei der Synchronisierung durch Konflikte pausiert. Prüfen Sie das Protokoll.",
   "sync_state_overwrite_info": "{{overwrite}} Skript(e) bei der letzten Synchronisierung überschrieben. Details finden Sie im Protokoll.",
   "sync_state_error": "Synchronisierung fehlgeschlagen, pausiert",
-  "sync_state_failed_desc": "{{failed}} Skript(e) konnten nicht synchronisiert werden. Details finden Sie im Protokoll."
+  "sync_state_failed_desc": "{{failed}} Skript(e) konnten nicht synchronisiert werden. Details finden Sie im Protokoll.",
+  "about": "Über",
+  "about_desc": "Version, Links und Sponsoren",
+  "about_changelog": "Änderungsprotokoll",
+  "about_website": "Website",
+  "about_feedback": "Problem melden",
+  "about_license": "{{license}}-Lizenz",
+  "about_sponsors": "Sponsoren",
+  "about_sponsors_privacy": "Sponsoren erhalten keine Daten über Ihr Surfverhalten oder Ihre Skripte",
+  "about_expand_sponsors": "Alle {{total}} anzeigen",
+  "about_support": "ScriptCat ist kostenlos und Open Source. Ihre Unterstützung sichert die weitere Pflege",
+  "about_become_sponsor": "Sponsor werden",
+  "about_donate": "Spenden",
+  "show_sponsor": "Sponsoren in Seitenleiste und Popup anzeigen",
+  "show_sponsor_desc": "Wenn ausgeschaltet, erscheinen in Seitenleiste und Popup keine Sponsoren mehr. „Über“ ist davon nicht betroffen"
 }

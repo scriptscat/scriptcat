@@ -3,6 +3,7 @@ import { render, cleanup, screen, fireEvent, act } from "@testing-library/react"
 import { initTestLanguage } from "@Tests/initTestLanguage";
 import { t } from "@App/locales/locales";
 import { ExtVersion } from "@App/app/const";
+import { makeSponsor } from "@Tests/mocks/sponsors";
 
 // 警告区依赖 chrome.action / permissions，与本测试无关，置空以隔离
 vi.mock("./PopupWarnings", () => ({ default: () => null }));
@@ -69,6 +70,7 @@ function makeData(overrides: Record<string, any> = {}) {
     handleNotificationClick: vi.fn(),
     handleVersionClick: vi.fn(),
     handleMenuCheckUpdate: vi.fn(),
+    handleHideSponsor: vi.fn(),
     handleGetMoreScript: vi.fn(),
     handleSearch: vi.fn(),
     handleToggleExpand: vi.fn(),
@@ -797,5 +799,27 @@ describe("Popup 删除脚本的确认文案", () => {
     await openDeleteConfirm(trashEnabled);
 
     expect(screen.getByText(t("script:confirm_delete_script_content", { name: "Script A" }))).toBeInTheDocument();
+  });
+});
+
+describe("Popup 页脚赞助位", () => {
+  const latest = { notice: "", version: ExtVersion, isRead: true };
+
+  it("空闲时展示赞助商，点隐藏交给上层处理", () => {
+    const handleHideSponsor = vi.fn();
+    mockData = makeData({ checkUpdate: latest, sponsor: makeSponsor("Alpha"), handleHideSponsor });
+    render(<App />);
+    expect(screen.getByRole("link", { name: /Alpha/ })).toHaveTextContent("赞助");
+    fireEvent.click(screen.getByRole("button", { name: "隐藏赞助商" }));
+    expect(handleHideSponsor).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["有新版本", { checkUpdate: { ...latest, version: "999.0.0" } }],
+    ["正在检查更新", { checkUpdate: latest, checkUpdateStatus: 1 }],
+  ])("%s 时让位给版本信息", (_, overrides) => {
+    mockData = makeData({ ...overrides, sponsor: makeSponsor("Alpha") });
+    render(<App />);
+    expect(screen.queryByText("Alpha")).not.toBeInTheDocument();
   });
 });

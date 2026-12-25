@@ -29,5 +29,6 @@
   "demo_normal_name": "範例腳本",
   "demo_normal_desc": "這是一個用於示範的範例腳本",
   "demo_background_name": "範例後台腳本",
-  "demo_background_desc": "這是一個用於示範的後台腳本"
+  "demo_background_desc": "這是一個用於示範的後台腳本",
+  "welcome_sponsors": "感謝以下贊助商支持腳本貓"
 }

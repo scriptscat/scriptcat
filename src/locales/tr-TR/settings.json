@@ -178,5 +178,19 @@
   "sync_state_attention_desc": "Eşitleme sırasında {{conflict}} betik çakışma nedeniyle duraklatıldı. Günlükleri inceleyin.",
   "sync_state_overwrite_info": "Son eşitlemede {{overwrite}} betiğin üzerine yazıldı. Ayrıntılar için günlükleri açın.",
   "sync_state_error": "Eşitleme başarısız, duraklatıldı",
-  "sync_state_failed_desc": "{{failed}} betik eşitlenemedi. Ayrıntılar için günlükleri açın."
+  "sync_state_failed_desc": "{{failed}} betik eşitlenemedi. Ayrıntılar için günlükleri açın.",
+  "about": "Hakkında",
+  "about_desc": "Sürüm, bağlantılar ve sponsorlar",
+  "about_changelog": "Değişiklik günlüğü",
+  "about_website": "Web sitesi",
+  "about_feedback": "Sorun bildir",
+  "about_license": "{{license}} Lisansı",
+  "about_sponsors": "Sponsorlar",
+  "about_sponsors_privacy": "Sponsorlar gezinme veya betik verilerinizin hiçbirini almaz",
+  "about_expand_sponsors": "Tümünü göster ({{total}})",
+  "about_support": "ScriptCat ücretsiz ve açık kaynaklıdır. Desteğiniz projenin sürdürülmesine yardımcı olur",
+  "about_become_sponsor": "Sponsor ol",
+  "about_donate": "Bağış yap",
+  "show_sponsor": "Sponsorları kenar çubuğunda ve açılır pencerede göster",
+  "show_sponsor_desc": "Kapatıldığında kenar çubuğunda ve açılır pencerede sponsor gösterilmez. “Hakkında” bölümü etkilenmez"
 }

@@ -100,5 +100,10 @@
   "s3_access_key_id": "Zugriffs-Schlüssel-ID",
   "s3_secret_access_key": "Geheimer Zugriffsschlüssel",
   "s3_custom_endpoint": "Benutzerdefinierter Endpunkt (optional)",
-  "cancel": "Abbrechen"
+  "cancel": "Abbrechen",
+  "sponsor_tag": "Sponsor",
+  "sponsor_hide": "Ausblenden",
+  "sponsor_hide_label": "Sponsor ausblenden",
+  "sponsor_hidden": "Ausgeblendet. Unter „Einstellungen › Benutzeroberfläche“ wieder einschaltbar",
+  "about_scriptcat": "Über ScriptCat"
 }

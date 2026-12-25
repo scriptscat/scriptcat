@@ -178,5 +178,19 @@
   "sync_state_attention_desc": "{{conflict}} script sospesi per conflitti durante la sincronizzazione. Apri i log per verificare.",
   "sync_state_overwrite_info": "{{overwrite}} script sovrascritti durante l'ultima sincronizzazione. Consulta i log per i dettagli.",
   "sync_state_error": "Sincronizzazione non riuscita, in pausa",
-  "sync_state_failed_desc": "Sincronizzazione non riuscita per {{failed}} script. Apri i log per i dettagli."
+  "sync_state_failed_desc": "Sincronizzazione non riuscita per {{failed}} script. Apri i log per i dettagli.",
+  "about": "Informazioni",
+  "about_desc": "Versione, link e sponsor",
+  "about_changelog": "Registro delle modifiche",
+  "about_website": "Sito web",
+  "about_feedback": "Segnala un problema",
+  "about_license": "Licenza {{license}}",
+  "about_sponsors": "Sponsor",
+  "about_sponsors_privacy": "Gli sponsor non ricevono alcun dato di navigazione o sugli script",
+  "about_expand_sponsors": "Mostra tutti ({{total}})",
+  "about_support": "ScriptCat è gratuito e open source. Il tuo sostegno aiuta a mantenerlo",
+  "about_become_sponsor": "Diventa sponsor",
+  "about_donate": "Dona",
+  "show_sponsor": "Mostra gli sponsor nella barra laterale e nel popup",
+  "show_sponsor_desc": "Se disattivato, la barra laterale e il popup non mostrano più sponsor. “Informazioni” non cambia"
 }

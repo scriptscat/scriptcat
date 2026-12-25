@@ -100,5 +100,10 @@
   "s3_access_key_id": "معرّف مفتاح الوصول",
   "s3_secret_access_key": "المفتاح السري للوصول",
   "s3_custom_endpoint": "نقطة نهاية مخصصة (اختياري)",
-  "cancel": "إلغاء"
+  "cancel": "إلغاء",
+  "sponsor_tag": "راعٍ",
+  "sponsor_hide": "إخفاء",
+  "sponsor_hide_label": "إخفاء الراعي",
+  "sponsor_hidden": "تم الإخفاء. يمكنك إعادة تفعيله من «الإعدادات › الواجهة»",
+  "about_scriptcat": "حول ScriptCat"
 }
