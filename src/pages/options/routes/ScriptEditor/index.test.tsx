@@ -128,16 +128,19 @@ vi.mock("./EditorToolbar", () => ({
     onPreloadSubView,
     onSubView,
     saveState,
+    storageUnsaved,
   }: {
     onPreloadSubView: (view: "storage") => void;
     onSubView: (view: "code" | "storage") => void;
     saveState: string;
+    storageUnsaved: boolean;
   }) => (
     <>
       <button data-testid="preload-storage" onPointerEnter={() => onPreloadSubView("storage")} />
       <button data-testid="view-storage" onClick={() => onSubView("storage")} />
       <button data-testid="view-code" onClick={() => onSubView("code")} />
       <span data-testid="save-state">{saveState}</span>
+      {storageUnsaved && <span data-testid="storage-unsaved" />}
     </>
   ),
 }));
@@ -149,17 +152,29 @@ vi.mock("./tabs/SettingsPane", () => ({
   preloadSettingsPane,
   usePreloadSettingsPane,
 }));
-vi.mock("./tabs/StoragePane", () => ({
-  default: ({ uuid, onDirtyChange }: { uuid: string; onDirtyChange: (dirty: boolean) => void }) => (
-    <>
-      <textarea aria-label="storage-editor" />
-      <button data-testid={`storage-edit-${uuid}`} onClick={() => onDirtyChange(true)} />
-    </>
-  ),
-  invalidateStoragePane,
-  preloadStoragePane,
-  usePreloadStoragePane,
-}));
+vi.mock("./tabs/StoragePane", async () => {
+  const { useEffect } = await import("react");
+  return {
+    default: function StoragePaneMock({
+      uuid,
+      onDirtyChange,
+    }: {
+      uuid: string;
+      onDirtyChange: (dirty: boolean) => void;
+    }) {
+      useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
+      return (
+        <>
+          <textarea aria-label="storage-editor" />
+          <button data-testid={`storage-edit-${uuid}`} onClick={() => onDirtyChange(true)} />
+        </>
+      );
+    },
+    invalidateStoragePane,
+    preloadStoragePane,
+    usePreloadStoragePane,
+  };
+});
 vi.mock("@App/pages/components/ui/alert-dialog", () => ({
   AlertDialog: ({ children }: { children: React.ReactNode }) => children,
   AlertDialogAction: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
@@ -440,6 +455,19 @@ describe("ScriptEditor 储存批量编辑未保存", () => {
     expect(await screen.findByText("editor:storage_unsaved_confirm")).toBeInTheDocument();
     await act(async () => fireEvent.click(screen.getByText("editor:cancel")));
     expect(emptyScript).not.toHaveBeenCalled();
+  });
+
+  it("编辑期间告知工具栏，放弃修改后撤下", async () => {
+    renderEditor();
+    await screen.findByTestId("tab-u1");
+    expect(screen.queryByTestId("storage-unsaved")).toBeNull();
+    await editStorage();
+    expect(screen.getByTestId("storage-unsaved")).toBeInTheDocument();
+    expect(screen.getByTestId("save-state")).toHaveTextContent("saved");
+
+    fireEvent.click(screen.getByTestId("view-code"));
+    await act(async () => fireEvent.click(await screen.findByText("editor:discard_changes")));
+    expect(screen.queryByTestId("storage-unsaved")).toBeNull();
   });
 
   it("关闭该标签页前应确认", async () => {

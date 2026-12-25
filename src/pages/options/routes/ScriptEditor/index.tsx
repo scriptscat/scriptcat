@@ -661,6 +661,7 @@ export default function ScriptEditor() {
               hasActive={!!activeTab}
               canRun={canRun}
               saveState={saveState}
+              storageUnsaved={storageDirty}
               scriptListCollapsed={scriptListCollapsed}
               onSave={handleSaveActive}
               onSaveAs={handleSaveAsActive}

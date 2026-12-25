@@ -319,6 +319,18 @@ describe("EditorToolbar 保存按钮", () => {
     expect(getByTestId("editor-save")).toBeDisabled();
   });
 
+  it("代码已保存但储存有未保存内容时不显示已保存，按钮只管代码所以仍禁用", () => {
+    const { getByTestId } = render(<EditorToolbar {...baseProps()} saveState="saved" storageUnsaved />);
+    expect(getByTestId("editor-save-state")).toHaveTextContent(/^储存未保存$/);
+    expect(getByTestId("editor-save")).toBeDisabled();
+  });
+
+  it("代码和储存都有未保存内容时以代码为准，按钮可用", () => {
+    const { getByTestId } = render(<EditorToolbar {...baseProps()} saveState="unsaved" storageUnsaved />);
+    expect(getByTestId("editor-save-state")).toHaveTextContent(/^未保存$/);
+    expect(getByTestId("editor-save")).toBeEnabled();
+  });
+
   it("保存进行中禁用按钮，避免重复提交", () => {
     const { getByTestId } = render(<EditorToolbar {...baseProps()} saveState="saving" />);
     expect(getByTestId("editor-save")).toBeDisabled();

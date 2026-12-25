@@ -17,6 +17,8 @@ export interface EditorToolbarProps {
   hasActive: boolean;
   canRun: boolean;
   saveState: EditorSaveState;
+  /** 储存批量编辑有未保存内容；它由储存页自己的按钮保存，与这里的保存按钮无关 */
+  storageUnsaved?: boolean;
   onSave: () => void;
   onSaveAs: () => void;
   onRun: () => void;
@@ -34,6 +36,7 @@ function EditorToolbar(props: EditorToolbarProps) {
     hasActive,
     canRun,
     saveState,
+    storageUnsaved,
     onSave,
     onSaveAs,
     onRun,
@@ -107,7 +110,11 @@ function EditorToolbar(props: EditorToolbarProps) {
             data-testid="editor-save-state"
             className="text-xs text-muted-foreground @max-[640px]/editor-toolbar:sr-only"
           >
-            {saveState === "saved" ? t("editor:saved") : t("editor:unsaved")}
+            {saveState !== "saved"
+              ? t("editor:unsaved")
+              : storageUnsaved
+                ? t("editor:storage_unsaved")
+                : t("editor:saved")}
           </span>
         )}
         <Button
