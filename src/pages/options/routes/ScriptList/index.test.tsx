@@ -73,7 +73,7 @@ vi.mock("@App/pages/components/ui/toast", () => ({
 }));
 
 // 用轻量替身替换重型子组件：暴露一个触发删除的按钮，调用容器传入的 handleDelete
-const testScript = { uuid: "u1", name: "TestScript", metadata: {} };
+const testScript = { uuid: "u1", name: "TestScript", metadata: {} } as unknown as ScriptLoading;
 vi.mock("./ScriptTable", () => ({
   default: (props: {
     leading?: ReactNode;
@@ -204,11 +204,43 @@ describe("脚本列表删除接口调用", () => {
   });
 
   it("批量删除按选中的 uuid 调用删除接口", async () => {
+    mockScriptData.scriptList = [testScript];
     render(<ScriptList />, { wrapper: MemoryRouter });
     fireEvent.click(screen.getByText("trigger-select")); // 选中 1 项
     fireEvent.click(screen.getByText("trigger-batch-delete"));
 
     expect(requestDeleteScripts).toHaveBeenCalledWith(["u1"]);
+  });
+
+  it("删除成功后移出选择，下一次批量删除不再带上已删除的脚本", async () => {
+    mockScriptData.scriptList = [testScript, { ...testScript, uuid: "u2" }];
+    render(<ScriptList />, { wrapper: MemoryRouter });
+    fireEvent.click(screen.getByText("trigger-select"));
+    await act(async () => fireEvent.click(screen.getByText("trigger-batch-delete")));
+    vi.mocked(requestDeleteScripts).mockClear();
+
+    fireEvent.click(screen.getByText("trigger-batch-delete"));
+    expect(requestDeleteScripts).not.toHaveBeenCalled();
+  });
+
+  it("删除失败时保留选择，可直接重试", async () => {
+    mockScriptData.scriptList = [testScript];
+    vi.mocked(requestDeleteScripts).mockRejectedValueOnce(new Error("boom"));
+    render(<ScriptList />, { wrapper: MemoryRouter });
+    fireEvent.click(screen.getByText("trigger-select"));
+    await act(async () => fireEvent.click(screen.getByText("trigger-batch-delete")));
+    fireEvent.click(screen.getByText("trigger-batch-delete"));
+    expect(requestDeleteScripts).toHaveBeenCalledTimes(2);
+  });
+
+  it("选中的脚本在别处被删除后，批量操作不再作用于它", () => {
+    mockScriptData.scriptList = [testScript];
+    const view = render(<ScriptList />, { wrapper: MemoryRouter });
+    fireEvent.click(screen.getByText("trigger-select"));
+    mockScriptData.scriptList = [];
+    view.rerender(<ScriptList />);
+    fireEvent.click(screen.getByText("trigger-batch-delete"));
+    expect(requestDeleteScripts).not.toHaveBeenCalled();
   });
 
   it("未选中任何脚本时批量删除不调用删除接口", () => {

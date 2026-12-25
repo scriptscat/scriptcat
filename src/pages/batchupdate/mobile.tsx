@@ -20,6 +20,7 @@ import {
   RiskBadge,
   RowStatus,
   RowWorkingBar,
+  retryFailedAction,
   rowPhaseClass,
   SelectAllCheckbox,
   SelectAllLabel,
@@ -127,7 +128,7 @@ function MobileCard({
 }) {
   const { t } = useTranslation();
   const dim = item.enabled ? "" : "opacity-55";
-  const primaryAction = () => (ignoredCard ? onRestore?.(item) : onUpdate?.(item));
+  const retry = () => retryFailedAction(item, state, !!ignoredCard, { onUpdate, onIgnore, onRestore });
   return (
     <Surface
       data-testid={ignoredCard ? "ignored-update-card" : "update-card"}
@@ -163,7 +164,7 @@ function MobileCard({
           <SourceCell source={item.source} />
         </span>
         <div className="flex-1" />
-        <RowStatus item={item} state={state} onRetry={primaryAction}>
+        <RowStatus item={item} state={state} onRetry={retry}>
           {ignoredCard ? (
             <button
               type="button"

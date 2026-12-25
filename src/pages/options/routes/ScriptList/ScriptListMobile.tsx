@@ -6,6 +6,7 @@ import { useSystemConfig } from "@App/pages/options/hooks/useSystemConfig";
 import { MobileBatchBar, MobileBatchBarButton, MobileSelectionHeader } from "@App/pages/components/ui/mobile-list";
 import type { ScriptLoading } from "@App/pages/store/features/script";
 import type { SearchFilterRequest } from "./SearchFilter";
+import { summarizeSelection } from "./selection";
 import type { FilterBarProps } from "./FilterBar";
 import FilterBar from "./FilterBar";
 import { MobileSearchBar } from "./MobileSearchBar";
@@ -102,7 +103,12 @@ function ScriptListMobile({
       <div className="flex flex-col h-full">
         <MobileSelectionHeader
           selectedCount={selectedUuids.size}
-          allSelected={scriptList.length > 0 && selectedUuids.size === scriptList.length}
+          allSelected={
+            summarizeSelection(
+              scriptList.map((s) => s.uuid),
+              selectedUuids
+            ).allSelected
+          }
           onCancel={exitSelection}
           onToggleSelectAll={toggleSelectAll}
         />
@@ -197,7 +203,11 @@ function ScriptListMobile({
         )}
       </div>
       {isTrash ? (
-        <TrashListMobile keyword={trashSearchRequest.keyword} onCountChange={setTrashCount} />
+        <TrashListMobile
+          keyword={trashSearchRequest.keyword}
+          onClearKeyword={() => setTrashSearchRequest((prev) => ({ ...prev, keyword: "" }))}
+          onCountChange={setTrashCount}
+        />
       ) : (
         <>
           <FilterBar

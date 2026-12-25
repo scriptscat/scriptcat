@@ -99,6 +99,8 @@ describe("新建脚本模板设置", () => {
     set.mockClear();
 
     fireEvent.click(screen.getByText("Restore Default Values"));
+    expect(set).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByTestId("popconfirm-confirm"));
 
     expect(set).toHaveBeenCalledWith("script_templates", {});
     expect(await screen.findByTestId("script_template_editor")).toHaveValue(DEFAULT_SCRIPT_TEMPLATES.normal);
@@ -116,5 +118,19 @@ describe("新建脚本模板设置", () => {
     expect(set).toHaveBeenCalledWith("script_templates", {
       crontab: DEFAULT_SCRIPT_TEMPLATES.crontab.replace("* * once * *", "0 8 * * *"),
     });
+  });
+
+  it("未通过校验的草稿在切换类型再切回后仍在，错误说明也仍在", async () => {
+    render(<ScriptTemplateSettings />);
+    const invalid = DEFAULT_SCRIPT_TEMPLATES.normal.replace("// @grant        none", "// @crontab * * once * *");
+    await editTemplate(invalid);
+
+    switchType("Scheduled Script");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("script_template_editor")).toHaveValue(DEFAULT_SCRIPT_TEMPLATES.crontab);
+
+    switchType("User Script");
+    expect(screen.getByTestId("script_template_editor")).toHaveValue(invalid);
+    expect(screen.getByRole("alert")).toHaveTextContent("@crontab");
   });
 });

@@ -528,10 +528,13 @@ describe("批量更新 忽略的行内状态", () => {
     );
   });
 
-  it("忽略失败后点重试重放的是忽略，而不是改成安装", () => {
+  it.each([
+    ["桌面端", renderDesktop],
+    ["移动端", renderMobile],
+  ])("%s忽略失败后点重试重放的是忽略，而不是改成安装", (_name, renderView) => {
     const onIgnore = vi.fn();
     const onUpdate = vi.fn();
-    renderDesktop({
+    renderView({
       updates: [mkItem()],
       rowStates: { u1: { phase: "fail", kind: "ignore", error: "boom" } },
       onIgnore,

@@ -576,6 +576,18 @@ const COL = {
   action: "w-[180px] shrink-0",
 };
 
+/** 重试要重放失败的那个动作本身（桌面行与移动卡片共用），忽略失败后再点「重试」不该改成安装 */
+export function retryFailedAction(
+  item: UpdateItem,
+  state: RowState | undefined,
+  ignored: boolean,
+  actions: Partial<Record<"onUpdate" | "onIgnore" | "onRestore", (item: UpdateItem) => void>>
+) {
+  if (state?.kind === "ignore") actions.onIgnore?.(item);
+  else if (ignored) actions.onRestore?.(item);
+  else actions.onUpdate?.(item);
+}
+
 /** 桌面端单行（待更新或已忽略） */
 function DesktopRow({
   item,
@@ -604,9 +616,7 @@ function DesktopRow({
 }) {
   const { t } = useTranslation();
   const dim = item.enabled ? "" : "opacity-55";
-  // 重试要重放失败的那个动作本身，忽略失败后再点「重试」不该改成安装
-  const primaryAction = () =>
-    state?.kind === "ignore" ? onIgnore?.(item) : ignoredRow ? onRestore?.(item) : onUpdate?.(item);
+  const retry = () => retryFailedAction(item, state, !!ignoredRow, { onUpdate, onIgnore, onRestore });
   return (
     <div
       className={cn(
@@ -641,7 +651,7 @@ function DesktopRow({
         {item.withNewConnect && <ConnectBadge newConnects={item.newConnects} />}
       </div>
       <div className={cn(COL.action, "flex items-center justify-end gap-2")}>
-        <RowStatus item={item} state={state} onRetry={primaryAction}>
+        <RowStatus item={item} state={state} onRetry={retry}>
           {ignoredRow ? (
             <LinkAction label={t("install:updatepage.restore")} onClick={() => onRestore?.(item)} />
           ) : (
