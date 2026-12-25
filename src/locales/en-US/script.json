@@ -21,6 +21,7 @@
   "source_script_link": "Script Link",
   "confirm_delete_scripts_content": "Are you sure you want to delete the selected {{count}} scripts? This action cannot be undone.",
   "confirm_delete_script_content": "Are you sure you want to delete the script \"{{name}}\"? This action cannot be undone.",
+  "confirm_trash_script_content": "Are you sure you want to delete the script \"{{name}}\"? It will be moved to Trash, where you can restore it.",
   "delete_failed": "Deletion Failed",
   "checking_for_updates": "Checking for updates...",
   "batch_check_update_checking": "Checking {{count}} scripts for updates…",

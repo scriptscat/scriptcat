@@ -762,3 +762,40 @@ describe("Popup 反馈问题链接", () => {
     expect(url.searchParams.get("browser")).toBe("Windows 11 + Chrome 143.0.7499.96 (arm64)");
   });
 });
+
+describe("Popup 删除脚本的确认文案", () => {
+  const openDeleteConfirm = async (trashEnabled: boolean | undefined) => {
+    const script = makeScriptMenu();
+    const handleDeleteScript = vi.fn();
+    mockData = makeData({
+      scriptList: [script],
+      allScripts: [script],
+      fullScriptCount: 1,
+      enabledScriptCount: 1,
+      trashEnabled,
+      handleDeleteScript,
+    });
+    render(<App />);
+    fireEvent.click(screen.getByText("Script A").closest("button")!);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: t("delete") }));
+    });
+    return handleDeleteScript;
+  };
+
+  it("回收站开启时说明脚本会移入回收站、可以还原，不再称无法撤销", async () => {
+    await openDeleteConfirm(true);
+
+    expect(screen.getByText(t("script:confirm_trash_script_content", { name: "Script A" }))).toBeInTheDocument();
+    expect(screen.queryByText(t("script:confirm_delete_script_content", { name: "Script A" }))).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["回收站关闭", false],
+    ["回收站开关尚未读到", undefined],
+  ])("%s时仍提示无法撤销", async (_label, trashEnabled) => {
+    await openDeleteConfirm(trashEnabled);
+
+    expect(screen.getByText(t("script:confirm_delete_script_content", { name: "Script A" }))).toBeInTheDocument();
+  });
+});

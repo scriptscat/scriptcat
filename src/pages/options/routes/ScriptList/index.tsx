@@ -12,7 +12,6 @@ import {
 } from "@App/app/repo/scripts";
 import {
   requestDeleteScripts,
-  requestRestoreScripts,
   requestEnableScript,
   requestRunScript,
   requestStopScript,
@@ -30,6 +29,7 @@ import ScriptTable from "./ScriptTable";
 import type { ScriptTableProps } from "./ScriptTable";
 import { SearchFilter, type SearchFilterRequest } from "./SearchFilter";
 import { type TSelectFilter, useScriptDataManagement, useScriptFilters, useTrashCount } from "./hooks";
+import { notifyMovedToTrash } from "./notifyMovedToTrash";
 import type { FilterBarProps } from "./FilterBar";
 import type { BatchActionsBarProps } from "./BatchActionsBar";
 import { useIsMobile } from "@App/pages/components/use-is-mobile";
@@ -115,6 +115,8 @@ export default function ScriptList() {
   const isMobile = useIsMobile();
   const { stats, filterItems } = useScriptFilters(scriptList, selectedFilters, searchRequest);
   const [filterScriptList, setFilterScriptList] = useState<ScriptLoading[]>([]);
+  // 首次过滤完成前列表是空的，但那不是「没有匹配」
+  const [filterReady, setFilterReady] = useState(false);
   const [activeTab, setActiveTab] = useState<"installed" | "trash">("installed");
 
   const demoActive = useOnboardingDemoActive();
@@ -222,26 +224,7 @@ export default function ScriptList() {
           notify.success(t("delete_success"), { description: firstName });
           return;
         }
-        const undo = async () => {
-          try {
-            const ret = await requestRestoreScripts(uuids);
-            if (ret?.restored.length) {
-              // 还原会广播 installScript，列表经 hooks 的订阅自动刷新，无需手动 reload
-              notify.success(t("script:trash_undo_success"));
-            } else {
-              notify.error(t("script:trash_undo_failed"));
-            }
-          } catch {
-            notify.error(t("script:trash_undo_failed"));
-          }
-        };
-        notify.success(
-          uuids.length === 1 ? t("script:trash_moved_single") : t("script:trash_moved_batch", { count: uuids.length }),
-          {
-            description: firstName,
-            action: { label: t("script:trash_undo"), onClick: () => void undo() },
-          }
-        );
+        notifyMovedToTrash(t, uuids, firstName);
       } catch (e) {
         updateScripts(uuids, { actionLoading: false });
         notify.error(`${t("script:delete_failed")}: ${e}`);
@@ -383,18 +366,25 @@ export default function ScriptList() {
       return true;
     });
 
-    // 统一走 requestFilterResult 的异步回调里 setState：无关键字时它会清空缓存并立即 resolve，
-    // 有关键字时再按命中结果过滤。避免在 effect 体内同步 setState 触发级联渲染。
-    const hasKeyword = Boolean(searchRequest.keyword);
+    // 统一在异步回调里 setState（无关键字时立即 resolve），避免在 effect 体内同步 setState 触发级联渲染。
     let alive = true;
-    void SearchFilter.requestFilterResult(searchRequest).then(() => {
-      if (!alive) return;
-      setFilterScriptList(hasKeyword ? list.filter((s) => SearchFilter.checkByUUID(s.uuid)) : list);
-    });
+    const apply = (next: ScriptLoading[]) => {
+      // 脚本还没加载完时只是提前发出查询，结果留给加载完的那一次用
+      if (!alive || loadingList) return;
+      setFilterScriptList(next);
+      setFilterReady(true);
+    };
+    SearchFilter.match(searchRequest).then(
+      (matches) => apply(list.filter((s) => matches(s.uuid))),
+      (e) => {
+        if (alive) notify.error(`${t("script:operation_failed")}: ${e instanceof Error ? e.message : e}`);
+        apply(list);
+      }
+    );
     return () => {
       alive = false;
     };
-  }, [scriptList, selectedFilters, stats, searchRequest]);
+  }, [scriptList, loadingList, selectedFilters, stats, searchRequest, t]);
 
   // 用户配置面板（桌面端 / 移动端共用）
   const userConfigDialog = userConfigScript?.config && (
@@ -474,7 +464,7 @@ export default function ScriptList() {
         <div className="flex flex-col h-full">
           <ScriptListMobile
             scriptList={displayScripts}
-            loadingList={loadingList}
+            loadingList={loadingList || !filterReady}
             updateScripts={updateScripts}
             handleDelete={handleDelete}
             handleRunStop={handleRunStop}
@@ -510,7 +500,7 @@ export default function ScriptList() {
           <MainContent
             leading={showTrashTab ? tabs : undefined}
             scriptList={displayScripts}
-            loadingList={loadingList}
+            loadingList={loadingList || !filterReady}
             updateScripts={updateScripts}
             handleDelete={handleDelete}
             handleRunStop={handleRunStop}

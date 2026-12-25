@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { t } from "@App/locales/locales";
 import { initTestLanguage } from "@Tests/initTestLanguage";
 import { renderWithRouterTooltip } from "@Tests/renderWithTooltip";
-import { requestDeleteScripts, scriptClient } from "@App/pages/store/features/script";
+import { requestDeleteScripts, requestFilterResult, scriptClient } from "@App/pages/store/features/script";
 import type { ScriptLoading } from "@App/pages/store/features/script";
 import { SCRIPT_RUN_STATUS_COMPLETE, SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_NORMAL } from "@App/app/repo/scripts";
 
@@ -77,6 +77,8 @@ const testScript = { uuid: "u1", name: "TestScript", metadata: {} } as unknown a
 vi.mock("./ScriptTable", () => ({
   default: (props: {
     leading?: ReactNode;
+    loadingList: boolean;
+    scriptList: { uuid: string }[];
     handleDelete: (s: unknown) => void;
     toggleSelect: (uuid: string) => void;
     onBatchDelete: () => void;
@@ -88,6 +90,9 @@ vi.mock("./ScriptTable", () => ({
   }) => (
     <>
       {props.leading}
+      <output data-testid="table-state">
+        {props.loadingList ? "loading" : props.scriptList.map((s) => s.uuid).join(",") || "empty"}
+      </output>
       <button onClick={() => props.handleDelete(testScript)}>{"trigger-delete"}</button>
       <button onClick={() => props.toggleSelect("u1")}>{"trigger-select"}</button>
       <button onClick={() => props.onBatchDelete()}>{"trigger-batch-delete"}</button>
@@ -106,7 +111,7 @@ vi.mock("@App/pages/components/use-is-mobile", () => ({ useIsMobile: () => false
 
 import ScriptList from "./index";
 import { invalidateUserConfig, preloadUserConfig } from "./preload";
-import { SCRIPT_LIST_PREFERENCES_KEY } from "./preferences";
+import { DEFAULT_SCRIPT_LIST_PREFERENCES, SCRIPT_LIST_PREFERENCES_KEY } from "./preferences";
 import { notify } from "@App/pages/components/ui/toast";
 
 beforeAll(() => initTestLanguage("zh-CN"));
@@ -127,6 +132,63 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   invalidateUserConfig();
+});
+
+describe("带着上次的搜索词打开列表", () => {
+  type Hits = Awaited<ReturnType<typeof requestFilterResult>>;
+  const scripts = ["u1", "u2"].map((uuid) => ({ uuid, name: uuid, metadata: {}, sort: 0 }) as unknown as ScriptLoading);
+  const hit = (uuid: string) => ({ uuid, code: true, name: true, auto: true });
+  const persistKeyword = (keyword: string) =>
+    localStorage.setItem(
+      SCRIPT_LIST_PREFERENCES_KEY,
+      JSON.stringify({ ...DEFAULT_SCRIPT_LIST_PREFERENCES, searchRequest: { keyword, type: "auto" } })
+    );
+  const state = () => screen.getByTestId("table-state").textContent;
+
+  it("搜索结果晚于脚本列表返回时，先显示加载中，再列出命中的脚本", async () => {
+    persistKeyword("夜间模式");
+    let respond!: (result: Hits) => void;
+    vi.mocked(requestFilterResult).mockReturnValue(new Promise((resolve) => (respond = resolve)));
+    mockScriptData.loadingList = true;
+    const { rerender } = render(<ScriptList />, { wrapper: MemoryRouter });
+
+    mockScriptData.loadingList = false;
+    mockScriptData.scriptList = scripts;
+    await act(async () => rerender(<ScriptList />));
+    expect(state()).toBe("loading");
+
+    await act(async () => respond([hit("u2")]));
+    expect(state()).toBe("u2");
+  });
+
+  it("前一个关键词的结果迟到时，不混入当前关键词的结果", async () => {
+    persistKeyword("旧词");
+    mockScriptData.scriptList = scripts;
+    let respondOld!: (result: Hits) => void;
+    vi.mocked(requestFilterResult).mockImplementation(({ value }) =>
+      value === "旧词" ? new Promise((resolve) => (respondOld = resolve)) : Promise.resolve([hit("u2")])
+    );
+    const { rerender } = render(<ScriptList />, { wrapper: MemoryRouter });
+    await act(async () => fireEvent.click(screen.getByText("trigger-search")));
+    expect(state()).toBe("u2");
+
+    await act(async () => respondOld([hit("u1")]));
+    // 列表数据刷新会按同一关键词重新过滤一次
+    mockScriptData.scriptList = [...scripts];
+    await act(async () => rerender(<ScriptList />));
+    expect(state()).toBe("u2");
+  });
+
+  it("搜索请求失败时说明失败并显示全部脚本，而不是说没有匹配", async () => {
+    persistKeyword("失败词");
+    mockScriptData.scriptList = scripts;
+    vi.mocked(requestFilterResult).mockRejectedValue(new Error("offline"));
+    render(<ScriptList />, { wrapper: MemoryRouter });
+    await act(async () => {});
+
+    expect(notify.error).toHaveBeenCalledWith(expect.stringContaining("offline"));
+    expect(state()).toBe("u1,u2");
+  });
 });
 
 // 二次确认已下沉到行内/批量栏的 Popconfirm（见 components.test / BatchActionsBar.test），

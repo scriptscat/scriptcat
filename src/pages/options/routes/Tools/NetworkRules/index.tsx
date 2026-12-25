@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ArrowLeft, CircleCheck, CircleSlash, Loader2, Minus, Network, Trash2 } from "lucide-react";
@@ -90,6 +90,11 @@ export default function NetworkRules({ client: injectedClient }: { client?: Netw
   const [matchTestOpen, setMatchTestOpen] = useState(false);
 
   const state = snapshot?.state;
+  // 提示里的按钮会在保存之后很久才被点到，写操作须以届时的 state 为准，否则 revision 必然冲突。
+  const stateRef = useRef(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
   const paused = state !== undefined && !state.masterEnabled;
   const applyErrored = snapshot?.apply.state === "error";
   const order = useMemo(() => pendingOrder ?? state?.order ?? [], [pendingOrder, state?.order]);
@@ -164,8 +169,8 @@ export default function NetworkRules({ client: injectedClient }: { client?: Netw
       run: (baseRevision: number) => Promise<NetworkRuleMutationResult>,
       failureText: string
     ): Promise<boolean> => {
-      if (!state) return false;
-      const baseRevision = state.revision;
+      if (!stateRef.current) return false;
+      const baseRevision = stateRef.current.revision;
       setBusy(key);
       try {
         return applyResult(await run(baseRevision));
@@ -183,7 +188,51 @@ export default function NetworkRules({ client: injectedClient }: { client?: Netw
         setBusy(undefined);
       }
     },
-    [state, applyResult, settleAmbiguous, setSnapshot, t]
+    [applyResult, settleAmbiguous, setSnapshot, t]
+  );
+
+  /**
+   * 保存后的提示。总开关关闭或规则本身停用时，浏览器里没有这条规则，既不能说「已生效」，
+   * 刷新页面也不会有变化；改为说明原因并给出让它生效的按钮。
+   */
+  const notifySaved = useCallback(
+    (conditions: NetworkRuleCondition[], masterEnabled: boolean, disabledRule?: NetworkRule) => {
+      const announce = (master: boolean, disabled?: NetworkRule) => {
+        if (!disabled && master) {
+          notifyApplied(t("tools:network_rules_rule_saved"), conditions);
+          return;
+        }
+        const failureText = t("tools:network_rules_storage_error");
+        const enableRule = (rule: NetworkRule) =>
+          void mutate(
+            rule.id,
+            (baseRevision) => client.setRulesEnabled({ baseRevision, ids: [rule.id], enabled: true }),
+            failureText
+          ).then((ok) => ok && announce(master));
+        const turnOnMaster = () =>
+          void mutate(
+            "master",
+            (baseRevision) => client.setMasterEnabled({ baseRevision, enabled: true }),
+            failureText
+          ).then((ok) => ok && announce(true));
+        notify.info(t("tools:network_rules_rule_saved_inactive"), {
+          description: disabled
+            ? t("tools:network_rules_inactive_rule_disabled")
+            : t("tools:network_rules_inactive_master_off"),
+          action: disabled
+            ? {
+                label: t("tools:network_rules_enable_saved_rule"),
+                onClick: () =>
+                  isAllSitesCondition(disabled.condition)
+                    ? setConfirmAllSites({ run: () => enableRule(disabled) })
+                    : enableRule(disabled),
+              }
+            : { label: t("tools:network_rules_turn_on_master"), onClick: turnOnMaster },
+        });
+      };
+      announce(masterEnabled, disabledRule);
+    },
+    [client, mutate, notifyApplied, t]
   );
 
   const persistOrder = useCallback(
@@ -197,12 +246,12 @@ export default function NetworkRules({ client: injectedClient }: { client?: Netw
       setPendingOrder(undefined);
       // 顺序即优先级，改一处会牵动全部规则，刷新范围取所有规则的条件。
       if (ok)
-        notifyApplied(
-          t("tools:network_rules_rule_saved"),
-          rules.map((rule) => rule.condition)
+        notifySaved(
+          rules.map((rule) => rule.condition),
+          !paused
         );
     },
-    [client, mutate, notifyApplied, rules, t]
+    [client, mutate, notifySaved, paused, rules, t]
   );
 
   const handleDragEnd = useCallback(
@@ -307,7 +356,10 @@ export default function NetworkRules({ client: injectedClient }: { client?: Netw
             condition: value.condition,
             action: value.action,
           });
-      if (applyResult(result)) notifyApplied(t("tools:network_rules_rule_saved"), [value.condition]);
+      if (applyResult(result)) {
+        const disabledRule = editingRule && !editingRule.enabled ? { ...editingRule, ...value } : undefined;
+        notifySaved([value.condition], result.state.masterEnabled, disabledRule);
+      }
       setSheetOpen(false);
       return true;
     } catch (error) {
@@ -334,6 +386,10 @@ export default function NetworkRules({ client: injectedClient }: { client?: Netw
     );
     if (!ok) return;
     clearSelection();
+    if (paused) {
+      notify.success(t("tools:network_rules_rule_deleted"));
+      return;
+    }
     notifyApplied(
       t("tools:network_rules_rule_deleted"),
       rules.map((rule) => rule.condition)

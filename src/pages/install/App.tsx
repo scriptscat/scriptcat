@@ -43,6 +43,7 @@ export default function App() {
     toggleWatch,
     install,
     close,
+    closeError,
     rejectExternalAccess,
     installSkill,
     cancelSkill,
@@ -57,7 +58,13 @@ export default function App() {
   const failure =
     outcome.phase === "failed"
       ? { message: outcome.message, onRetry: externalAccessFailure ? undefined : retryInstall }
-      : undefined;
+      : closeError
+        ? {
+            title: t("install:stop_check_update_failed"),
+            message: closeError,
+            onRetry: () => void close({ noMoreUpdates: true }),
+          }
+        : undefined;
 
   // 后台/定时脚本首次安装时,提示开启后台运行(对照 v1.4 checkBackgroundPrompt)
   const ready = state.status === "ready" ? state.view : null;

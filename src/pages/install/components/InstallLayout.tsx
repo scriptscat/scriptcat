@@ -16,6 +16,8 @@ export interface IdentitySlots {
 }
 
 export interface InstallFailure {
+  /** 失败的不是安装本身时使用的标题 */
+  title?: string;
   message: string;
   /** 不提供则失败条不出现重试入口(如外部接入请求失败) */
   onRetry?: () => void;
@@ -121,7 +123,9 @@ export function InstallLayout({
     setStickyMounted(false);
   }
   const errorBar = (inset: boolean) =>
-    failure && <InstallErrorBar message={failure.message} onRetry={failure.onRetry} inset={inset} />;
+    failure && (
+      <InstallErrorBar title={failure.title} message={failure.message} onRetry={failure.onRetry} inset={inset} />
+    );
 
   const slots: IdentitySlots | null = isMobile
     ? null

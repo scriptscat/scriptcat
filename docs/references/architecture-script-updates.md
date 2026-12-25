@@ -51,6 +51,9 @@
 记录可以包含 `checkUpdate: true` 的候选快照、预取代码、目标元数据等，也可以只包含 UUID 和 `checkUpdate: false` 的标记。
 记录的 `checkUpdate` 是检查结果标记，不是脚本自身的更新资格配置。
 空缓存、没有待更新项和已逐一验证所有脚本均为最新并非等价状态。
+`cacheFull.summary` 记录该次批量检查纳入的脚本数和每个失败的原因（含超时未完成的），随轻量记录传给页面；
+更新成功或本地对账移除条目时保留不变。更新页据此区分「还没有检查结果」「没有可检查的脚本」「检查失败」和「均为最新」，
+不从 `list` 的长度推断。
 
 `setCacheFull` 排序、保存完整记录，并同步生成 `deliveryTexts`：轻量版去掉实际新旧代码内容，
 保留页面列表需要的信息，由 `getBatchUpdateRecordLite` 分段传输、`assembleRecord` 拼装。
@@ -73,6 +76,7 @@
 - `openUpdatePageByUUID` 优先复用缓存的 `newCode`，缺失时按当前脚本地址在打开详情的操作中拉取代码。调用方区分
   `opened`（已打开安装页）、`silent`（已静默更新）和 `failed`，不能将“已打开”当作安装成功。
 - `useBatchUpdate` 负责共享页面状态。更新队列逐条发出 RPC，以按 UUID 返回的结果推进进度，不使用全局广播代表本页面的安装结果。
+  用户主动检查的完成提示要求记录的 `checktime` 已变化：检查中途出错时同样会广播结束，但没有新结果，由 RPC 回执提示失败。
   `onScriptUpdateCheck` 只通知全局检查状态及记录变化；更新操作进行中延后常规记录刷新，避免覆盖行级反馈。
   遇到记录失效时，现有页面对剩余队列自动重新检查一次，再按新记录调整队列；再次失效则中断并保留已完成结果。
 
@@ -134,8 +138,9 @@ Service Worker 负责真实检查、预取、完整缓存、适用性校验与�
 - `cacheFull` 以整批记录为单位，未实现逐脚本新鲜度和覆盖范围跟踪；`refreshPending` 目前调用全量
   `checkScriptUpdate({ checkType: "user" })`，没有检查这次调用的返回状态就读取记录。
   `loadRecord` 也会把缺失列表转为空数组。不能据此断言单条失效必须全量重查，或认为重查后的空列表一定代表脚本已是最新。
-- `checkUpdatesAvailable` 预置 `false` 并用 `Promise.allSettled` 隔离失败，`_checkScriptUpdate` 仅处理发现更新的结果，
-  预取代码失败可能得到空字符串。推算的检查地址回退到下载地址后，预取阶段仍可能再次请求该下载地址。
+- `summary.failures` 只有原因、没有对应脚本，页面无法只重查失败项；失败也不影响 `refreshPending` 的判断，
+  重查失败的待办仍会被当成不再需要更新而出队。预取代码失败可能得到空字符串。
+  推算的检查地址回退到下载地址后，预取阶段仍可能再次请求该下载地址。
   `checkUpdate: false`、缺失候选或记录的长度不能证明某个脚本已成功检查或是最新。
 - `reconcileInstalledScript` 仅覆盖经由 `installScript` 完成的本地安装对账（未涵盖删除、启停、排序或更新来源变更）；
   现有检查提交与 `UPDATE` 预检主要对比本地版本，详情入口按 UUID 取缓存代码。不能把它们当成已完整覆盖来源变更、
