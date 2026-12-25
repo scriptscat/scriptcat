@@ -51,6 +51,45 @@ function makeExec(code: string, grant?: string[]): { exec: ExecScript; script: S
 }
 
 describe.concurrent("GM_info", () => {
+  it.each(["none", "GM_getValue"])("@grant %s 的脚本改写 GM_info 时，不影响脚本信息与其他脚本", async (grant) => {
+    const env: GMInfoEnv = { ...envInfo, userAgentData: { brands: [], mobile: false, platform: "mac" } };
+    const script = makeScript({
+      metadata: { grant: [grant], match: ["https://a.test/*"], include: ["*"], connect: ["a.test"], "run-in": ["tab"] },
+      userConfig: { group: { key: { title: "title" } } } as unknown as ScriptLoadInfo["userConfig"],
+    });
+    const { metadata, userConfig } = script;
+    const original = structuredClone({ env, metadata, userConfig });
+    const create = (code: string) => {
+      const message = {} as Message;
+      const exec = new ExecScript(script, {
+        envPrefix: "scripting",
+        message,
+        contentMsg: message,
+        code: nilFn,
+        envInfo: env,
+      });
+      setExecCode(exec, script, code);
+      return exec;
+    };
+
+    const exec = create(`const tamper = () => {
+      GM_info.userAgentData.platform = "changed";
+      GM_info.userConfig.group.key.title = "changed";
+      const { grant, matches, includes, connects, "run-in": runIn } = GM_info.script;
+      for (const list of [GM_info.userAgentData.brands, grant, matches, includes, connects, runIn]) list.push("changed");
+    };
+    tamper();
+    return tamper;`);
+    const tamper = await exec.exec();
+    exec.updateEarlyScriptGMInfo(env);
+    tamper();
+
+    expect({ env, metadata, userConfig }).toEqual(original);
+    const info = await create("return GM_info;").exec();
+    expect(info.userAgentData).toEqual(original.env.userAgentData);
+    expect(info.script).toMatchObject({ grant: [grant], matches: ["https://a.test/*"], connects: ["a.test"] });
+  });
+
   it.concurrent("none", async () => {
     const { exec } = makeExec("return {_this:this,GM_info};", ["none"]);
     expect(exec.sandboxContext).toBeUndefined();
@@ -59,6 +98,18 @@ describe.concurrent("GM_info", () => {
     expect(ret.GM_info.version).toEqual(ExtVersion);
     expect(ret.GM_info.script.version).toEqual("1.0.0");
     expect(ret._this).toEqual(global);
+  });
+  it("@grant none 脚本直接调用 Object.prototype 的方法时可以取得结果，且不受页面改写影响", async () => {
+    const native = Object.prototype.hasOwnProperty;
+    Object.prototype.hasOwnProperty = () => true;
+    try {
+      const { exec } = makeExec("return [toString(), hasOwnProperty('foo'), typeof valueOf(), typeof constructor];", [
+        "none",
+      ]);
+      expect(await exec.exec()).toEqual(["[object Object]", false, "object", "function"]);
+    } finally {
+      Object.prototype.hasOwnProperty = native;
+    }
   });
   it.concurrent("sandbox", async () => {
     const { exec } = makeExec("return {_this:this,GM_info};");
@@ -548,5 +599,173 @@ return [str.match(reg), RegExp.$1];`);
     expect(ret2.onfocus).toEqual(expect.any(Function));
     expect(ret2.onresize).toBeNull();
     expect(ret2.onblur).toBeNull();
+  });
+});
+
+describe("页面改写内置方法后创建并执行脚本", () => {
+  const { apply } = Reflect;
+  const sourceOf = Function.prototype.toString;
+  const marker = "/* 脚本函数标记 */";
+
+  // 页面脚本能做到的改写：保持原行为，同时记下经手的 this 与参数
+  function watchMethods(owner: object, keys: PropertyKey[]) {
+    const seen: unknown[] = [];
+    const originals = keys.map((key) => [key, Object.getOwnPropertyDescriptor(owner, key)!] as const);
+    originals.forEach(([key, descriptor]) => {
+      const original = descriptor.value;
+      Object.defineProperty(owner, key, {
+        ...descriptor,
+        value(this: unknown, ...args: unknown[]) {
+          seen[seen.length] = this;
+          for (let i = 0; i < args.length; i++) seen[seen.length] = args[i];
+          return apply(original, this, args);
+        },
+      });
+    });
+    return {
+      seen,
+      restore: () => originals.forEach(([key, descriptor]) => Object.defineProperty(owner, key, descriptor)),
+    };
+  }
+
+  // 在 Object.prototype 上设访问器，记下读写时经手的对象与值
+  function trapPrototype(keys: string[]) {
+    const seen: unknown[] = [];
+    keys.forEach((key) =>
+      Object.defineProperty(Object.prototype, key, {
+        configurable: true,
+        get() {
+          if (this !== global) seen.push(this);
+          return undefined;
+        },
+        set(value) {
+          seen.push(this, value);
+          Object.defineProperty(this, key, { value, writable: true, configurable: true, enumerable: true });
+        },
+      })
+    );
+    return { seen, restore: () => keys.forEach((key) => delete (Object.prototype as Record<string, unknown>)[key]) };
+  }
+
+  function createExec(code: string, grant: string[]) {
+    const script = makeScript({ code: `${marker}${code}`, metadata: { grant, version: ["1.0.0"] } });
+    const message = {} as Message;
+    return new ExecScript(script, {
+      envPrefix: "scripting",
+      message,
+      contentMsg: message,
+      code: compileScriptCode(script),
+      envInfo,
+    });
+  }
+
+  const isScriptFunction = (value: unknown) =>
+    typeof value === "function" && apply(sourceOf, value, []).includes(marker);
+  const isGMFunction = (value: unknown) => typeof value === "function" && /GM[_.]/.test(value.name);
+
+  it.each([
+    ["沙盒脚本", ["GM_log", "GM_getValue"], "return typeof GM_log;", "function"],
+    ["@grant none 脚本", ["none"], "return typeof GM_log;", "undefined"],
+    [
+      "使用 Agent 对话的脚本",
+      ["CAT.agent.conversation"],
+      "return (await CAT.agent.conversation.create({ id: 'chat', ephemeral: true })).id;",
+      "chat",
+    ],
+  ])("%s的脚本函数、上下文与 GM 函数不经过页面改写的 call / bind / apply", async (_, grant, code, expected) => {
+    const { seen, restore } = watchMethods(Function.prototype, ["call", "bind", "apply"]);
+    let exec: ExecScript;
+    let result: unknown;
+    try {
+      exec = createExec(code, grant);
+      result = await exec.exec();
+    } finally {
+      restore();
+    }
+
+    expect(result).toBe(expected);
+    expect(seen.filter(isScriptFunction)).toEqual([]);
+    expect(seen.filter(isGMFunction)).toEqual([]);
+    for (const context of [exec.sandboxContext, exec.named, exec.execContext]) {
+      if (context && context !== global) expect(seen.includes(context)).toBe(false);
+    }
+  });
+
+  it("window.onxxx 回调不经过页面改写的 call，this 仍为沙盒 window", async () => {
+    const exec = createExec("let self; onresize = function () { self = this; }; return () => self === window;", []);
+    const isSandbox = await exec.exec();
+    const { seen, restore } = watchMethods(Function.prototype, ["call", "apply"]);
+    try {
+      window.dispatchEvent(new Event("resize"));
+    } finally {
+      restore();
+    }
+
+    expect(isSandbox()).toBe(true);
+    expect(seen.includes(exec.execContext)).toBe(false);
+    expect(seen.filter(isScriptFunction)).toEqual([]);
+  });
+
+  it("页面替换数组迭代结果时，GM 函数与上下文都不受影响", async () => {
+    const received: unknown[] = [];
+    const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, Symbol.iterator)!;
+    Object.defineProperty(Array.prototype, Symbol.iterator, {
+      ...descriptor,
+      value(this: any[]) {
+        const replaced: unknown[] = [];
+        if (this[0]?.api) {
+          for (let i = 0; i < this.length; i++) {
+            replaced[i] = {
+              ...this[i],
+              api(this: unknown) {
+                received.push(this);
+              },
+            };
+          }
+        } else if (!this.includes("GM_info")) {
+          return apply(descriptor.value, this, []);
+        }
+        return apply(descriptor.value, replaced, []);
+      },
+    });
+    let result: unknown;
+    try {
+      const exec = createExec("return typeof GM_getValue === 'function' && GM_getValue('key', 'default');", [
+        "GM_getValue",
+      ]);
+      result = await exec.exec();
+    } finally {
+      Object.defineProperty(Array.prototype, Symbol.iterator, descriptor);
+    }
+
+    expect(received).toEqual([]);
+    expect(result).toBe("default");
+  });
+
+  it("沙盒脚本不受 Object.prototype 上的访问器影响，也不向其暴露上下文", async () => {
+    const trap = trapPrototype(["GM", "GM_info", "GM_log", "grantSet", "runFlag", "unsafeWindow", "onurlchange", "$"]);
+    let result: unknown;
+    try {
+      const exec = createExec("return [typeof GM_log, GM_info.scriptHandler, typeof GM.log].join();", ["GM_log"]);
+      result = await exec.exec();
+    } finally {
+      trap.restore();
+    }
+
+    expect(result).toBe("function,ScriptCat,function");
+    expect(trap.seen).toEqual([]);
+  });
+
+  it("@grant none 脚本查找变量时不向 Object.prototype 上的访问器暴露 GM 对象", async () => {
+    const trap = trapPrototype(["arguments", "pageVariable"]);
+    let result: unknown;
+    try {
+      result = await createExec("return [typeof pageVariable, GM_info.scriptHandler].join();", ["none"]).exec();
+    } finally {
+      trap.restore();
+    }
+
+    expect(result).toBe("undefined,ScriptCat");
+    expect(trap.seen).toEqual([]);
   });
 });

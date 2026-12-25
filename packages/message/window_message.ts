@@ -7,9 +7,10 @@ import type {
   TMessage,
 } from "./types";
 import { uuidv4 } from "@App/pkg/utils/uuid";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "./event_emitter";
+import { notThenable } from "./not_thenable";
 
-const listenerMgr = new EventEmitter<string, any>(); // 单一管理器
+const listenerMgr = new EventEmitter(); // 单一管理器
 
 // 通过 window.postMessage/onmessage 实现通信
 
@@ -33,7 +34,7 @@ export type WindowMessageBody<T = any> = {
 };
 
 export class WindowMessage implements Message {
-  EE = new EventEmitter<string, any>();
+  EE = new EventEmitter();
 
   private readonly getTarget: () => Window;
 
@@ -153,21 +154,23 @@ export class WindowMessage implements Message {
 
 export class WindowMessageConnect implements MessageConnect {
   private readonly listenerId = `${uuidv4()}`; // 使用 uuidv4 确保唯一
-  private target: PostMessage | null;
+  // 页面能在 Promise 解析过程中取得连接对象，用私有字段避免其借 target 发送任意消息
+  #target: PostMessage | null;
   private isSelfDisconnected = false;
 
   constructor(
     private messageId: string,
-    EE: EventEmitter<string, any>,
+    EE: EventEmitter,
     target: PostMessage
   ) {
-    this.target = target; // 强引用
+    this.#target = target; // 强引用
+    notThenable(this);
     const handler = (msg: TMessage) => {
       listenerMgr.emit(`onMessage:${this.listenerId}`, msg);
     };
     const cleanup = () => {
-      if (this.target) {
-        this.target = null;
+      if (this.#target) {
+        this.#target = null;
         listenerMgr.removeAllListeners(`cleanup:${this.listenerId}`);
         EE.removeAllListeners("connectMessage:" + this.messageId); // 模拟 con.onMessage.removeListener
         EE.removeAllListeners("disconnect:" + this.messageId); // 模拟 con.onDisconnect.removeListener
@@ -182,7 +185,7 @@ export class WindowMessageConnect implements MessageConnect {
   }
 
   sendMessage(data: TMessage) {
-    if (!this.target) {
+    if (!this.#target) {
       console.error("Attempted to sendMessage on a disconnected Target.");
       // 無法 sendMessage 不应该屏蔽错误
       throw new Error("Attempted to sendMessage on a disconnected Target.");
@@ -192,11 +195,11 @@ export class WindowMessageConnect implements MessageConnect {
       type: "connectMessage",
       data,
     };
-    this.target.postMessage(body);
+    this.#target.postMessage(body);
   }
 
   onMessage(callback: (data: TMessage) => void) {
-    if (!this.target) {
+    if (!this.#target) {
       console.error("onMessage Invalid Target");
       // 無法監聽的話不应该屏蔽错误
       throw new Error("onMessage Invalid Target");
@@ -205,7 +208,7 @@ export class WindowMessageConnect implements MessageConnect {
   }
 
   disconnect(ignoreAlreadyDisconnected: boolean) {
-    if (!this.target) {
+    if (!this.#target) {
       if (ignoreAlreadyDisconnected) return;
       console.warn("Attempted to disconnect on a disconnected Target.");
       // 重复 disconnect() 不应该屏蔽错误
@@ -217,13 +220,13 @@ export class WindowMessageConnect implements MessageConnect {
       type: "disconnect",
       data: null,
     };
-    this.target.postMessage(body);
+    this.#target.postMessage(body);
     // Note: .disconnect() will NOT automatically trigger the 'cleanup' listener
     listenerMgr.emit(`cleanup:${this.listenerId}`);
   }
 
   onDisconnect(callback: (isSelfDisconnected: boolean) => void) {
-    if (!this.target) {
+    if (!this.#target) {
       console.error("onDisconnect Invalid Target");
       // 無法監聽的話不应该屏蔽错误
       throw new Error("onDisconnect Invalid Target");
@@ -237,7 +240,7 @@ export class WindowMessageConnect implements MessageConnect {
 // 所以service_worker与offscreen使用ServiceWorker的方式进行通信
 // 现在同时支持接收来自offscreen的请求(实现完整Message接口),使双向通道都走postMessage(结构化克隆,支持Blob)
 export class ServiceWorkerMessageSend implements Message {
-  EE = new EventEmitter<string, any>();
+  EE = new EventEmitter();
 
   private target: PostMessage | undefined = undefined;
 
@@ -336,7 +339,7 @@ export class ServiceWorkerMessageSend implements Message {
 // 注意: 扩展offscreen页面的navigator.serviceWorker.controller通常为null,
 // 需要通过navigator.serviceWorker.ready获取registration.active
 export class ServiceWorkerClientMessage implements Message {
-  EE = new EventEmitter<string, any>();
+  EE = new EventEmitter();
 
   private sw: ServiceWorker | null = null;
   private swReady: Promise<ServiceWorker>;

@@ -1,7 +1,7 @@
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 
 export default class MockTab {
-  hook = new EventEmitter<string, any>();
+  hook = new EventEmitter();
 
   query(queryInfo?: chrome.tabs.QueryInfo, callback?: (tabs: chrome.tabs.Tab[]) => void) {
     const mockTab = {

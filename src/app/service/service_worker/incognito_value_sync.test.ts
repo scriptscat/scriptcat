@@ -4,7 +4,7 @@ import { initTestEnv } from "@Tests/utils";
 import { MockMessage } from "@Packages/message/mock_message";
 import { MessageQueue } from "@Packages/message/message_queue";
 import { Server } from "@Packages/message/server";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import { encodeRValue, R_UNDEFINED } from "@App/pkg/utils/message_value";
 import type { ValueUpdateDataEncoded } from "../content/types";
 import { IncognitoValueSync } from "./incognito_value_sync";
@@ -54,7 +54,7 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
     );
     vi.spyOn(chrome.extension, "isAllowedIncognitoAccess").mockImplementation(async () => true);
     value = new ValueService(
-      new Server("test", new MockMessage(new EventEmitter<string, any>())).group("value"),
+      new Server("test", new MockMessage(new EventEmitter())).group("value"),
       new MessageQueue()
     );
     push = vi.fn(async (_data: ValueUpdateDataEncoded) => {});

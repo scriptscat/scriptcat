@@ -7,7 +7,7 @@ import type { Message } from "@Packages/message/types";
 // ================================
 
 // 判断当前 hostname 是否命中白名单（含子域名）
-const isExternalWhitelisted = (hostname: string) => {
+export const isExternalWhitelisted = (hostname: string) => {
   return ExternalWhitelist.some(
     (t) => hostname.endsWith(t) && (hostname.length === t.length || hostname.endsWith(`.${t}`))
   );

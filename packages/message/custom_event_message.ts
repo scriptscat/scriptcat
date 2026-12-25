@@ -1,33 +1,24 @@
 import type { Message, MessageConnect, RuntimeMessageSender, TMessage } from "./types";
 import { uuidv4 } from "@App/pkg/utils/uuid";
 import { type PostMessage, type WindowMessageBody, WindowMessageConnect } from "./window_message";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "./event_emitter";
 import { DefinedFlags } from "@App/app/service/service_worker/runtime.consts";
 import {
   pageDispatchEvent,
   pageAddEventListener,
   pageDispatchCustomEvent,
-  MouseEventClone,
-  CustomEventClone,
   createMouseEvent,
+  isMouseEvent,
+  isCustomEvent,
+  eventMovementX,
+  eventRelatedTarget,
+  eventDetail,
+  eventCancelable,
+  eventPreventDefault,
+  runInBlankEvent,
 } from "@Packages/message/common";
 import { ReadyWrap } from "@App/pkg/utils/ready-wrap";
 import type { ScriptEnvTag } from "@Packages/message/consts";
-
-// 避免页面载入后改动 Map.prototype 导致消息传递失败
-const relatedTargetMapMethods = {
-  set: Map.prototype.set,
-  get: Map.prototype.get,
-  delete: Map.prototype.delete,
-};
-
-function createRelatedTargetMap() {
-  const map = new Map<number, EventTarget>();
-  map.set = relatedTargetMapMethods.set;
-  map.get = relatedTargetMapMethods.get;
-  map.delete = relatedTargetMapMethods.delete;
-  return map;
-}
 
 let relateId = 0;
 const maxInteger = Number.MAX_SAFE_INTEGER;
@@ -42,12 +33,13 @@ export class CustomEventPostMessage implements PostMessage {
 
 // 使用CustomEvent来进行通讯, 可以在content与inject中传递一些dom对象
 export class CustomEventMessage implements Message {
-  EE = new EventEmitter<string, any>();
-  readonly receiveFlag: string;
-  readonly sendFlag: string;
+  EE = new EventEmitter();
+  // 事件名带有密钥。用私有字段，通道对象即使落到页面手里也不会带出长期有效的密钥
+  readonly #receiveFlag: string;
+  readonly #sendFlag: string;
 
   // 关联dom目标
-  relatedTarget: Map<number, EventTarget> = createRelatedTargetMap();
+  relatedTarget: Map<number, EventTarget> = new Map();
   readyWrap: ReadyWrap = new ReadyWrap();
 
   constructor(
@@ -56,20 +48,25 @@ export class CustomEventMessage implements Message {
     public readonly envTag: ScriptEnvTag | "" = ""
   ) {
     const messageFlag = `${eventFlag}${envTag}`;
-    this.receiveFlag = `${messageFlag}${isInbound ? DefinedFlags.inboundFlag : DefinedFlags.outboundFlag}${DefinedFlags.domEvent}`;
-    this.sendFlag = `${messageFlag}${isInbound ? DefinedFlags.outboundFlag : DefinedFlags.inboundFlag}${DefinedFlags.domEvent}`;
-    pageAddEventListener(this.receiveFlag, (event: Event) => {
-      if (event instanceof MouseEventClone && event.movementX === 0 && event.cancelable) {
-        event.preventDefault(); // 告知另一端这边已准备好
-        this.readyWrap.setReady(); // 两端已准备好，则 setReady()
-      } else if (event instanceof MouseEventClone && event.movementX && event.relatedTarget) {
-        if (event.cancelable) event.preventDefault(); // 告知另一端
-        this.relatedTarget.set(event.movementX, event.relatedTarget);
-      } else if (event instanceof CustomEventClone) {
-        this.messageHandle(event.detail, new CustomEventPostMessage(this));
+    this.#receiveFlag = `${messageFlag}${isInbound ? DefinedFlags.inboundFlag : DefinedFlags.outboundFlag}${DefinedFlags.domEvent}`;
+    this.#sendFlag = `${messageFlag}${isInbound ? DefinedFlags.outboundFlag : DefinedFlags.inboundFlag}${DefinedFlags.domEvent}`;
+    pageAddEventListener(this.#receiveFlag, (event: Event) => {
+      if (isCustomEvent(event)) {
+        const detail = eventDetail(event);
+        runInBlankEvent(() => this.messageHandle(detail, new CustomEventPostMessage(this)));
+      } else if (isMouseEvent(event)) {
+        const movementX = eventMovementX(event);
+        const relatedTarget = eventRelatedTarget(event);
+        if (movementX === 0 && eventCancelable(event)) {
+          eventPreventDefault(event); // 告知另一端这边已准备好
+          this.readyWrap.setReady(); // 两端已准备好，则 setReady()
+        } else if (movementX && relatedTarget) {
+          if (eventCancelable(event)) eventPreventDefault(event); // 告知另一端
+          this.relatedTarget.set(movementX, relatedTarget);
+        }
       }
     });
-    const ev = createMouseEvent(this.sendFlag, {
+    const ev = createMouseEvent(this.#sendFlag, {
       movementX: 0,
       cancelable: true,
     });
@@ -125,7 +122,7 @@ export class CustomEventMessage implements Message {
           data,
         };
         this.nativeSend(body);
-        // EventEmitter3 采用同步事件设计，callback会被马上执行而不像传统javascript架构以下一个macrotask 执行
+        // EventEmitter 是同步的，监听函数会马上执行
         resolve(new WindowMessageConnect(body.messageId, this.EE, new CustomEventPostMessage(this)));
       });
     });
@@ -133,7 +130,7 @@ export class CustomEventMessage implements Message {
 
   nativeSend(detail: any) {
     if (!this.readyWrap.isReady) throw new Error("custom_event_message is not ready.");
-    pageDispatchCustomEvent(this.sendFlag, detail);
+    pageDispatchCustomEvent(this.#sendFlag, detail);
   }
 
   sendMessage<T = any>(data: TMessage): Promise<T> {
@@ -185,7 +182,7 @@ export class CustomEventMessage implements Message {
     // 先将relatedTarget转换成id发送过去
     const id = (relateId = relateId === maxInteger ? 1 : relateId + 1);
     // 可以使用此种方式交互element
-    const ev = createMouseEvent(this.sendFlag, {
+    const ev = createMouseEvent(this.#sendFlag, {
       movementX: id,
       relatedTarget: target,
     });

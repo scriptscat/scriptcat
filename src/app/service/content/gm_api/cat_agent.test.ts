@@ -222,6 +222,15 @@ function createEphemeralInstance(options?: {
   return { instance, gmSendMessage, gmConnect };
 }
 
+describe("ConversationInstance 对外可见的成员", () => {
+  it("取得对话实例的页面读不到底层的发送与连接方法", () => {
+    const { instance, gmSendMessage, gmConnect } = createInstance();
+    const members = Object.values(instance);
+    expect(members).not.toContain(gmSendMessage);
+    expect(members).not.toContain(gmConnect);
+  });
+});
+
 describe("ConversationInstance ephemeral 模式", () => {
   it("chat 时传递 ephemeral 参数给 SW", async () => {
     const { instance, gmConnect } = createEphemeralInstance({ system: "你是助手" });

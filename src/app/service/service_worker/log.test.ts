@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import { Server, type Group } from "@Packages/message/server";
 import { MockMessage } from "@Packages/message/mock_message";
 import type { LoggerDAO } from "@App/app/repo/logger";
@@ -87,7 +87,7 @@ describe("日志服务 LogService", () => {
 
 describe("日志客户端 LogClient（经消息通道端到端）", () => {
   const wire = (dao: LoggerDAO) => {
-    const message = new MockMessage(new EventEmitter<string, any>());
+    const message = new MockMessage(new EventEmitter());
     const server = new Server("serviceWorker", message);
     new LogService(server.group("log"), fakeSystemConfig(7), dao).init();
     return new LogClient(message);

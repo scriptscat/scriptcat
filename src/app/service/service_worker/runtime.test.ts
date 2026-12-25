@@ -1,4 +1,5 @@
 import { initTestEnv } from "@Tests/utils";
+import chromeMock from "@Packages/chrome-extension-mock";
 import { RuntimeService } from "./runtime";
 import { vi, describe, it, expect, beforeEach, afterEach, type MockedFunction } from "vitest";
 import { randomUUID } from "crypto";
@@ -24,6 +25,10 @@ import { obtainBlackList } from "@App/pkg/utils/utils";
 import type { CompiledResource, Resource } from "@App/app/repo/resource";
 import { encodeRValue } from "@App/pkg/utils/message_value";
 import { trimScriptInfo } from "@App/app/service/content/utils";
+import type { SCMetadata } from "@App/app/repo/metadata";
+import { ensureBridgeKeys, readBridgeKeys } from "@Packages/message/bridge_key";
+import { PAGE_SCRIPT_LAUNCHER, SCRIPT_REGISTRAR } from "./runtime.consts";
+import { startRegistrationId } from "./utils";
 
 initTestEnv();
 
@@ -346,7 +351,7 @@ describe.concurrent("RuntimeService - getPageScriptMatchingResultByUrl 脚本匹
   });
 
   it.concurrent(
-    "正则 @include 收不窄的脚本改随 pageLoad 下发：记入 CompiledResource 并注销旧注册，不再注册",
+    "正则 @include 收不窄的脚本改随 pageLoad 下发：记入 CompiledResource 并注销旧注册，不再注册代码",
     async () => {
       const { runtime, mockScriptService } = createRuntimeTestContext();
       (runtime as any).resource = {
@@ -359,14 +364,15 @@ describe.concurrent("RuntimeService - getPageScriptMatchingResultByUrl 脚本匹
       });
       mockScriptService.buildScriptRunResource.mockResolvedValue(createScriptRunResource(script));
       const saveSpy = vi.spyOn(runtime.compiledResourceDAO, "save").mockResolvedValue(undefined as never);
-      const unregisterSpy = vi.spyOn(runtime, "unregistryPageScripts").mockResolvedValue(undefined);
-      const loadSpy = vi.spyOn(runtime, "loadPageScript").mockResolvedValue(undefined);
+      const ids = [script.uuid, startRegistrationId(script.uuid)];
+      await chrome.userScripts.register([{ id: script.uuid, matches: ["<all_urls>"], js: [{ code: "old" }] }]);
 
       await runtime.updateResourceOnScriptChange(script);
 
       expect(saveSpy).toHaveBeenCalledWith(expect.objectContaining({ uuid: script.uuid, deliverOnPageLoad: true }));
-      expect(unregisterSpy).toHaveBeenCalledWith([script.uuid]);
-      expect(loadSpy).not.toHaveBeenCalled();
+      expect((await chrome.userScripts.getScripts({ ids })).map(({ id }) => id)).toEqual([
+        startRegistrationId(script.uuid),
+      ]);
     }
   );
 
@@ -754,6 +760,24 @@ const _createRuntimeContext = () => {
     new LocalStorageDAO()
   );
   return { runtime, mockSystemConfig, mockScriptService, mockScriptDAO, mockGroup };
+};
+
+// 页面环境的脚本由 content.js 放进页面：取得交接用的密钥与在页面执行的代码
+const _pageScriptOf = (registeredCode: string) => {
+  const launch = vi.fn();
+  new Function("window", registeredCode)({ [PAGE_SCRIPT_LAUNCHER]: launch });
+  expect(launch).toHaveBeenCalledOnce();
+  const [key, code] = launch.mock.calls[0] as [string, string];
+  return { key, code };
+};
+
+// 执行注册给浏览器的脚本代码，返回它登记时传入的参数
+const _registrationOf = (code: string) => {
+  const registrar = vi.fn();
+  new Function("window", code)({ [SCRIPT_REGISTRAR]: registrar });
+  expect(registrar).toHaveBeenCalledOnce();
+  const [key, flag, func, earlyScriptInfo] = registrar.mock.calls[0];
+  return { key, flag, func, earlyScriptInfo };
 };
 
 const _createPageLoadScriptInfo = (
@@ -1183,6 +1207,56 @@ describe("getScriptsForTab 附加边界场景", () => {
     }
   });
 
+  describe("file:/// 资源更新后重新写入注册代码", () => {
+    const updateLocalRequire = async (injectInto: "page" | "content") => {
+      const { runtime, script, scriptRes, mockResourceService } = createFullContext({
+        metadata: {
+          match: ["https://www.example.com/*"],
+          require: ["file:///tmp/dev-helper.js"],
+          "inject-into": [injectInto],
+        },
+      });
+      await runtime.applyScriptMatchInfo(scriptRes);
+      mockResourceService.updateResource.mockImplementation(async (_uuid, u, type) => ({
+        url: u.url,
+        content: "window.devHelper = true;",
+        contentType: "application/javascript",
+        hash: { sha512: "sha512-require" },
+        type,
+      }));
+      chromeMock.userScripts.resetMock();
+      await chrome.userScripts.register([
+        { id: script.uuid, world: "USER_SCRIPT", js: [{ code: "before" }], matches: ["<all_urls>"] },
+      ]);
+      await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: 0 });
+      return (await chrome.userScripts.getScripts({ ids: [script.uuid] }))[0].js![0].code!;
+    };
+
+    beforeEach(() => chrome.storage.local.clear());
+
+    afterEach(() => {
+      chromeMock.extension.inIncognitoContext = false;
+      chromeMock.userScripts.resetMock();
+    });
+
+    it.each([
+      ["page", "main"],
+      ["content", "user"],
+    ] as const)("@inject-into %s 的脚本写入对应的密钥", async (injectInto, name) => {
+      const registered = await updateLocalRequire(injectInto);
+      const code = injectInto === "page" ? _pageScriptOf(registered).code : registered;
+
+      expect(code).toContain("window.devHelper = true;");
+      expect(_registrationOf(code).key).toBe((await readBridgeKeys())![name]);
+    });
+
+    it("取不到密钥时保留原有注册", async () => {
+      chromeMock.extension.inIncognitoContext = true;
+
+      expect(await updateLocalRequire("page")).toBe("before");
+    });
+  });
+
   it("noframes 脚本在 frameId 非 0（子框架请求）时被过滤，返回 null", async () => {
     // 创建带 noframes 的脚本
     const { runtime, script, scriptRes, mockScriptDAO } = createFullContext({
@@ -1255,17 +1329,27 @@ describe("getScriptsForTab 附加边界场景", () => {
     expect(result).not.toBeNull();
   });
 
-  it("未预注册（deliverOnPageLoad）的脚本随 pageLoad 下发挂载 window[flag] 的注入代码", async () => {
-    const { runtime, scriptRes, compiledResource } = createFullContext();
-    compiledResource.deliverOnPageLoad = true;
-    await runtime.applyScriptMatchInfo(scriptRes);
+  it.each([
+    ["MAIN", {}, "injectScriptList", "main", "user"],
+    ["USER_SCRIPT", { "inject-into": ["content"] }, "contentScriptList", "user", "main"],
+  ] as const)(
+    "未预注册（deliverOnPageLoad）的 %s 脚本随 pageLoad 下发登记代码，只带所在环境的密钥",
+    async (_, extra, listName, own, other) => {
+      const metadata = { match: ["https://www.example.com/*"], ...extra } as unknown as SCMetadata;
+      const { runtime, script, scriptRes, compiledResource, mockScriptDAO } = createFullContext({ metadata });
+      compiledResource.deliverOnPageLoad = true;
+      await runtime.applyScriptMatchInfo(scriptRes);
+      (mockScriptDAO as any).gets = vi.fn().mockResolvedValue([{ ...script, metadata }]);
 
-    const result = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: undefined });
+      const result = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: undefined });
 
-    const [info] = result!.injectScriptList;
-    expect(info.code.startsWith(`window['${info.flag}'] = function(){`)).toBe(true);
-    expect(info.code).toContain("// test");
-  });
+      const keys = (await ensureBridgeKeys())!;
+      const [info] = result![listName];
+      expect(info.code).toContain("// test");
+      expect(info.code).toContain(keys[own]);
+      expect(info.code).not.toContain(keys[other]);
+    }
+  );
 
   it("已预注册的脚本 pageLoad 不携带代码", async () => {
     const { runtime, scriptRes } = createFullContext();
@@ -1277,17 +1361,19 @@ describe("getScriptsForTab 附加边界场景", () => {
   });
 
   it.each([
-    [false, 1],
-    [true, 0],
-  ])("批量注册时 deliverOnPageLoad=%s 的脚本注册条数为 %i", async (deliverOnPageLoad, count) => {
+    [false, true],
+    [true, false],
+  ])("批量注册时 deliverOnPageLoad=%s 的脚本是否注册代码：%s", async (deliverOnPageLoad, registered) => {
     const { runtime, script, compiledResource, mockScriptDAO } = createFullContext();
     compiledResource.deliverOnPageLoad = deliverOnPageLoad;
     (mockScriptDAO as any).all = vi.fn().mockResolvedValue([script]);
-    vi.spyOn(runtime, "restoreJSCodeFromCompiledResource").mockResolvedValue("window['flag'] = function(){}");
+    vi.spyOn(runtime, "restoreJSCodeFromCompiledResource").mockResolvedValue("register()");
+    const bridgeKeys = (await ensureBridgeKeys())!;
 
-    const list = await runtime.getParticularScriptList({ excludeMatches: [], excludeGlobs: [] });
+    const list = await runtime.getParticularScriptList({ excludeMatches: [], excludeGlobs: [], bridgeKeys });
 
-    expect(list).toHaveLength(count);
+    const ids = [...(registered ? [script.uuid] : []), startRegistrationId(script.uuid)];
+    expect(list.map(({ id }) => id)).toEqual(ids);
   });
 });
 
@@ -1552,6 +1638,8 @@ describe("MQ 事件处理效果（enableScripts / deleteScripts / sortedScripts�
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe("restoreJSCodeFromCompiledResource 还原代码时的生效 metadata", () => {
+  const bridgeKeys = { main: "main-key", user: "user-key" };
+
   // 设置面板改运行时机只写 selfMetadata，脚本自带 metadata 原封不动；
   // 还原路径若只看自带 metadata，重新注册后用户覆写就会静默失效（#1649）。
   const createContext = (script: Script) => {
@@ -1589,7 +1677,7 @@ describe("restoreJSCodeFromCompiledResource 还原代码时的生效 metadata", 
     });
     const { runtime, compiledResource } = createContext(script);
 
-    const code = await runtime.restoreJSCodeFromCompiledResource(script, compiledResource);
+    const code = await runtime.restoreJSCodeFromCompiledResource(script, compiledResource, bridgeKeys);
 
     expect(code).toContain("GM_registerMenuCommand");
   });
@@ -1601,9 +1689,9 @@ describe("restoreJSCodeFromCompiledResource 还原代码时的生效 metadata", 
     });
     const { runtime, compiledResource } = createContext(script);
 
-    const code = await runtime.restoreJSCodeFromCompiledResource(script, compiledResource);
+    const code = await runtime.restoreJSCodeFromCompiledResource(script, compiledResource, bridgeKeys);
 
-    expect(code).toContain("performance.dispatchEvent");
+    expect(_registrationOf(_pageScriptOf(code).code).earlyScriptInfo).toMatchObject({ uuid: script.uuid });
   });
 });
 
@@ -1810,15 +1898,18 @@ describe("registerUserscripts 注册健康检查", () => {
   let runtime: RuntimeService;
   let originalScripting: unknown;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     runtime = _createRuntimeContext().runtime;
     originalScripting = (chrome as any).scripting;
+    const keys = await ensureBridgeKeys();
     (chrome as any).scripting = {
       getRegisteredContentScripts: vi.fn().mockResolvedValue([{ id: "scriptcat-scripting" }]),
       registerContentScripts: vi.fn().mockResolvedValue(undefined),
       unregisterContentScripts: vi.fn().mockResolvedValue(undefined),
     };
-    vi.spyOn(chrome.userScripts as any, "getScripts").mockResolvedValue([{ id: "scriptcat-inject" }]);
+    vi.spyOn(chrome.userScripts as any, "getScripts").mockResolvedValue([
+      { id: "scriptcat-content", js: [{ code: `("${keys!.main}")` }] },
+    ]);
     vi.spyOn(chrome.userScripts, "register").mockResolvedValue(undefined);
     vi.spyOn(chrome.userScripts, "resetWorldConfiguration").mockResolvedValue(undefined);
     vi.spyOn(runtime, "unregisterUserscripts").mockResolvedValue(undefined);
@@ -1844,10 +1935,35 @@ describe("registerUserscripts 注册健康检查", () => {
 
     await runtime.registerUserscripts();
 
-    expect(chrome.userScripts.getScripts).toHaveBeenCalledWith({ ids: ["scriptcat-inject"] });
+    expect(chrome.userScripts.getScripts).toHaveBeenCalledWith({ ids: ["scriptcat-content"] });
     expect((chrome as any).scripting.getRegisteredContentScripts).toHaveBeenCalledWith({
       ids: ["scriptcat-scripting"],
     });
+    expect(runtime.unregisterUserscripts).toHaveBeenCalled();
+    expect(chrome.userScripts.register).toHaveBeenCalled();
+  });
+
+  it("scripting.js 先于用户脚本注册，浏览器按此次序执行", async () => {
+    vi.mocked((runtime as any).getContentAndInjectScript).mockResolvedValue({
+      content: [{ id: "scriptcat-scripting" }],
+      inject: [{ id: "scriptcat-content" }],
+    });
+    await primeRegisteredState();
+    (chrome as any).scripting.getRegisteredContentScripts.mockResolvedValue([]);
+
+    await runtime.registerUserscripts();
+
+    const [scripting] = vi.mocked((chrome as any).scripting.registerContentScripts).mock.invocationCallOrder;
+    const [userScripts] = vi.mocked(chrome.userScripts.register).mock.invocationCallOrder;
+    expect(scripting).toBeLessThan(userScripts);
+  });
+
+  it("已注册代码中的密钥与存储不一致时重新注册", async () => {
+    await primeRegisteredState();
+    await chrome.storage.local.clear();
+
+    await runtime.registerUserscripts();
+
     expect(runtime.unregisterUserscripts).toHaveBeenCalled();
     expect(chrome.userScripts.register).toHaveBeenCalled();
   });
@@ -1857,11 +1973,297 @@ describe("registerUserscripts 注册健康检查", () => {
 
     await runtime.registerUserscripts();
 
-    expect(chrome.userScripts.getScripts).toHaveBeenCalledWith({ ids: ["scriptcat-inject"] });
+    expect(chrome.userScripts.getScripts).toHaveBeenCalledWith({ ids: ["scriptcat-content"] });
     expect((chrome as any).scripting.getRegisteredContentScripts).toHaveBeenCalledWith({
       ids: ["scriptcat-scripting"],
     });
     expect(runtime.unregisterUserscripts).not.toHaveBeenCalled();
     expect(chrome.userScripts.register).not.toHaveBeenCalled();
+  });
+});
+
+describe("registerUserscripts 写入消息桥密钥", () => {
+  let runtime: RuntimeService;
+  let originalScripting: unknown;
+
+  // 注册代码里的脚本体换成探针，执行后得到它上报的内容；inject.js 的代码由 content.js 携带
+  const run = (code: string) => {
+    const report = vi.fn();
+    new Function("report", code)(report);
+    return { code, seen: report.mock.calls[0][0] };
+  };
+  const reportedByRuntimes = async () => {
+    const [script] = await chrome.userScripts.getScripts({ ids: ["scriptcat-content"] });
+    expect(script.world).toBe("USER_SCRIPT");
+    const content = run(script.js![0].code!);
+    return { content, inject: run(content.seen.pageRuntime) };
+  };
+
+  beforeEach(async () => {
+    runtime = _createRuntimeContext().runtime;
+    runtime.isUserScriptsAvailable = true;
+    const probe = `report({
+      main: typeof MainBridgeKey === "undefined" ? undefined : MainBridgeKey,
+      user: typeof UserBridgeKey === "undefined" ? undefined : UserBridgeKey,
+      pageRuntime: typeof PageRuntimeCode === "undefined" ? undefined : PageRuntimeCode,
+    });`;
+    runtime.injectJsCodePromise = Promise.resolve(probe);
+    runtime.contentJsCodePromise = Promise.resolve(probe);
+    originalScripting = (chrome as any).scripting;
+    (chrome as any).scripting = {
+      getRegisteredContentScripts: vi.fn().mockResolvedValue([{ id: "scriptcat-scripting" }]),
+      registerContentScripts: vi.fn().mockResolvedValue(undefined),
+      unregisterContentScripts: vi.fn().mockResolvedValue(undefined),
+    };
+    chromeMock.userScripts.resetMock();
+    await chrome.storage.local.clear();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await runtime.unregisterUserscripts();
+    (chrome as any).scripting = originalScripting;
+    chromeMock.extension.inIncognitoContext = false;
+  });
+
+  it("inject.js 只拿到 MAIN 密钥，content.js 两把都有，且与存储一致", async () => {
+    await runtime.registerUserscripts();
+
+    const keys = await readBridgeKeys();
+    const { inject, content } = await reportedByRuntimes();
+    expect(keys).toBeDefined();
+    expect(inject.seen).toEqual({ main: keys!.main, user: undefined, pageRuntime: undefined });
+    expect(inject.code).not.toContain(keys!.user);
+    expect(content.seen).toMatchObject(keys!);
+    expect(await chrome.userScripts.getScripts({ ids: ["scriptcat-inject"] })).toEqual([]);
+  });
+
+  it("inject.js 使用内置对象的副本，页面随后的改写影响不到；content.js 使用原生对象", async () => {
+    const probe =
+      "report({ Object, Map, pageRuntime: typeof PageRuntimeCode === 'undefined' ? undefined : PageRuntimeCode });";
+    runtime.injectJsCodePromise = Promise.resolve(probe);
+    runtime.contentJsCodePromise = Promise.resolve(probe);
+    await runtime.registerUserscripts();
+
+    const reported = await reportedByRuntimes();
+    const inject = reported.inject.seen;
+    const content = reported.content.seen;
+    const keys = vi.spyOn(Object, "keys");
+    const set = vi.spyOn(Map.prototype, "set");
+    const ownKeys = inject.Object.keys({ a: 1 });
+    const value = new inject.Map().set("k", "v").get("k");
+    const calls = [...keys.mock.calls, ...set.mock.calls];
+    vi.restoreAllMocks();
+
+    expect(ownKeys).toEqual(["a"]);
+    expect(value).toBe("v");
+    expect(calls).toEqual([]);
+    expect(content).toMatchObject({ Object, Map });
+  });
+
+  it("Firefox 把 inject.js 单独注册在页面环境，content.js 不再携带", async () => {
+    Object.defineProperty(globalThis, "mozInnerScreenX", { value: 0, configurable: true });
+    try {
+      await runtime.registerUserscripts();
+    } finally {
+      Reflect.deleteProperty(globalThis, "mozInnerScreenX");
+    }
+
+    const [inject, content] = await chrome.userScripts.getScripts({ ids: ["scriptcat-inject", "scriptcat-content"] });
+    expect(inject.world).toBe("MAIN");
+    expect(run(inject.js![0].code!).seen).toMatchObject({ main: (await readBridgeKeys())!.main, user: undefined });
+    expect(run(content.js![0].code!).seen.pageRuntime).toBe("");
+  });
+
+  it("隐身 Service Worker 在密钥生成前不触碰共用的注册表", async () => {
+    await chrome.userScripts.register([{ id: "registered-by-normal", matches: ["<all_urls>"], js: [{ code: "" }] }]);
+    chromeMock.extension.inIncognitoContext = true;
+
+    await runtime.registerUserscripts();
+
+    expect((await chrome.userScripts.getScripts()).map((script) => script.id)).toEqual(["registered-by-normal"]);
+    expect(await readBridgeKeys()).toBeUndefined();
+  });
+
+  it("密钥写入失败时记录错误且不注册脚本", async () => {
+    vi.spyOn(chrome.storage.local, "set").mockImplementation(() => Promise.reject(new Error("quota exceeded")));
+    const logError = vi.spyOn(runtime.logger, "error");
+
+    await runtime.registerUserscripts();
+
+    expect(logError).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ error: "quota exceeded" }));
+    expect(await chrome.userScripts.getScripts()).toEqual([]);
+  });
+
+  describe("用户脚本", () => {
+    const match = ["https://www.example.com/*"];
+    const early = { "early-start": [""], "run-at": ["document-start"] };
+    const cases = [
+      { metadata: { match }, key: "main" },
+      { metadata: { match, ...early }, key: "main" },
+      { metadata: { match, "inject-into": ["content"] }, key: "user" },
+      { metadata: { match, "inject-into": ["content"], ...early }, key: "user" },
+    ] as const;
+    let scripts: Array<{ script: Script; key: "main" | "user" }>;
+
+    beforeEach(() => {
+      scripts = cases.map(({ metadata, key }) => ({
+        script: _createMockScript({ metadata: metadata as unknown as Script["metadata"] }),
+        key,
+      }));
+      Object.assign(runtime, {
+        script: {
+          buildScriptRunResource: async (script: Script) => ({
+            ..._createScriptRunResource(script),
+            flag: `#-${script.uuid}`,
+          }),
+          scriptCodeDAO: { get: async () => ({ code: "// test" }) },
+        },
+        resource: {
+          getScriptResourceValueByType: async () => ({ require: {}, "require-css": {}, resource: {} }),
+        },
+        scriptDAO: { all: async () => scripts.map(({ script }) => script) },
+      });
+    });
+
+    const expectRegisteredWithOwnKey = async () => {
+      const keys = (await readBridgeKeys())!;
+      for (const { script, key } of scripts) {
+        const [registered] = await chrome.userScripts.getScripts({ ids: [script.uuid] });
+        let code = registered.js![0].code!;
+        expect(registered.world).toBe("USER_SCRIPT");
+        if (key === "main") {
+          const pageScript = _pageScriptOf(code);
+          expect(pageScript.key).toBe(keys.user);
+          code = pageScript.code;
+        }
+        expect(_registrationOf(code)).toMatchObject({ key: keys[key], flag: `#-${script.uuid}` });
+        expect(code).not.toContain(key === "main" ? keys.user : keys.main);
+      }
+    };
+
+    it("首次编译与从 CompiledResource 还原的代码都只带所在环境的密钥", async () => {
+      await runtime.registerUserscripts();
+      await expectRegisteredWithOwnKey();
+
+      const compile = vi.spyOn(runtime, "buildAndSaveCompiledResourceFromScript");
+      await runtime.unregisterUserscripts();
+      await runtime.registerUserscripts();
+      expect(compile).not.toHaveBeenCalled();
+      await expectRegisteredWithOwnKey();
+    });
+
+    it("安装或启用时注册的代码只带所在环境的密钥", async () => {
+      for (const { script } of scripts) await runtime.updateResourceOnScriptChange(script);
+
+      await expectRegisteredWithOwnKey();
+    });
+
+    describe("页面运行时的启动注册", () => {
+      const startOf = async (uuid: string) =>
+        (await chrome.userScripts.getScripts({ ids: [startRegistrationId(uuid)] }))[0];
+      const setMetadata = (metadata: object) => {
+        const { script } = scripts[0];
+        script.metadata = { match, ...metadata } as Script["metadata"];
+        return script;
+      };
+
+      it.each([
+        ["整体注册", () => runtime.registerUserscripts()],
+        ["安装或启用", () => runtime.updateResourceOnScriptChange(scripts[0].script)],
+      ])("%s时，页面脚本在自己的范围内于 document_start 请求启动，且不带脚本代码", async (_, register) => {
+        const { uuid } = setMetadata({ "exclude-match": ["https://www.example.com/no/*"], noframes: [""] });
+
+        await register();
+
+        const [script] = await chrome.userScripts.getScripts({ ids: [uuid] });
+        const start = await startOf(uuid);
+        expect(start).toMatchObject({
+          matches: match,
+          excludeMatches: script.excludeMatches,
+          allFrames: false,
+          runAt: "document_start",
+          world: "USER_SCRIPT",
+        });
+        expect(start.excludeMatches).toContain("https://www.example.com/no/*");
+        expect(_pageScriptOf(start.js![0].code!)).toEqual({ key: (await readBridgeKeys())!.user, code: "" });
+      });
+
+      it("@unwrap 脚本的 @require-css 由运行时应用，同样请求启动", async () => {
+        const { uuid } = setMetadata({ unwrap: [""] });
+        await runtime.registerUserscripts();
+
+        expect(await startOf(uuid)).toBeDefined();
+      });
+
+      it("改为 @inject-into content、停用后不再请求启动", async () => {
+        const { script } = scripts[0];
+        await runtime.updateResourceOnScriptChange(script);
+        expect(await startOf(script.uuid)).toBeDefined();
+        setMetadata({ "inject-into": ["content"] });
+        await runtime.updateResourceOnScriptChange(script);
+        expect(await startOf(script.uuid)).toBeUndefined();
+        expect(await chrome.userScripts.getScripts({ ids: [script.uuid] })).toHaveLength(1);
+
+        setMetadata({});
+        await runtime.updateResourceOnScriptChange(script);
+        expect(await startOf(script.uuid)).toBeDefined();
+        await runtime.unregistryPageScripts([script.uuid]);
+        expect(await chrome.userScripts.getScripts()).toEqual([]);
+      });
+
+      it("Firefox 的 inject.js 单独注册，不需要请求启动", async () => {
+        Object.defineProperty(globalThis, "mozInnerScreenX", { value: 0, configurable: true });
+        try {
+          await runtime.registerUserscripts();
+        } finally {
+          Reflect.deleteProperty(globalThis, "mozInnerScreenX");
+        }
+
+        for (const { script } of scripts) expect(await startOf(script.uuid)).toBeUndefined();
+      });
+    });
+
+    it("隐身 Service Worker 在密钥生成前不注册变更的脚本，但更新匹配信息", async () => {
+      chromeMock.extension.inIncognitoContext = true;
+
+      await runtime.updateResourceOnScriptChange(scripts[0].script);
+
+      expect(await chrome.userScripts.getScripts()).toEqual([]);
+      expect(runtime.getPageScriptMatchingResultByUrl("https://www.example.com/").has(scripts[0].script.uuid)).toBe(
+        true
+      );
+    });
+
+    it("匹配信息不等密钥读取完成就更新，弹窗不会读到旧状态", async () => {
+      let readKeys!: () => void;
+      const reading = new Promise<void>((resolve) => (readKeys = resolve));
+      vi.spyOn(chrome.storage.local, "get").mockImplementation(() =>
+        reading.then(() => ({ bridge_keys: { main: "main-key", user: "user-key" } }))
+      );
+
+      const updated = runtime.updateResourceOnScriptChange(scripts[0].script);
+
+      await vi.waitFor(() =>
+        expect(runtime.getPageScriptMatchingResultByUrl("https://www.example.com/").has(scripts[0].script.uuid)).toBe(
+          true
+        )
+      );
+      readKeys();
+      await updated;
+      expect(await chrome.userScripts.getScripts({ ids: [scripts[0].script.uuid] })).toHaveLength(1);
+    });
+
+    it("密钥读取失败时记录错误且不注册变更的脚本", async () => {
+      const get = chrome.storage.local.get.bind(chrome.storage.local) as (key: unknown) => Promise<object>;
+      vi.spyOn(chrome.storage.local, "get").mockImplementation(((key: unknown) =>
+        key === "bridge_keys" ? Promise.reject(new Error("read failed")) : get(key)) as typeof get);
+      const logError = vi.spyOn(runtime.logger, "error");
+
+      await runtime.updateResourceOnScriptChange(scripts[0].script);
+
+      expect(logError).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ error: "read failed" }));
+      expect(await chrome.userScripts.getScripts()).toEqual([]);
+    });
   });
 });

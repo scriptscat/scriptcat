@@ -12,7 +12,7 @@ import { MockMessage } from "@Packages/message/mock_message";
 import { Server } from "@Packages/message/server";
 import { SubscribeClient } from "./client";
 import { createMockOPFS } from "@App/app/repo/test-helpers";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 
 initTestEnv();
 
@@ -50,7 +50,7 @@ const makeSubscribe = (overrides: Partial<Subscribe> = {}): Subscribe => ({
 /** 只关心 deleteScript 的调用方式，其余协作者用不到 */
 const buildService = () => {
   const mq = new MessageQueue();
-  const server = new Server("test", new MockMessage(new EventEmitter<string, any>()));
+  const server = new Server("test", new MockMessage(new EventEmitter()));
   const group = server.group("subscribe");
   const scriptService = {
     deleteScript: vi.fn(async () => true),
@@ -211,7 +211,7 @@ describe("SubscribeService —— 手动检查更新", () => {
     const tabsCreate = vi.spyOn(chrome.tabs, "create");
     // chrome.alarms 在 chrome-extension-mock 中没有实现，init() 会调用 clear
     Object.assign(chrome, { alarms: { clear: vi.fn() } });
-    const mockMessage = new MockMessage(new EventEmitter<string, any>());
+    const mockMessage = new MockMessage(new EventEmitter());
     const server = new Server("serviceWorker", mockMessage);
     const mq = new MessageQueue();
     const service = new SubscribeService(server.group("subscribe"), mq, {} as ScriptService);

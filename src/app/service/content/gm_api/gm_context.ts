@@ -20,7 +20,7 @@ function GMContextApiSet(grant: string, fnKey: string, api: any, param: ApiParam
   m.push({ fnKey, api, param });
 }
 
-export const protect: { [key: string]: any } = {};
+export const protect: { [key: string]: any } = Object.create(null);
 
 export default class GMContext {
   public static protected(value: any = undefined) {

@@ -2,7 +2,6 @@ import * as path from "path";
 import { rspack, NormalModule, type Configuration } from "@rspack/core";
 import { ZipExecutionPlugin } from "./rspack-plugins/ZipExecutionPlugin";
 import { readFileSync } from "fs";
-import { v4 as uuidv4 } from "uuid";
 import { toChromeVersion } from "./scripts/version.js";
 import { applyAgentManifest } from "./scripts/build-config.js";
 
@@ -139,7 +138,6 @@ export default {
   plugins: [
     new rspack.DefinePlugin({
       "process.env.VI_TESTING": "'false'",
-      "process.env.SC_RANDOM_KEY": `'${uuidv4()}'`,
       "process.env.SC_DISABLE_AGENT": `'${enableAgent ? "false" : "true"}'`,
     }),
     new rspack.CopyRspackPlugin({

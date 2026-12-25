@@ -9,7 +9,7 @@ import { MessageQueue } from "@Packages/message/message_queue";
 import { MockMessage } from "@Packages/message/mock_message";
 import { Server } from "@Packages/message/server";
 import { SystemConfig } from "@App/pkg/config/config";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import type { ResourceService } from "./resource";
 import { createMockOPFS } from "@App/app/repo/test-helpers";
 import type { RuntimeService } from "./runtime";
@@ -55,7 +55,7 @@ describe("回收站期间的数据冻结", () => {
   beforeEach(async () => {
     await chrome.storage.local.clear();
     mq = new MessageQueue();
-    const server = new Server("test", new MockMessage(new EventEmitter<string, any>()));
+    const server = new Server("test", new MockMessage(new EventEmitter()));
     const systemConfig = new SystemConfig(mq);
     scriptDAO = new ScriptDAO();
     valueDAO = new ValueDAO();

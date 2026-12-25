@@ -9,8 +9,8 @@
   service also needs) are typically constructor-injected; whether a service also constructs its own *local*
   DAO/helper internally varies per service — see below. Manager-level wiring happens once, and message
   handlers/subscriptions are registered through an explicit lifecycle method — commonly `init()`, but not
-  always: content additionally has `contentInit()` (`ScriptRuntime` registers `runtime/addElement` there,
-  called by the content entry point before `init()`), and Agent code has its own equivalents (see
+  always: the content entry point registers `runtime/addElement` through the standalone
+  `serveElementRequests()` before calling `ScriptRuntime.init()`, and Agent code has its own equivalents (see
   [`architecture-agent.md`](./architecture-agent.md)). Check the specific file, don't assume `init()` is the
   only place registration happens.
 - **Cross-cutting subsystems** — `agent/` (spans all five contexts rather than living in one; see
@@ -36,7 +36,8 @@ src/app/service/
 │                      popup.ts · subscribe.ts · synchronize.ts · system.ts · permission_verify.ts ·
 │                      clipboard.ts · download.ts · gm_api/ (SW-side GM handlers) · index.ts (ServiceWorkerManager)
 │                      — for the exact current set, run `git ls-tree --name-only HEAD src/app/service/service_worker/`
-├── content/          script_runtime.ts · script_executor.ts · exec_script.ts · create_context.ts · gm_api/
+├── content/          scripting.ts (relay) · script_runtime.ts · script_executor.ts · exec_script.ts ·
+│                      create_context.ts · clean_intrinsics.ts · page_launcher.ts · gm_api/
 ├── offscreen/        background-script runner, gm_api.ts, event_page_manager.ts, html_extractor.ts
 └── sandbox/          runtime.ts (background/scheduled eval + cron)
 ```
@@ -125,8 +126,8 @@ on the single `serviceWorker` `Server`. Other contexts have their own compositio
 "wire dependencies, register handlers" role, but they are **not** built to the same dependency/initialization
 shape as `ServiceWorkerManager` or each other: `OffscreenManager`'s constructor wraps a `WindowMessage` +
 `Server` + `ServiceWorkerClient` into a shared base class; `SandboxManager` builds its own `Server` and hands
-it to a single `Runtime`; and `ScriptRuntime` (content/inject) additionally owns lifecycle methods the others
-don't have, such as `contentInit()` and `externalMessage()`. Read each manager's own file rather than assuming
+it to a single `Runtime`; and `ScriptRuntime` (content/inject) additionally has `externalMessage()`,
+which only the inject entry point calls. Read each manager's own file rather than assuming
 it mirrors `ServiceWorkerManager`.
 
 ### Agent composition is different — by design

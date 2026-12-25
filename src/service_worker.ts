@@ -69,7 +69,7 @@ async function setupOffscreenDocument() {
 function main() {
   cleanInvalidKeys();
   // 初始化管理器
-  const message = new ExtensionMessage(true);
+  const message = new ExtensionMessage();
   // 初始化日志组件
   const loggerCore = new LoggerCore({
     writer: new DBWriter(new LoggerDAO()),

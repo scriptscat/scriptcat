@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { initTestEnv } from "@Tests/utils";
 import { MockMessage } from "@Packages/message/mock_message";
 import { Server } from "@Packages/message/server";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import type { WindowMessage } from "@Packages/message/window_message";
 import type { ServiceWorkerClient } from "../service_worker/client";
 import type { MessageSend, TMessage } from "@Packages/message/types";
@@ -13,7 +13,7 @@ import { SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_BACKGROUND, type ScriptRunResource } 
 initTestEnv();
 
 const buildManager = () => {
-  const bus = new MockMessage(new EventEmitter<string, any>());
+  const bus = new MockMessage(new EventEmitter());
   const offscreenServer = new Server("offscreen", bus);
   const preparationOffscreen = vi.fn();
   const serviceWorker = { preparationOffscreen } as unknown as ServiceWorkerClient;
@@ -27,7 +27,7 @@ const buildManager = () => {
 };
 
 class LocalMessageQueue implements IMessageQueue {
-  private readonly events = new EventEmitter<string, any>();
+  private readonly events = new EventEmitter();
 
   group(name: string, middleware?: Parameters<IMessageQueue["group"]>[1]) {
     return new MessageQueueGroup(this, name, middleware);
@@ -143,7 +143,7 @@ describe("BackgroundEnvManagerBase 就绪握手", () => {
 
   it("兜底初始化消息丢失后，迟到的真实握手会把后台脚本与语言各重放一次", async () => {
     vi.useFakeTimers();
-    const bus = new MockMessage(new EventEmitter<string, any>());
+    const bus = new MockMessage(new EventEmitter());
     const offscreenServer = new Server("offscreen", bus);
     const messageQueue = new LocalMessageQueue();
     const backgroundScript = {

@@ -18,6 +18,7 @@ import { SCRIPT_TYPE_NORMAL, SCRIPT_STATUS_ENABLE, SCRIPT_RUN_STATUS_COMPLETE } 
 import type { ScriptMatchInfo } from "./types";
 import { extractUrlPatterns, RuleTypeBit } from "@App/pkg/utils/url_matcher";
 import { isUrlExcluded, isUrlIncluded } from "@App/pkg/utils/match";
+import { SCRIPT_REGISTRAR } from "./runtime.consts";
 
 describe.concurrent("parseUrlSRI", () => {
   it.concurrent("should parse URL SRI", () => {
@@ -383,7 +384,7 @@ describe.concurrent("getUserScriptRegister", () => {
     expect(result.registerScript.id).toBe("test-uuid");
     expect(result.registerScript.matches).toContain("*://example.com/*");
     expect(result.registerScript.allFrames).toBe(false);
-    expect(result.registerScript.world).toBe("MAIN");
+    expect(result.registerScript.world).toBe("USER_SCRIPT");
     expect(result.registerScript.runAt).toBe("document_end");
   });
 
@@ -456,7 +457,9 @@ describe("getUserScriptRegister 注册范围收不窄时改随 pageLoad 下发",
     // isFirefox() 以 mozInnerScreenX 判断；不用 vi.unstubAllGlobals，它会连测试 setup 注入的 chrome 一起还原
     Object.defineProperty(globalThis, "mozInnerScreenX", { value: 0, configurable: true });
     try {
-      expect(getUserScriptRegister(matchInfo(UNBOUNDED_REGEX)).deliverOnPageLoad).toBe(false);
+      const { deliverOnPageLoad, registerScript } = getUserScriptRegister(matchInfo(UNBOUNDED_REGEX));
+      expect(deliverOnPageLoad).toBe(false);
+      expect(registerScript.world).toBe("MAIN");
     } finally {
       Reflect.deleteProperty(globalThis, "mozInnerScreenX");
     }
@@ -483,33 +486,42 @@ describe.concurrent("compileInjectionCode", () => {
     ...overrides,
   });
 
-  it.concurrent("unwrap 脚本走 scriptlet 编译路径", () => {
+  // 在带有登记入口的页面上执行注册代码
+  const injectInto = (href: string, code: string) => {
+    const register = vi.fn();
+    const log = vi.fn();
+    new Function("window", "location", "console", code)({ [SCRIPT_REGISTRAR]: register }, { href }, { log });
+    return { register, log };
+  };
+
+  it.concurrent("unwrap 脚本只在匹配的网址上直接执行，不经登记入口", () => {
     const scriptRes = createMockScriptRes({
       metadata: { unwrap: [""] },
     });
     const patterns = extractUrlPatterns(["@match https://example.com/*"]);
-    const result = compileInjectionCode(scriptRes, scriptRes.code, patterns);
+    const code = compileInjectionCode(scriptRes, scriptRes.code, patterns, "test-key");
 
-    // 包含 URL 条件包裹和 flag 注册
-    expect(result).toMatch(/^if\(/);
-    expect(result).toContain(`window['#-test-uuid']=function(){};`);
-    // 不包含沙箱封装
-    expect(result).not.toContain("with(arguments[0]||this.$)");
-    expect(result).not.toContain("return(async function(){");
+    const matched = injectInto("https://example.com/", code);
+    const unmatched = injectInto("https://other.example/", code);
+
+    expect(matched.log).toHaveBeenCalledExactlyOnceWith("test");
+    expect(matched.register).not.toHaveBeenCalled();
+    expect(unmatched.log).not.toHaveBeenCalled();
   });
 
-  it.concurrent("非 unwrap 脚本走普通编译路径", () => {
+  it.concurrent("非 unwrap 脚本只向登记入口交付脚本函数，不直接执行", () => {
     const scriptRes = createMockScriptRes({
       metadata: {},
     });
     const patterns = extractUrlPatterns(["@match https://example.com/*"]);
-    const result = compileInjectionCode(scriptRes, scriptRes.code, patterns);
 
-    // 包含沙箱封装
-    expect(result).toContain("with(arguments[0]||this.$)");
-    expect(result).toContain("return(async function(){");
-    // 使用 compileInjectScript 包裹（window[flag] = function(){...}）
-    expect(result).toContain("window['#-test-uuid']");
+    const { register, log } = injectInto(
+      "https://example.com/",
+      compileInjectionCode(scriptRes, scriptRes.code, patterns, "test-key")
+    );
+
+    expect(register).toHaveBeenCalledExactlyOnceWith("test-key", scriptRes.flag, expect.any(Function), undefined);
+    expect(log).not.toHaveBeenCalled();
   });
 });
 

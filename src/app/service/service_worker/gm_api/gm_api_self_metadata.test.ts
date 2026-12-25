@@ -6,7 +6,7 @@ import { initTestEnv } from "@Tests/utils";
 import { MockMessage } from "@Packages/message/mock_message";
 import { Server, type IGetSender } from "@Packages/message/server";
 import type { ExtMessageSender } from "@Packages/message/types";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import { MessageQueue } from "@Packages/message/message_queue";
 import { SystemConfig } from "@App/pkg/config/config";
 import PermissionVerify, { PermissionVerifyApiGet } from "../permission_verify";
@@ -23,7 +23,7 @@ const makeSender = (): IGetSender => ({
 });
 
 const createGMApi = () => {
-  const ee = new EventEmitter<string, any>();
+  const ee = new EventEmitter();
   const message = new MockMessage(ee);
   const messageQueue = new MessageQueue();
   const systemConfig = new SystemConfig(messageQueue);

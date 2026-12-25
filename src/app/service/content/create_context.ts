@@ -1,10 +1,12 @@
 import type { TScriptInfo } from "@App/app/repo/scripts";
 import { uuidv4 } from "@App/pkg/utils/uuid";
 import type { Message } from "@Packages/message/types";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import { GMContextApiGet, protect } from "./gm_api/gm_context";
 import { getGrantCandidates } from "./gm_api/grant";
 import { isEarlyStartScript } from "./utils";
+import { Native } from "./global";
+import { slice, split } from "./native_methods";
 import { ListenerManager } from "./listener_manager";
 import { createGMBase } from "./gm_api/gm_api";
 import { attachNavigateHandler, type UrlChangeEvent } from "./gm_api/navigation_handle";
@@ -22,7 +24,7 @@ export const createContext = (
 ) => {
   // 按照GMApi构建
   const valueChangeListener = new ListenerManager<GMTypes.ValueChangeListener>();
-  const EE = new EventEmitter<string, any>();
+  const EE = new EventEmitter();
   // 如果是preDocumentStart脚本，装载loadScriptPromise
   let loadScriptPromise: Promise<void> | undefined;
   let loadScriptResolve: (() => void) | undefined;
@@ -72,32 +74,37 @@ export const createContext = (
     if (!s) return false; // @grant 的定义未实现，略过 (返回 false 表示 @grant 不存在)
     if (grantSet.has(grant)) return true; // 重复的@grant，略过 (返回 true 表示 @grant 存在)
     grantSet.add(grant);
-    for (const { fnKey, api, param } of s) {
-      grantedAPIs[fnKey] = api.bind(context);
-      const depend = param?.depend;
-      if (depend) {
-        for (const grant of depend) {
-          __methodInject__(grant);
-        }
-      }
+    // 不用 for...of 与数组方法：页面可改写它们，以伪造的名称把 GM 函数挂到自己能访问的对象上
+    for (let i = 0; i < s.length; i++) {
+      const { fnKey, api, param } = s[i];
+      grantedAPIs[fnKey] = Native.bind(api, context);
+      const depend = param && Object.hasOwn(param, "depend") ? param.depend! : [];
+      for (let j = 0; j < depend.length; j++) __methodInject__(depend[j]);
     }
     return true;
   };
-  for (const grant of scriptGrants) {
-    for (const candidate of getGrantCandidates(grant)) {
-      __methodInject__(candidate);
-    }
-  }
+  scriptGrants.forEach((grant) => {
+    const candidates = getGrantCandidates(grant);
+    for (let i = 0; i < candidates.length; i++) __methodInject__(candidates[i]);
+  });
   // 兼容GM.Cookie.*
-  for (const fnKey of Object.keys(grantedAPIs)) {
-    const fnKeyArray = fnKey.split(".");
+  const fnKeys = Object.keys(grantedAPIs);
+  for (let n = 0; n < fnKeys.length; n++) {
+    const fnKeyArray = split(fnKeys[n], ".");
     const m = fnKeyArray.length;
     let g = context;
     let s = "";
     for (let i = 0; i < m; i++) {
       const part = fnKeyArray[i];
       s += `${i ? "." : ""}${part}`;
-      g = g[part] || (g[part] = grantedAPIs[s] || Object.create(null));
+      if (!Object.hasOwn(g, part)) {
+        // 上一级可能是 GM 函数（如 GM_cookie.set），直接赋值会触发页面在 Object.prototype 上设的访问器
+        const descriptor = Object.create(null);
+        descriptor.value = grantedAPIs[s] || Object.create(null);
+        descriptor.writable = descriptor.enumerable = descriptor.configurable = true;
+        Object.defineProperty(g, part, descriptor);
+      }
+      g = g[part];
     }
   }
   context.unsafeWindow = window;
@@ -177,22 +184,19 @@ const isConstructorOrInterface = (value: unknown) => {
   return firstChar >= 65 && firstChar <= 90;
 };
 
-// 避免 host/Xray function 的 .bind lookup 不可靠
-const bindFn = Function.prototype.bind;
-
 const materializeDescriptor = (descriptor: PropertyDescriptor, receiver: DescriptorOwner): PropertyDescriptor => {
   if ("value" in descriptor) {
     if (typeof descriptor.value !== "function" || isConstructorOrInterface(descriptor.value)) return descriptor;
     return {
       ...descriptor,
-      value: bindFn.call(descriptor.value, receiver),
+      value: Native.bind(descriptor.value, receiver),
     };
   }
   if (!descriptor.get && !descriptor.set) return descriptor;
   return {
     ...descriptor,
-    get: descriptor.get ? bindFn.call(descriptor.get, receiver) : undefined,
-    set: descriptor.set ? bindFn.call(descriptor.set, receiver) : undefined,
+    get: descriptor.get ? Native.bind(descriptor.get, receiver) : undefined,
+    set: descriptor.set ? Native.bind(descriptor.set, receiver) : undefined,
   };
 };
 
@@ -341,6 +345,12 @@ const createGlobalSnapshot = ({ realmGlobal, hostWindow }: RealmRoots): GlobalSn
 
 const defaultGlobalSnapshot = createGlobalSnapshot({ realmGlobal: global, hostWindow: window });
 
+// 启动时保存：onxxx 的事件对象带有以沙盒 window 调用处理函数的能力，不能交给页面随后改写的方法
+const nativeEventMethods = {
+  addEventListener: window.addEventListener,
+  removeEventListener: window.removeEventListener,
+};
+
 // 把沙盒的 console 和网页的 console 隔离
 const initConsoleDescs = Object.getOwnPropertyDescriptors(console);
 const ConsolePrototype = Object.getPrototypeOf(console);
@@ -356,19 +366,23 @@ export const createProxyContext = <const Context extends GMWorldContext>(
 ): Context => {
   // 为避免做成混乱。 ScriptCat脚本中 self, globalThis, parent 为固定值不能修改
 
-  const { sharedInitCopy, eventKeys } =
-    roots.realmGlobal === global && roots.hostWindow === window ? defaultGlobalSnapshot : createGlobalSnapshot(roots);
-  const ownDescs = Object.getOwnPropertyDescriptors(sharedInitCopy);
+  const isDefaultRealm = roots.realmGlobal === global && roots.hostWindow === window;
+  const { sharedInitCopy, eventKeys } = isDefaultRealm ? defaultGlobalSnapshot : createGlobalSnapshot(roots);
+  // 切断继承，否则写入 $ 等新键时会触发页面在 Object.prototype 上设的 setter
+  const ownDescs = Object.setPrototypeOf(Object.getOwnPropertyDescriptors(sharedInitCopy), null) as ReturnType<
+    typeof Object.getOwnPropertyDescriptors<typeof sharedInitCopy>
+  >;
 
   // mySandbox: ScriptCat各脚本独自使用
   let mySandbox: typeof sharedInitCopy | undefined = undefined;
-  const hostAddEventListener = roots.hostWindow.addEventListener.bind(roots.hostWindow);
-  const hostRemoveEventListener = roots.hostWindow.removeEventListener.bind(roots.hostWindow);
+  const { addEventListener, removeEventListener } = isDefaultRealm ? nativeEventMethods : roots.hostWindow;
+  const hostAddEventListener = Native.bind(addEventListener, roots.hostWindow);
+  const hostRemoveEventListener = Native.bind(removeEventListener, roots.hostWindow);
 
   // 用 eventHandling 机制模拟 onxxxxxxx 事件设置
   // 监听事件实际上的方法是eventObject.handleEvent
   const createEventProp = (key: string) => {
-    const eventName = (<string>key).slice(2);
+    const eventName = slice(key, 2);
     // 赋值变量
     const eventObject: EventListenerObject & { fn: any } = {
       fn: null,
@@ -378,7 +392,7 @@ export const createProxyContext = <const Context extends GMWorldContext>(
           hostRemoveEventListener(eventName, eventObject);
           this.fn = null;
         } else {
-          fn.call(mySandbox, event);
+          Native.apply(fn, mySandbox, [event]);
         }
       },
     };
@@ -410,17 +424,18 @@ export const createProxyContext = <const Context extends GMWorldContext>(
     };
   };
 
-  for (const key of eventKeys) {
+  eventKeys.forEach((key) => {
     const eventSetterGetter = createEventProp(key);
     ownDescs[key] = {
       ...ownDescs[key],
       ...eventSetterGetter,
     };
-  }
+  });
 
   // split realm 下 hostWindow 可能经由 realmGlobal.window 暴露；这些别名必须始终留在当前 sandbox 内。
-  for (const key of ["window", "self", "globalThis"]) {
-    ownDescs[key] = {
+  const selfKeys = ["window", "self", "globalThis"];
+  for (let i = 0; i < selfKeys.length; i++) {
+    ownDescs[selfKeys[i]] = {
       configurable: true,
       enumerable: true,
       get() {
@@ -428,7 +443,9 @@ export const createProxyContext = <const Context extends GMWorldContext>(
       },
     };
   }
-  for (const key of ["top", "parent", "frames"]) {
+  const frameKeys = ["top", "parent", "frames"];
+  for (let i = 0; i < frameKeys.length; i++) {
+    const key = frameKeys[i];
     const descriptor = ownDescs[key];
     const hostValue = Reflect.get(roots.hostWindow, key, roots.hostWindow);
     if (hostValue === undefined && !descriptor) continue;
@@ -451,6 +468,38 @@ export const createProxyContext = <const Context extends GMWorldContext>(
       ownDescs.eval.value = undefined;
     }
   }
+
+  // 管理器提供的内容一律在创建沙盒前写成数据描述符，不能创建后再赋值：沙盒的描述符抄自 window，
+  // 其他窗口或扩展在同名属性上留下的 setter 也在其中，赋值会把 GM 函数交给它
+  const define = (key: string, value: unknown) => {
+    const descriptor = Object.create(null);
+    descriptor.value = value;
+    descriptor.enumerable = ownDescs[key]?.enumerable ?? true;
+    descriptor.writable = descriptor.configurable = true;
+    ownDescs[key] = descriptor;
+  };
+
+  // 处理特殊关键字，不能穿越出沙盒，也不能被外部修改
+  define("define", undefined);
+  define("module", undefined);
+  define("exports", undefined);
+
+  // 把 GM Api (或其他全域API) 复制到 脚本window
+  // 不用 for...of：页面可改写数组迭代器，以伪造的名称决定 GM 函数写到哪里
+  const contextKeys = Object.keys(context);
+  for (let i = 0; i < contextKeys.length; i++) {
+    const key = contextKeys[i];
+    if (key in protect || key === "window") continue; // window 的内容见下
+    define(key, context[key]);
+  }
+
+  // @grant window.close、@grant window.focus
+  const cWindow = context.window as (Window & Record<string, any>) | undefined;
+  if (cWindow?.close) define("close", cWindow.close);
+  if (cWindow?.focus) define("focus", cWindow.focus);
+
+  // 从网页 console 隔离出来的沙盒 console
+  define("console", Object.create(ConsolePrototype, initConsoleDescs));
 
   // 一次性 get, 用于 with(this.$) 设计
   ownDescs.$ = {
@@ -483,44 +532,13 @@ export const createProxyContext = <const Context extends GMWorldContext>(
   mySandbox = Object.create(Object.getPrototypeOf(sharedInitCopy), ownDescs) as typeof globalThis &
     Record<PropertyKey, any>;
 
-  // 处理特殊关键字，不能穿越出沙盒，也不能被外部修改
-  for (const key of ["define", "module", "exports"]) {
-    mySandbox[key] = undefined;
-  }
-
-  // 脚本window设置
-
-  // 把 GM Api (或其他全域API) 复制到 脚本window
-  // 请手动检查避开key，防止与window的属性setter有冲突 或 属性名重复
-  for (const key of Object.keys(context)) {
-    if (key in protect || key === "window") continue;
-    mySandbox[key] = context[key]; // window以外
-  }
-
-  // 把 GM context物件的 window属性内容移至exposedWindow
-  // 由于目前只有 window.close, window.open, window.onurlchange, 不需要循环 window
-  const cWindow = context.window as (Window & Record<string, any>) | undefined;
-
-  // @grant window.close
-  if (cWindow?.close) {
-    mySandbox.close = cWindow.close;
-  }
-
-  // @grant window.focus
-  if (cWindow?.focus) {
-    mySandbox.focus = cWindow.focus;
-  }
-
   // @grant window.onurlchange
   if (context?.onurlchange === null) {
     const handle = function (this: Window & Record<string, any>, e: UrlChangeEvent) {
       this.onurlchange?.(e);
     } as EventListener;
-    (<EventTarget>roots.hostWindow).addEventListener("urlchange", handle.bind(mySandbox), false);
+    hostAddEventListener("urlchange", Native.bind(handle, mySandbox), false);
   }
-
-  // 从网页 console 隔离出来的沙盒 console
-  mySandbox.console = Object.create(ConsolePrototype, initConsoleDescs);
 
   return mySandbox;
 };

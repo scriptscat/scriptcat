@@ -1,6 +1,6 @@
 {
   "name": "scriptcat",
-  "version": "1.5.2",
+  "version": "1.6.0-beta",
   "description": "脚本猫,一个可以执行用户脚本的浏览器扩展,万物皆可脚本化,让你的浏览器可以做更多的事情!",
   "author": "CodFrm",
   "license": "GPLv3",
@@ -46,7 +46,6 @@
     "dexie": "^4.0.10",
     "dompurify": "^3.4.16",
     "eslint-linter-browserify": "9.26.0",
-    "eventemitter3": "^5.0.1",
     "fast-xml-parser": "^5.11.1",
     "highlight.js": "^11.11.1",
     "i18next": "^26.0.3",

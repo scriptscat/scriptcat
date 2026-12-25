@@ -1,5 +1,3 @@
-import EventEmitter from "eventemitter3";
-
 type DownloadChangedListener = (downloadDelta: chrome.downloads.DownloadDelta) => void;
 type DetermineFilenameListener = (
   downloadItem: chrome.downloads.DownloadItem,
@@ -13,38 +11,39 @@ type DownloadItem = chrome.downloads.DownloadItem & {
 
 export default class Downloads {
   downloadIdAccum: number = 0;
-  hook = new EventEmitter<string, any>();
+  private changedListeners = new Set<DownloadChangedListener>();
+  private filenameListeners = new Set<DetermineFilenameListener>();
   items = new Map<number, DownloadItem>();
   autoComplete = true;
   autoCompleteDelay = 1;
 
   onChanged = {
     addListener: (callback: DownloadChangedListener) => {
-      this.hook.addListener("onChanged", callback);
+      this.changedListeners.add(callback);
     },
     removeListener: (callback: DownloadChangedListener) => {
-      this.hook.removeListener("onChanged", callback);
+      this.changedListeners.delete(callback);
     },
-    hasListener: (callback: DownloadChangedListener) => this.hook.listeners("onChanged").includes(callback),
-    hasListeners: () => this.hook.listenerCount("onChanged") > 0,
+    hasListener: (callback: DownloadChangedListener) => this.changedListeners.has(callback),
+    hasListeners: () => this.changedListeners.size > 0,
   };
 
   onDeterminingFilename = {
     addListener: (callback: DetermineFilenameListener) => {
-      this.hook.addListener("onDeterminingFilename", callback);
+      this.filenameListeners.add(callback);
     },
     removeListener: (callback: DetermineFilenameListener) => {
-      this.hook.removeListener("onDeterminingFilename", callback);
+      this.filenameListeners.delete(callback);
     },
-    hasListener: (callback: DetermineFilenameListener) =>
-      this.hook.listeners("onDeterminingFilename").includes(callback),
-    hasListeners: () => this.hook.listenerCount("onDeterminingFilename") > 0,
+    hasListener: (callback: DetermineFilenameListener) => this.filenameListeners.has(callback),
+    hasListeners: () => this.filenameListeners.size > 0,
   };
 
   reset() {
     this.downloadIdAccum = 0;
     this.items.clear();
-    this.hook.removeAllListeners();
+    this.changedListeners.clear();
+    this.filenameListeners.clear();
     this.autoComplete = true;
     this.autoCompleteDelay = 1;
     this.clearLastError();
@@ -221,8 +220,7 @@ export default class Downloads {
   }
 
   private async determineFilename(item: DownloadItem) {
-    const listeners = this.hook.listeners("onDeterminingFilename") as DetermineFilenameListener[];
-    if (listeners.length === 0) return;
+    if (this.filenameListeners.size === 0) return;
 
     const suggestion = await new Promise<chrome.downloads.FilenameSuggestion | undefined>((resolve) => {
       let settled = false;
@@ -231,7 +229,7 @@ export default class Downloads {
         settled = true;
         resolve(value);
       };
-      listeners.forEach((listener) => listener({ ...item } as chrome.downloads.DownloadItem, suggest));
+      this.emitDeterminingFilename(item, suggest);
       setTimeout(() => suggest(), 50);
     });
 
@@ -254,8 +252,12 @@ export default class Downloads {
     return true;
   }
 
+  emitDeterminingFilename(item: DownloadItem, suggest: Parameters<DetermineFilenameListener>[1]) {
+    for (const listener of [...this.filenameListeners]) listener({ ...item }, suggest);
+  }
+
   private emitChanged(delta: chrome.downloads.DownloadDelta) {
-    this.hook.emit("onChanged", delta);
+    for (const listener of [...this.changedListeners]) listener(delta);
   }
 
   private maybeAsync<T>(value: T, callback?: Callback<T>) {

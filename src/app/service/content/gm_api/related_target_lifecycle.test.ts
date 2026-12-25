@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { ScriptEnvTag } from "@Packages/message/consts";
 import { CustomEventMessage } from "@Packages/message/custom_event_message";
-import { Server } from "@Packages/message/server";
 import type { ScriptRunResource } from "@App/app/repo/scripts";
-import { ScriptExecutor } from "../script_executor";
-import { ScriptRuntime } from "../script_runtime";
+import { serveElementRequests } from "../script_runtime";
 import GMApi from "./gm_api";
 
 let flagCounter = 0;
@@ -13,15 +10,7 @@ function createApiWithContentRuntime() {
   const eventFlag = `related-target-lifecycle-test-${++flagCounter}`;
   const sender = new CustomEventMessage(eventFlag, false, "");
   const receiver = new CustomEventMessage(eventFlag, true, "");
-  const server = new Server("content", receiver);
-  const runtime = new ScriptRuntime(
-    ScriptEnvTag.content,
-    server,
-    receiver,
-    new ScriptExecutor(receiver, receiver),
-    undefined
-  );
-  runtime.contentInit();
+  serveElementRequests(receiver);
 
   const scriptRes: ScriptRunResource = {
     uuid: "related-target-lifecycle-test",

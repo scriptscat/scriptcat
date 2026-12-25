@@ -1,4 +1,4 @@
-import EventEmitter from "eventemitter3";
+import EventEmitter from "./event_emitter";
 import LoggerCore from "@App/app/logger/core";
 import { type TMessage } from "./types";
 import type { SystemConfigKey, SystemConfigValueType } from "@App/pkg/config/config";
@@ -38,7 +38,7 @@ export interface IMessageQueueExtended extends IMessageQueue, IMessageQueueExtra
 
 // 消息队列
 export class MessageQueue implements IMessageQueue {
-  private EE = new EventEmitter<string, any>();
+  private EE = new EventEmitter();
 
   constructor() {
     chrome.runtime.onMessage.addListener((msg: TMessage) => {

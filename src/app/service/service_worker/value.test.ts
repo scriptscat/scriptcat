@@ -10,7 +10,7 @@ import type { ScriptDAO } from "@App/app/repo/scripts";
 import { ValueDAO, type Value } from "@App/app/repo/value";
 import { MockMessage } from "@Packages/message/mock_message";
 import { Server } from "@Packages/message/server";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import { MessageQueue } from "@Packages/message/message_queue";
 import type { ValueUpdateSender } from "../content/types";
 import { getStorageName } from "@App/pkg/utils/utils";
@@ -67,7 +67,7 @@ describe("ValueService - setValue 方法测试", () => {
 
   beforeEach(() => {
     // 创建消息系统
-    const eventEmitter = new EventEmitter<string, any>();
+    const eventEmitter = new EventEmitter();
     const mockMessage = new MockMessage(eventEmitter);
     const server = new Server("test", mockMessage);
     mockGroup = server.group("value");
@@ -486,7 +486,7 @@ describe("ValueService —— 共享 storagename 的回收站感知", () => {
   });
 
   it("彻底删除某脚本时,若共用同一 storagename 的脚本尚在回收站,则不得删除共享 value", async () => {
-    const eventEmitter = new EventEmitter<string, any>();
+    const eventEmitter = new EventEmitter();
     const server = new Server("test", new MockMessage(eventEmitter));
     const mq = new MessageQueue();
     const service = new ValueService(server.group("value"), mq);
@@ -533,7 +533,7 @@ describe("ValueService —— 共享 storagename 的回收站感知", () => {
   });
 
   it("两张表都没有脚本使用该 storagename 时才删除 value", async () => {
-    const eventEmitter = new EventEmitter<string, any>();
+    const eventEmitter = new EventEmitter();
     const server = new Server("test", new MockMessage(eventEmitter));
     const mq = new MessageQueue();
     const service = new ValueService(server.group("value"), mq);

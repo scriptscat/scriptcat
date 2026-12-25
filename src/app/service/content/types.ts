@@ -1,6 +1,11 @@
 import type { REncoded } from "@App/pkg/utils/message_value";
 
-export type ScriptFunc = (named: { [key: string]: any } | undefined, scriptName: string) => any;
+/** 编译所得的函数返回真正执行脚本的函数，见 compileScriptCodeByResource */
+export type ScriptFunc = (
+  named: { [key: string]: any } | undefined,
+  scriptName: string,
+  apply: typeof Reflect.apply
+) => any;
 
 // exec_script.ts
 

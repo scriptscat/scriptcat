@@ -1,5 +1,7 @@
 import GMContext from "./gm_context";
+import { Native, optionsView } from "../global";
 import { uuidv4 } from "@App/pkg/utils/uuid";
+import { notThenable } from "@Packages/message/not_thenable";
 import type { MessageConnect } from "@Packages/message/types";
 import type {
   ChatReply,
@@ -97,10 +99,14 @@ export class ConversationInstance {
 
   private background: boolean;
 
+  // 页面能在 Promise 解析过程中取得对话实例，用私有字段避免暴露 GM 方法
+  #gmSendMessage: (api: string, params: any[]) => Promise<any>;
+  #gmConnect: (api: string, params: any[]) => Promise<MessageConnect>;
+
   constructor(
     private conv: Conversation,
-    private gmSendMessage: (api: string, params: any[]) => Promise<any>,
-    private gmConnect: (api: string, params: any[]) => Promise<MessageConnect>,
+    gmSendMessage: (api: string, params: any[]) => Promise<any>,
+    gmConnect: (api: string, params: any[]) => Promise<MessageConnect>,
     private scriptUuid: string,
     initialTools?: ConversationCreateOptions["tools"],
     commands?: Record<string, CommandHandler>,
@@ -109,6 +115,8 @@ export class ConversationInstance {
     cache?: boolean,
     background?: boolean
   ) {
+    this.#gmSendMessage = gmSendMessage;
+    this.#gmConnect = gmConnect;
     this.ephemeral = ephemeral || false;
     this.background = background || false;
     this.cache = cache;
@@ -161,13 +169,13 @@ export class ConversationInstance {
     }
 
     // 通过 GM API connect 建立流式连接
-    const connectParams: Record<string, unknown> = {
+    const connectParams: Record<string, unknown> = Object.assign(Object.create(null), {
       conversationId: this.conv.id,
       generation: this.conv.generation,
       message: content,
       tools: toolDefs.length > 0 ? toolDefs : undefined,
       scriptUuid: this.scriptUuid,
-    };
+    });
 
     if (this.cache !== undefined) {
       connectParams.cache = this.cache;
@@ -182,7 +190,7 @@ export class ConversationInstance {
       connectParams.modelId = this.conv.modelId;
     }
 
-    const conn = await this.gmConnect("CAT_agentConversationChat", [connectParams]);
+    const conn = await this.#gmConnect("CAT_agentConversationChat", [connectParams]);
 
     const reply = await this.processChat(conn, handlers);
 
@@ -201,7 +209,7 @@ export class ConversationInstance {
     const textContent = getTextContent(content);
     const cmdResult = await this.tryExecuteCommand(textContent);
     if (cmdResult !== undefined) {
-      return {
+      return notThenable({
         [Symbol.asyncIterator]() {
           let yielded = false;
           return {
@@ -217,7 +225,7 @@ export class ConversationInstance {
             },
           };
         },
-      };
+      });
     }
 
     const { toolDefs, handlers } = this.mergeTools(options?.tools);
@@ -227,13 +235,13 @@ export class ConversationInstance {
       this.messageHistory.push({ role: "user", content });
     }
 
-    const connectParams: Record<string, unknown> = {
+    const connectParams: Record<string, unknown> = Object.assign(Object.create(null), {
       conversationId: this.conv.id,
       generation: this.conv.generation,
       message: content,
       tools: toolDefs.length > 0 ? toolDefs : undefined,
       scriptUuid: this.scriptUuid,
-    };
+    });
 
     if (this.cache !== undefined) {
       connectParams.cache = this.cache;
@@ -248,7 +256,7 @@ export class ConversationInstance {
       connectParams.modelId = this.conv.modelId;
     }
 
-    const conn = await this.gmConnect("CAT_agentConversationChat", [connectParams]);
+    const conn = await this.#gmConnect("CAT_agentConversationChat", [connectParams]);
 
     // chat 连接不会收到 sync 事件（sync 快照仅由 attach 的 SW 端发出），
     // 公开签名与 scriptcat.d.ts 保持一致：chatStream 只产出 StreamChunk
@@ -314,7 +322,7 @@ export class ConversationInstance {
         createtime: Date.now(),
       }));
     }
-    const messages = await this.gmSendMessage("CAT_agentConversation", [
+    const messages = await this.#gmSendMessage("CAT_agentConversation", [
       {
         action: "getMessages",
         conversationId: this.conv.id,
@@ -331,7 +339,7 @@ export class ConversationInstance {
       this.messageHistory = [];
       return;
     }
-    await this.gmSendMessage("CAT_agentConversation", [
+    await this.#gmSendMessage("CAT_agentConversation", [
       {
         action: "clearMessages",
         conversationId: this.conv.id,
@@ -343,7 +351,7 @@ export class ConversationInstance {
 
   // 持久化对话
   async save(): Promise<void> {
-    await this.gmSendMessage("CAT_agentConversation", [
+    await this.#gmSendMessage("CAT_agentConversation", [
       {
         action: "save",
         conversationId: this.conv.id,
@@ -355,7 +363,7 @@ export class ConversationInstance {
 
   // 附加到后台运行中的会话，返回流式事件（首个 chunk 为 sync 快照）
   async attach(): Promise<AsyncIterable<ConversationStreamChunk>> {
-    const conn = await this.gmConnect("CAT_agentAttachToConversation", [
+    const conn = await this.#gmConnect("CAT_agentAttachToConversation", [
       { conversationId: this.conv.id, generation: this.conv.generation, scriptUuid: this.scriptUuid },
     ]);
     return this.processStream(conn, new Map());
@@ -721,7 +729,7 @@ export class ConversationInstance {
       wake?.();
     };
 
-    return {
+    return notThenable({
       [Symbol.asyncIterator]() {
         return {
           async next(): Promise<IteratorResult<ConversationStreamChunk>> {
@@ -747,7 +755,7 @@ export class ConversationInstance {
           },
         };
       },
-    };
+    });
   }
 
   // 处理 ephemeral 流式 chat 的响应（收集 assistant 消息到内存历史）
@@ -792,7 +800,7 @@ export class ConversationInstance {
       blocks = [];
       toolCalls = [];
     };
-    return {
+    return notThenable({
       [Symbol.asyncIterator]() {
         const iterator = inner[Symbol.asyncIterator]();
         return {
@@ -828,7 +836,7 @@ export class ConversationInstance {
           },
         };
       },
-    };
+    });
   }
 
   // 执行用户定义的 tool handlers。
@@ -893,10 +901,10 @@ function buildInstance(
   conv: Conversation,
   options?: ConversationCreateOptions
 ): ConversationInstance {
-  return new ConversationInstance(
+  const instance = new ConversationInstance(
     conv,
-    ctx.sendMessage.bind(ctx),
-    ctx.connect.bind(ctx),
+    Native.bind(ctx.sendMessage, ctx),
+    Native.bind(ctx.connect, ctx),
     ctx.scriptRes?.uuid || "",
     options?.tools,
     options?.commands,
@@ -905,6 +913,7 @@ function buildInstance(
     options?.cache,
     options?.background
   );
+  return notThenable(instance);
 }
 
 // CAT.agent.conversation API 对象，注入到脚本上下文
@@ -924,6 +933,7 @@ export default class CATAgentApi {
   @GMContext.API({ follow: "CAT.agent.conversation" })
   public "CAT.agent.conversation.create"(options: ConversationCreateOptions = {}): Promise<ConversationInstance> {
     return (async () => {
+      options = optionsView(options);
       if (options.ephemeral) {
         // ephemeral 模式：不发请求到 SW，直接在脚本端构造
         const conv: Conversation = {

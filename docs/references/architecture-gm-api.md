@@ -102,7 +102,8 @@ concurrent write, including in the moment between a bfcache restore and its snap
 
 ### Adding a GM API (sketch)
 
-1. Add the method to the content `GMApi` with `@GMContext.API({ alias: "GM.foo" })`.
+1. Add the method to the content `GMApi` with `@GMContext.API({ alias: "GM.foo" })`. By default it runs in the page's realm;
+   follow the [rules for `inject.js` code](./architecture-execution.md#writing-code-that-runs-in-injectjs).
 2. **Pick the transport by shape, not by habit** — check the nearest existing API of the same shape before
    choosing:
    - **Single request/reply** (a value lookup, a one-shot action) → `sendMessage`.

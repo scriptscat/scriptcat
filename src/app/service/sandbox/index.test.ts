@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { initTestEnv } from "@Tests/utils";
 import { MockMessage } from "@Packages/message/mock_message";
 import { Server } from "@Packages/message/server";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import type { WindowMessage } from "@Packages/message/window_message";
 import { SandboxManager } from "./index";
 
@@ -17,7 +17,7 @@ describe("SandboxManager 就绪与通道自检上报", () => {
   });
 
   it("初始化时立即上报就绪，不等待 getExtensionEnv 完成", () => {
-    const bus = new MockMessage(new EventEmitter<string, any>());
+    const bus = new MockMessage(new EventEmitter());
     const offscreenServer = new Server("offscreen", bus);
     const preparationSandbox = vi.fn();
     offscreenServer.on("preparationSandbox", preparationSandbox);
@@ -31,7 +31,7 @@ describe("SandboxManager 就绪与通道自检上报", () => {
   });
 
   it("getExtensionEnv 及时响应时，上报通道自检成功", async () => {
-    const bus = new MockMessage(new EventEmitter<string, any>());
+    const bus = new MockMessage(new EventEmitter());
     const offscreenServer = new Server("offscreen", bus);
     offscreenServer.on("preparationSandbox", vi.fn());
     offscreenServer.on("getExtensionEnv", () => ({ inIncognitoContext: false }));
@@ -52,7 +52,7 @@ describe("SandboxManager 就绪与通道自检上报", () => {
 
   it("getExtensionEnv 超时未响应时，上报通道自检失败(附带具体原因)", async () => {
     vi.useFakeTimers();
-    const bus = new MockMessage(new EventEmitter<string, any>());
+    const bus = new MockMessage(new EventEmitter());
     const offscreenServer = new Server("offscreen", bus);
     offscreenServer.on("preparationSandbox", vi.fn());
     // 注册一个永不 resolve 的处理器，模拟父层收到请求但从未响应(通道单向不可用)，

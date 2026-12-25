@@ -304,6 +304,34 @@ describe("shouldFnBind", () => {
 });
 
 describe("createContext: capability and lifecycle contract", () => {
+  it("挂载 GM_cookie.set 等下级函数时，不触发页面在 Object.prototype 上设的访问器", () => {
+    const names = ["set", "list", "delete"];
+    const received: unknown[] = [];
+    for (const name of names) {
+      Object.defineProperty(Object.prototype, name, {
+        configurable: true,
+        get: () => undefined,
+        set: (value) => received.push(value),
+      });
+    }
+    let context: ReturnType<typeof createContext>;
+    try {
+      context = createContext(
+        createScriptInfo({ grant: ["GM_cookie"] }),
+        { script: { name: "create-context-test" }, scriptMetaStr: "" },
+        "vitest",
+        undefined as any,
+        undefined as any,
+        new Set(["GM_cookie"])
+      );
+    } finally {
+      for (const name of names) delete (Object.prototype as unknown as Record<string, unknown>)[name];
+    }
+
+    expect(received).toEqual([]);
+    for (const name of names) expect(context.GM_cookie[name]).toBeTypeOf("function");
+  });
+
   const resourceGrantChecks: Array<{
     grant: string;
     read: (context: ReturnType<typeof createContext>) => unknown;
@@ -955,6 +983,29 @@ describe("createProxyContext: deterministic realm contract", () => {
     expect(fixture.sandbox.contentMsg).toBeUndefined();
     expect(fixture.sandbox.grantSet).toBeUndefined();
     expect(fixture.sandbox.EE).toBeUndefined();
+  });
+
+  it.each([
+    ["window 自身", (fixture: ReturnType<typeof createSplitRealmRoots>) => fixture.hostWindow],
+    ["window 的原型", (fixture: ReturnType<typeof createSplitRealmRoots>) => fixture.hostWindowPrototype],
+    ["realmGlobal", (fixture: ReturnType<typeof createSplitRealmRoots>) => fixture.realmGlobal],
+  ])("%s 上有锁死的同名 setter 时，GM API 仍写入沙盒且不触发它", (_, ownerOf) => {
+    const fixture = createSplitRealmRoots();
+    const received = vi.fn();
+    const names = ["GM_getValue", "GM_info", "unsafeWindow", "close", "focus", "console", "define"];
+    for (const name of names) {
+      Object.defineProperty(ownerOf(fixture), name, { configurable: false, get: () => "page", set: received });
+    }
+    const api = { GM_getValue: vi.fn(), GM_info: {}, unsafeWindow: fixture.hostWindow };
+    const granted = { close: vi.fn(), focus: vi.fn() };
+    const context = Object.assign(Object.create(null), { ...api, window: granted });
+
+    const sandbox = createProxyContext(context, fixture.roots);
+
+    expect(received).not.toHaveBeenCalled();
+    expect(sandbox).toMatchObject({ ...api, ...granted, define: undefined });
+    expect(sandbox.console).not.toBe("page");
+    expect(Reflect.set(sandbox, "GM_getValue", 1)).toBe(true);
   });
 
   it("沒有 window.onurlchange grant 時不建立 accessor 或 host navigation channel", () => {

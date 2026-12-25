@@ -1,10 +1,10 @@
 import type { Message, MessageConnect, RuntimeMessageSender, TMessage } from "./types";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "./event_emitter";
 import { sleep } from "@App/pkg/utils/utils";
 
 export class MockMessageConnect implements MessageConnect {
-  EE: EventEmitter<string, any> | null;
-  constructor(EE: EventEmitter<string, any>) {
+  EE: EventEmitter | null;
+  constructor(EE: EventEmitter) {
     this.EE = EE;
   }
 
@@ -51,11 +51,11 @@ export class MockMessageConnect implements MessageConnect {
 }
 
 export class MockMessage implements Message {
-  constructor(protected EE: EventEmitter<string, any>) {}
+  constructor(protected EE: EventEmitter) {}
 
   connect(data: TMessage): Promise<MessageConnect> {
     return new Promise((resolve) => {
-      const EE = new EventEmitter<string, any>();
+      const EE = new EventEmitter();
       const con = new MockMessageConnect(EE);
       resolve(con);
       sleep(1).then(() => {

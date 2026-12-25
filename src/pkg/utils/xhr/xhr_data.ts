@@ -1,4 +1,5 @@
 import { base64ToUint8, uint8ToBase64 } from "../datatype";
+import { fetchBlobUrl } from "../blob_url";
 
 export const typedArrayTypes = [
   Int8Array,
@@ -28,16 +29,6 @@ const innerToBlobUrl =
         // 执行端：service_worker
         throw "Invalid Call of innerToBlobUrl"; // 背景腳本在 offscreen 執行
       };
-const innerFromBlobUrl = async (f: string): Promise<Blob> => {
-  // 执行端：service_worker/offscreen
-  if (f.length === 36) {
-    throw "Invalid Call of innerFromBlobUrl"; // 背景腳本在 offscreen 執行
-  } else {
-    const res = await fetch(f);
-    const blob = await res.blob();
-    return blob;
-  }
-};
 
 export const dataDecode = (pData: any) => {
   let kData = undefined;
@@ -58,10 +49,10 @@ export const dataDecode = (pData: any) => {
       kData = ubuf.buffer;
     } else if (pData.type === "Blob") {
       const [blobUrl] = pData.m;
-      kData = Promise.resolve(innerFromBlobUrl(blobUrl));
+      kData = Promise.resolve(fetchBlobUrl(blobUrl));
     } else if (pData.type === "File") {
       const [blobUrl, fileName, lastModified] = pData.m;
-      kData = Promise.resolve(innerFromBlobUrl(blobUrl)).then((blob) => {
+      kData = Promise.resolve(fetchBlobUrl(blobUrl)).then((blob) => {
         if (blob instanceof File) return blob;
         const type = blob.type || "application/octet-stream";
         return new File([blob], fileName, { type, lastModified });
@@ -73,7 +64,7 @@ export const dataDecode = (pData: any) => {
         d.map(async (o) => {
           if (o.type === "text") fd.append(o.key, o.val);
           else if (o.type === "file") {
-            const blob = await innerFromBlobUrl(o.val);
+            const blob = await fetchBlobUrl(o.val);
             let ret;
             if (o.filename) {
               const type = o.mimeType || blob.type || "application/octet-stream";

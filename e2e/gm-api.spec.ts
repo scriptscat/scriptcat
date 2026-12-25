@@ -549,7 +549,7 @@ function patchTargetMatchCode(code: string, targetUrl: string): string {
   const url = new URL(targetUrl);
   const targetPattern = `${url.protocol}//${url.hostname}/*${url.search}`;
   return code.replace(
-    /^\/\/\s*@match\s+.*\?(gm_api_sync|gm_api_async|inject_content|early_inject_content|early_inject_page|WINDOW_MESSAGE_TEST_SC|SANDBOX_TEST_SC|unwrap_e2e_test|GM_XHR_REDIRECT_TEST_SC|GM_XHR_TEST_SC)$/gm,
+    /^\/\/\s*@match\s+.*\?(gm_api_sync|gm_api_async|inject_content|early_inject_content|early_inject_page|WINDOW_MESSAGE_TEST_SC|SANDBOX_TEST_SC|unwrap_e2e_test|GM_XHR_REDIRECT_TEST_SC|GM_XHR_TEST_SC|test_sandbox_compatibility_sc)$/gm,
     `// @match        ${targetPattern}`
   );
 }
@@ -1032,6 +1032,29 @@ test.describe("GM API", () => {
     expect(summary.failed, "Some sandbox tests failed").toBe(0);
     expect(summary.passed, "No test results found - script may not have run").toBeGreaterThan(0);
   });
+
+  for (const world of ["page", "content"]) {
+    test(`Sandbox compatibility tests, @inject-into ${world} (sandbox_compatibility_test.js)`, async ({
+      context,
+      extensionId,
+    }) => {
+      const { summary, logs } = await runTestScript(
+        context,
+        extensionId,
+        "sandbox_compatibility_test.js",
+        `${gmApiMockServer.cspOrigin}/?test_sandbox_compatibility_sc`,
+        8_000,
+        {
+          requireOrigin: gmApiMockServer.origin,
+          patchCode: (code) => code.replace(/^(\/\/ @inject-into\s+)content$/m, `$1${world}`),
+        }
+      );
+
+      if (summary.failed !== 0) console.log("[sandbox_compatibility_test] logs:", logs.join("\n"));
+      expect(summary.failed, "Some sandbox compatibility tests failed").toBe(0);
+      expect(summary.passed, "No test results found - script may not have run").toBeGreaterThan(0);
+    });
+  }
 
   test("GM_xhr redirect tests (gm_xhr_redirect_test.js)", async ({ context, extensionId }) => {
     const { summary, logs } = await runTestScript(

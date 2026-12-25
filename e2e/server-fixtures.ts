@@ -32,12 +32,20 @@ const TEST_HOSTS = [
 
 const hostResolverRule = `--host-resolver-rules=MAP ${TEST_HOSTS.join(" 127.0.0.1,MAP ")} 127.0.0.1,EXCLUDE localhost`;
 
-const chromeArgs = [
-  `--disable-extensions-except=${pathToExtension}`,
-  `--load-extension=${pathToExtension}`,
+const chromeArgs = (extensionDirs: string[]) => [
+  `--disable-extensions-except=${extensionDirs.join()}`,
+  `--load-extension=${extensionDirs.join()}`,
   hostResolverRule,
   "--disable-gpu",
 ];
+
+/** 等到各扩展的 Service Worker 都已启动，返回扩展 ID */
+async function waitForExtensions(context: BrowserContext, count: number): Promise<string[]> {
+  while (context.serviceWorkers().length < count) {
+    await context.waitForEvent("serviceworker", { timeout: 14_000 });
+  }
+  return context.serviceWorkers().map((worker) => worker.url().split("/")[2]);
+}
 
 // CI（GitHub Actions）跑在非 root 用户下不会自动应用 --no-sandbox，关掉沙箱能省下每次
 // launchPersistentContext 的 sandbox/fork 开销；本地开发机上仍保留沙箱隔离。
@@ -46,37 +54,40 @@ const chromiumSandbox = !process.env.CI;
 export const test = base.extend<
   {
     context: BrowserContext;
+    /** 装了多个扩展时，取其中一个 */
     extensionId: string;
+    extensionIds: string[];
   },
-  { netProfileDir: string }
+  { extensionDirs: string[]; netProfileDir: string }
 >({
+  extensionDirs: [[pathToExtension], { option: true, scope: "worker" }],
   // Worker 级 fixture：启用 userScripts 权限的 Phase 1（含 chrome://extensions 导航 +
   // developerPrivate 调用）每个 worker 只做一次，而不是每个 test 都重新做一遍。
   // 参照 e2e/gm-api.spec.ts 已验证过的模式。
   netProfileDir: [
-    // eslint-disable-next-line no-empty-pattern
-    async ({}, use) => {
+    async ({ extensionDirs }, use) => {
       const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pw-ext-net-profile-"));
 
       const ctx1 = await chromium.launchPersistentContext(userDataDir, {
         headless: false,
-        args: [...headlessArgs(), ...chromeArgs],
+        args: [...headlessArgs(), ...chromeArgs(extensionDirs)],
         timeout: 60_000,
         chromiumSandbox,
       });
-      let [bg] = ctx1.serviceWorkers();
-      if (!bg) bg = await ctx1.waitForEvent("serviceworker", { timeout: 14_000 });
-      const extensionId = bg.url().split("/")[2];
+      const extensionIds = await waitForExtensions(ctx1, extensionDirs.length);
       const extPage = await ctx1.newPage();
       await extPage.goto("chrome://extensions/");
       await extPage.waitForLoadState("domcontentloaded");
       await extPage.waitForFunction(() => !!(chrome as any).developerPrivate, { timeout: 10_000 });
-      await extPage.evaluate(async (id) => {
-        await (chrome as any).developerPrivate.updateExtensionConfiguration({
-          extensionId: id,
-          userScriptsAccess: true,
-        });
-      }, extensionId);
+      await extPage.evaluate(async (ids) => {
+        for (const extensionId of ids) {
+          await (chrome as any).developerPrivate.updateExtensionConfiguration({
+            extensionId,
+            userScriptsAccess: true,
+            incognitoAccess: true,
+          });
+        }
+      }, extensionIds);
       await extPage.close();
       await ctx1.close();
 
@@ -85,7 +96,7 @@ export const test = base.extend<
     },
     { scope: "worker" },
   ],
-  context: async ({ netProfileDir }, use) => {
+  context: async ({ extensionDirs, netProfileDir }, use) => {
     // 每个测试使用从预配置 profile 拷贝出的独立目录，避免脚本/storage 状态泄漏到后续测试，
     // 同时跳过每个测试都重新做一次的 Phase 1 权限配置。
     const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pw-ext-net-test-"));
@@ -93,26 +104,28 @@ export const test = base.extend<
 
     const context = await chromium.launchPersistentContext(userDataDir, {
       headless: false,
-      args: [...headlessArgs(), ...chromeArgs],
+      args: [...headlessArgs(), ...chromeArgs(extensionDirs)],
       timeout: 60_000,
       chromiumSandbox,
     });
-    const [sw] = context.serviceWorkers();
-    if (!sw) await context.waitForEvent("serviceworker", { timeout: 14_000 });
+    await waitForExtensions(context, extensionDirs.length);
     await use(context);
     await context.close();
     fs.rmSync(userDataDir, { recursive: true, force: true });
   },
-  extensionId: async ({ context }, use) => {
-    let [background] = context.serviceWorkers();
-    if (!background) background = await context.waitForEvent("serviceworker", { timeout: 14_000 });
-    const extensionId = background.url().split("/")[2];
-    const initPage = await context.newPage();
-    await initPage.goto(`chrome-extension://${extensionId}/src/options.html`);
-    await initPage.waitForLoadState("domcontentloaded");
-    await initPage.evaluate(() => localStorage.setItem("firstUse", "false"));
-    await initPage.close();
-    await use(extensionId);
+  extensionIds: async ({ context, extensionDirs }, use) => {
+    const extensionIds = await waitForExtensions(context, extensionDirs.length);
+    for (const extensionId of extensionIds) {
+      const initPage = await context.newPage();
+      await initPage.goto(`chrome-extension://${extensionId}/src/options.html`);
+      await initPage.waitForLoadState("domcontentloaded");
+      await initPage.evaluate(() => localStorage.setItem("firstUse", "false"));
+      await initPage.close();
+    }
+    await use(extensionIds);
+  },
+  extensionId: async ({ extensionIds }, use) => {
+    await use(extensionIds[0]);
   },
 });
 

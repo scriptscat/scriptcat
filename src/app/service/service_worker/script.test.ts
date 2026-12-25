@@ -10,7 +10,7 @@ import { MessageQueue } from "@Packages/message/message_queue";
 import { MockMessage } from "@Packages/message/mock_message";
 import { Server } from "@Packages/message/server";
 import { SystemConfig } from "@App/pkg/config/config";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import type { ValueService } from "./value";
 import type { ResourceService } from "./resource";
 import type { TDeleteScript, TInstallScript, TSortedScript } from "@App/app/service/queue";
@@ -71,7 +71,7 @@ const makeTrashScript = (overrides: Partial<TrashScript> = {}): TrashScript => (
 /** 构造一个依赖齐备的 ScriptService,并返回可断言的协作者 */
 export const buildService = () => {
   const mq = new MessageQueue();
-  const server = new Server("test", new MockMessage(new EventEmitter<string, any>()));
+  const server = new Server("test", new MockMessage(new EventEmitter()));
   const group = server.group("script");
   const systemConfig = new SystemConfig(mq);
   const scriptDAO = new ScriptDAO();
@@ -845,7 +845,7 @@ describe("ScriptService selfMetadata 用户覆盖", () => {
   const savedSelfMetadata = () => vi.mocked(mockScriptDAO.update).mock.calls[0][1].selfMetadata;
 
   beforeEach(() => {
-    const eventEmitter = new EventEmitter<string, any>();
+    const eventEmitter = new EventEmitter();
     const server = new Server("test", new MockMessage(eventEmitter));
     mockGroup = server.group("script");
     mockMessageQueue = new MessageQueue();

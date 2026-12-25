@@ -1,4 +1,4 @@
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import { describe, expect, it, vi } from "vitest";
 import { MockMessage } from "@Packages/message/mock_message";
 import { SenderRuntime, Server } from "@Packages/message/server";

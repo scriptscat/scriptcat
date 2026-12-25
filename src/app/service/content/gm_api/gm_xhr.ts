@@ -1,4 +1,5 @@
-import { Native } from "../global";
+import { Native, optionsView, resolveURL } from "../global";
+import { promiseThen, toLowerCase, toUpperCase } from "../native_methods";
 import type { CustomEventMessage } from "@Packages/message/custom_event_message";
 import type GMApi from "./gm_api";
 import { dataEncode } from "@App/pkg/utils/xhr/xhr_data";
@@ -186,28 +187,30 @@ export function GM_xmlhttpRequest(
         retPromiseReject = reject;
       })
     : null;
+  details = optionsView(details);
   const urlPromiseLike = typeof details.url === "object" ? convObjectToURL(details.url) : details.url;
   const dataPromise = dataEncode(details.data);
   const headers = details.headers;
+  let cookie = details.cookie;
   if (headers) {
-    for (const key of Object.keys(headers)) {
-      if (key.toLowerCase() === "cookie") {
-        details.cookie = headers[key];
+    const headerNames = Object.keys(headers);
+    for (let i = 0; i < headerNames.length; i++) {
+      const key = headerNames[i];
+      if (toLowerCase(key) === "cookie") {
+        cookie = headers[key];
         delete headers[key];
       }
     }
   }
   const contentContext = details.context;
-  if (details.method) {
-    details.method = `${details.method}`.toUpperCase() as typeof details.method;
-  }
+  const method = details.method && (toUpperCase(`${details.method}`) as typeof details.method);
 
   let param: GMSend.XHRDetails | null = {
-    method: details.method,
+    method,
     timeout: details.timeout,
     url: "",
     headers: details.headers,
-    cookie: details.cookie,
+    cookie,
     responseType: details.responseType,
     overrideMimeType: details.overrideMimeType,
     anonymous: details.anonymous,
@@ -215,21 +218,21 @@ export function GM_xmlhttpRequest(
     password: details.password,
     redirect: details.redirect,
     fetch: details.fetch,
+    data: undefined, // 写明该键，否则赋值会触发页面在 Object.prototype 上设的访问器
   };
   if (!param.headers) {
-    param.headers = {};
+    param.headers = Object.create(null) as NonNullable<typeof param.headers>;
   }
   if (details.nocache) {
     param.headers["Cache-Control"] = "no-cache";
   }
   let connect: MessageConnect | null;
-  const responseTypeOriginal = details.responseType?.toLocaleLowerCase() || "";
+  const responseTypeOriginal = toLowerCase(`${details.responseType || ""}`);
   let doAbort: ((o: TXhrCallBackArg) => void) | null = null;
   (async () => {
-    const [urlResolved, dataResolved] = await Promise.all([urlPromiseLike, dataPromise]);
-    const u = new URL(urlResolved, window.location.href);
-    param.url = u.href;
-    param.data = dataResolved;
+    const url = typeof urlPromiseLike === "string" ? urlPromiseLike : await urlPromiseLike;
+    param.data = await dataPromise;
+    param.url = resolveURL(url, window.location.href);
 
     // 处理返回数据
     const isStreamResponse = responseTypeOriginal === "stream";
@@ -524,7 +527,7 @@ export function GM_xmlhttpRequest(
         reqDone = true;
         // 不要进行 refCleanup ！要等待最后的 onloadend
         // doAbort 不是由通讯管控 onloadend. 需要手动处理. 排程在下一个 microTask 避免影响 Abort 流程
-        Promise.resolve({ ...data, type: "loadend" }).then(doLoadEnd);
+        promiseThen(Promise.resolve({ ...data, type: "loadend" }), doLoadEnd);
       }
       doAbort = null;
     };
@@ -563,13 +566,16 @@ export function GM_xmlhttpRequest(
             // 不要进行 refCleanup ！要等待最后的 onloadend
 
             // 此错误多为 API 非正常执行，估计不会有 loadend 触发。见 Aborted 处理
-            Promise.resolve({
-              error: "loadend",
-              responseHeaders: "",
-              readyState: 0,
-              status: 0,
-              statusText: "",
-            } as TXhrCallBackArg).then(doLoadEnd);
+            promiseThen(
+              Promise.resolve({
+                error: "loadend",
+                responseHeaders: "",
+                readyState: 0,
+                status: 0,
+                statusText: "",
+              } as TXhrCallBackArg),
+              doLoadEnd
+            );
           }
           return;
         }

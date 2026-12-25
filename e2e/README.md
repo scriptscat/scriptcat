@@ -102,6 +102,11 @@ Mocks are local HTTP servers, not stubbed internal code paths:
   `resource-update.spec.ts` and `gm-xhr-site-access.spec.ts`.
 - `gm-api.spec.ts` starts its own server and maps `content-security-policy.test` to it, so CSP behaviour is
   exercised without leaving the machine.
+- [`page-site.ts`](./page-site.ts) — a per-test server whose page bodies the test sets, plus `installScripts()`, which
+  installs through the extension's message API and waits for browser registration. `?hold` sends a frame's response
+  headers first and holds its body until the parent page is ready. Used by `page-isolation.spec.ts` and
+  `script-compat.spec.ts`. To install more than one extension, set the `extensionDirs` option and use `extensionIds`, as
+  `multiple-installs.spec.ts` does.
 - `agent-fixtures.ts` intercepts `**/mock-llm.test/**` through `context.route` and replies with scripted SSE
   frames built by `makeTextSSE` / `makeToolCallSSE` — the mock has no scenario branching of its own.
 

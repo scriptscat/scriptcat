@@ -11,6 +11,7 @@ import { MessageQueue, type IMessageQueue } from "@Packages/message/message_queu
 import { VSCodeConnect } from "./vscode-connect";
 import { ExternalAccessConnect } from "./external-access-connect";
 import { HtmlExtractorService } from "./html_extractor";
+import { fetchBlobUrl } from "@App/pkg/utils/blob_url";
 import { makeBlobURL } from "@App/pkg/utils/utils";
 import { type SandboxChannelHealth } from "./client";
 import { startChromeOffscreenKeepAliveLoop } from "./keep_alive";
@@ -147,9 +148,6 @@ export class BackgroundEnvManagerBase {
     });
 
     // fetch blob URL 并返回 Blob（供 SW 在 chrome.runtime 通道下还原 content script 创建的 blob URL）
-    this.offscreenServer.on("fetchBlob", async (params: { url: string }) => {
-      const res = await fetch(params.url);
-      return await res.blob();
-    });
+    this.offscreenServer.on("fetchBlob", (params: { url: string }) => fetchBlobUrl(params.url));
   }
 }

@@ -1,12 +1,10 @@
-import EventEmitter from "eventemitter3";
+import EventEmitter from "./event_emitter";
 import type { Message, MessageConnect, MessageSend, RuntimeMessageSender, TMessage, TMessageCommAction } from "./types";
 import { uuidv4 } from "@App/pkg/utils/uuid";
 
-const listenerMgr = new EventEmitter<string, any>(); // 单一管理器
+const listenerMgr = new EventEmitter(); // 单一管理器
 
 export class ExtensionMessage implements Message {
-  constructor(private backgroundPrimary = false) {}
-
   connect(data: TMessage): Promise<MessageConnect> {
     return new Promise((resolve) => {
       const con = chrome.runtime.connect();
@@ -30,13 +28,6 @@ export class ExtensionMessage implements Message {
     });
   }
 
-  tryEnableUserScriptConnectionListener = (..._args: any) => {
-    // empty function
-  };
-  tryEnableUserScriptMessageListener = (..._args: any) => {
-    // empty function
-  };
-
   onConnect(callback: (data: TMessage, con: MessageConnect) => void) {
     chrome.runtime.onConnect.addListener((port: chrome.runtime.Port) => {
       let myPort: chrome.runtime.Port | null = port;
@@ -55,41 +46,6 @@ export class ExtensionMessage implements Message {
       };
       myPort.onMessage.addListener(handler);
     });
-
-    if (this.backgroundPrimary) {
-      let addUserScriptConnectionListener: (() => void) | null = () => {
-        try {
-          // 监听用户脚本的连接
-          chrome.runtime.onUserScriptConnect.addListener((port: chrome.runtime.Port) => {
-            let myPort: chrome.runtime.Port | null = port;
-            const lastError = chrome.runtime.lastError;
-            if (lastError) {
-              console.error("chrome.runtime.lastError in chrome.runtime.onUserScriptConnect:", lastError);
-            }
-            const handler = (msg: TMessage) => {
-              const port = myPort;
-              if (port !== null) {
-                myPort = null;
-                port.onMessage.removeListener(handler);
-                callback(msg, new ExtensionMessageConnect(port));
-              }
-            };
-            myPort.onMessage.addListener(handler);
-          });
-          addUserScriptConnectionListener = null;
-        } catch {
-          // do nothing
-        }
-      };
-      // Firefox 需要先得到 userScripts 权限才能进行 onUserScriptConnect 的监听
-      this.tryEnableUserScriptConnectionListener = () => {
-        if (typeof chrome.runtime.onUserScriptConnect?.addListener === "function") {
-          addUserScriptConnectionListener && addUserScriptConnectionListener();
-        }
-      };
-      // Chrome 在初始化时就能监听
-      this.tryEnableUserScriptConnectionListener();
-    }
   }
 
   // 注意chrome.runtime.onMessage.addListener的回调函数需要返回true才能处理异步请求
@@ -107,51 +63,9 @@ export class ExtensionMessage implements Message {
         // 消息API发生错误因此不继续执行
         return false;
       }
-      if ((msg as any)?.type === "userScripts.LISTEN_CONNECTIONS" && this.backgroundPrimary) {
-        if (
-          typeof chrome.runtime.onUserScriptConnect?.addListener === "function" &&
-          typeof chrome.runtime.onUserScriptMessage?.addListener === "function"
-        ) {
-          this.tryEnableUserScriptConnectionListener();
-          this.tryEnableUserScriptMessageListener();
-          sendResponse(true);
-        } else {
-          sendResponse(false);
-        }
-        return false;
-      }
       if (typeof msg.action !== "string") return;
       return callback(msg, sendResponse, sender);
     });
-
-    if (this.backgroundPrimary) {
-      let addUserScriptMessageListener: (() => void) | null = () => {
-        try {
-          // 监听用户脚本的消息
-          chrome.runtime.onUserScriptMessage.addListener((msg: TMessage, sender, sendResponse) => {
-            const lastError = chrome.runtime.lastError;
-            if (typeof msg.action !== "string") return;
-            if (lastError) {
-              console.error("chrome.runtime.lastError in chrome.runtime.onUserScriptMessage:", lastError);
-              // 消息API发生错误因此不继续执行
-              return false;
-            }
-            return callback(msg, sendResponse, sender);
-          });
-          addUserScriptMessageListener = null;
-        } catch {
-          // do nothing
-        }
-      };
-      // Firefox 需要先得到 userScripts 权限才能进行 onUserScriptMessage 的监听
-      this.tryEnableUserScriptMessageListener = () => {
-        if (typeof chrome.runtime.onUserScriptMessage?.addListener === "function") {
-          addUserScriptMessageListener && addUserScriptMessageListener();
-        }
-      };
-      // Chrome 在初始化时就能监听
-      this.tryEnableUserScriptMessageListener();
-    }
   }
 }
 

@@ -1,9 +1,8 @@
 import type { SCMetadata, ScriptRunResource, TScriptInfo } from "@App/app/repo/scripts";
 import type { ScriptFunc } from "./types";
 import type { ScriptLoadInfo } from "../service_worker/types";
-import { DefinedFlags } from "../service_worker/runtime.consts";
+import { DefinedFlags, PAGE_SCRIPT_LAUNCHER, SCRIPT_REGISTRAR } from "../service_worker/runtime.consts";
 import { sourceMapTo } from "@App/pkg/utils/utils";
-import { ScriptEnvTag } from "@Packages/message/consts";
 import { embeddedPatternCheckerString, type EmbeddedURLRuleEntry, type URLRuleEntry } from "@App/pkg/utils/url_matcher";
 import { parseResourceDeclaration } from "@App/pkg/utils/resource";
 import { getGrantCandidates } from "./gm_api/grant";
@@ -71,7 +70,7 @@ const onDOMReady = (callback: () => void) => {
     callback();
     return;
   }
-  Native.addEventListener.call(document, "DOMContentLoaded", callback, { once: true });
+  Native.apply(Native.addEventListener, document, ["DOMContentLoaded", callback, { once: true }]);
 };
 
 const waitDOMContentLoaded = (callback: () => void) => onDOMReady(() => runSafely(callback));
@@ -83,14 +82,14 @@ const waitDocumentIdle = (callback: () => void) => {
   }
   // 浏览器原生的 document_idle 多在 readyState 还是 interactive 时就注入，等 load 会被图片等资源拖慢数秒。
   // 这里在 DOM 就绪后让出一个宏任务：既不早于 document-end，也不受资源加载拖累
-  onDOMReady(() => Native.setTimeout.call(window, () => runSafely(callback), 0));
+  onDOMReady(() => Native.apply(Native.setTimeout, window, [() => runSafely(callback), 0]));
 };
 
 /**
  * 按 @run-at 调度脚本执行。
  *
  * 收不窄的正则 @include 脚本不向浏览器注册，代码随 pageLoad 下发（见 getUserScriptRegister 的 deliverOnPageLoad），
- * 没有浏览器把关的 runAt；已注册脚本的 flag 则总是在浏览器 runAt 之后才挂上，到这里时 DOM 状态已满足，立即放行。
+ * 没有浏览器把关的 runAt；已注册脚本则总是在浏览器 runAt 之后才登记，到这里时 DOM 状态已满足，立即放行。
  * 两类脚本都经这里调度，时机契约只有一个 owner。
  */
 export function scheduleScriptExec(metadata: SCMetadata, exec: () => void) {
@@ -142,13 +141,12 @@ export function compileScriptletCode(
   scriptCode = scriptCode ?? scriptRes.code;
   const requireArray = getScriptRequire(scriptRes);
   const requireCode = requireArray.map((r) => r.content).join("\n;");
-  // 在window[flag]注册一个空脚本让原本的脚本管理器知道并记录脚本成功执行
   const reducedPatterns = scriptUrlPatterns.map(({ ruleType, ruleContent }) => ({
     ruleType,
     ruleContent,
   })) satisfies EmbeddedURLRuleEntry[];
   const urlCondition = embeddedPatternCheckerString("location.href", JSON.stringify(reducedPatterns));
-  const codeBody = `if(${urlCondition}){\n${requireCode}\n${scriptCode}\nwindow['${scriptRes.flag}']=function(){};\n}`;
+  const codeBody = `if(${urlCondition}){\n${requireCode}\n${scriptCode}\n}`;
   return `${codeBody}${sourceMapTo(`${scriptRes.name}.user.js`)}\n`;
 }
 
@@ -194,10 +192,12 @@ export function compileScriptCodeByResource(resource: CompileScriptCodeResource)
   let code = resource.code; // 需要 async 封装, 可top-level await
   // context 和 name 以unnamed arguments方式导入。避免代码能直接以变量名存取
   // this = context: globalThis
-  // arguments = [named: Object, scriptName: string]
+  // arguments = [named: Object, scriptName: string, apply: Reflect.apply]
   // 使用sandboxContext时，arguments[0]为undefined, this.$则为一次性Proxy变量，用于全域拦截context
   // 非沙盒环境时，先读取 arguments[0]，因此不会读取页面环境的 this.$
-  // 在UserScripts API中，由于执行不是在物件导向里呼叫，使用arrow function的话会把this改变。须使用 .call(this) [ 或 .bind(this)() ]
+  // 页面可改写 Function.prototype.call 截获脚本函数与 context，因此用传入的 apply 调用
+  // 页面还可经 V8 的 CallSite.getThis 取得栈上非严格函数的 this。因此以 context 为 this 的函数只返回箭头函数，
+  // 自己先退出调用栈，再由运行时调用箭头函数执行脚本
 
   if (resource.isContextMenu) {
     // 脚本体整体延后到菜单回调里执行，它自己的 GM_registerMenuCommand 也随之推迟到点击后才注册
@@ -207,13 +207,13 @@ export function compileScriptCodeByResource(resource: CompileScriptCodeResource)
   const joinedCode = [
     "with(arguments[0]||this.$){",
     `${preCode}`,
-    "return(async function(){",
+    "return arguments[2](function(){return async()=>{",
     `${code}`,
-    "}).call(this);}",
+    "}},this,[])();}",
   ]
     .filter(Boolean)
     .join("\n");
-  const codeBody = addTryCatch(joinedCode);
+  const codeBody = `return()=>{${addTryCatch(joinedCode)}}`;
   return `${codeBody}${sourceMapTo(`${resource.name}.user.js`)}\n`;
 }
 
@@ -223,26 +223,44 @@ export function compileScript(code: string): ScriptFunc {
 }
 
 /**
- * 将脚本函数编译为注入脚本代码
- * @param script
- * @param scriptCode
- * @param [autoDeleteMountFunction=false] 是否自动删除挂载的函数
+ * 将脚本函数编译为注入脚本代码，执行时凭 bridgeKey 向所在环境的运行时登记
+ *
+ * 密钥只作为实参出现在脚本函数之外，脚本代码无法经 arguments、caller 或函数源码取得
  */
-export function compileInjectScript(
-  script: ScriptRunResource,
-  scriptCode: string,
-  autoDeleteMountFunction: boolean = false
-): string {
-  return compileInjectScriptByFlag(script.flag, scriptCode, autoDeleteMountFunction);
+export function compileInjectScript(script: ScriptRunResource, scriptCode: string, bridgeKey: string): string {
+  return compileInjectScriptByFlag(script.flag, scriptCode, bridgeKey);
 }
 
+// 浏览器不保证注册代码与运行时的先后：批量重新注册或重启浏览器后，脚本可能先执行，此时等待运行时的就绪事件。
+// 就绪事件的名称带有密钥，因此改在空白事件里执行脚本，原因见 runInBlankEvent
+const callWhenReady = (entry: string, args: string) =>
+  [
+    `const call = () => window['${entry}'](${args});`,
+    `if (window['${entry}']) call();`,
+    `else performance.addEventListener(key + '${DefinedFlags.envLoadComplete}', () => {`,
+    `const blank = new EventTarget(); blank.addEventListener('blank', call, { once: true });`,
+    `blank.dispatchEvent(new Event('blank')); }, { once: true });`,
+  ].join(" ");
+
+/**
+ * 页面环境的脚本改由 USER_SCRIPT 环境交给 content.js 执行：直接注册在页面环境时，脚本可能先于 inject.js 执行，
+ * 而页面环境可能已被其他同源窗口改动，密钥与脚本会落到对方手里
+ */
+export function compilePageScript(code: string, userBridgeKey: string): string {
+  const args = `'${userBridgeKey}', ${JSON.stringify(code)}`;
+  return `((key, code) => { ${callWhenReady(PAGE_SCRIPT_LAUNCHER, "key, code")} })(${args});\n`;
+}
+
+// 登记代码写在脚本函数之前的同一行，避免脚本的报错行号偏移
 export function compileInjectScriptByFlag(
   flag: string,
   scriptCode: string,
-  autoDeleteMountFunction: boolean = false
+  bridgeKey: string,
+  earlyScriptInfo?: TScriptInfo
 ): string {
-  const autoDeleteMountCode = autoDeleteMountFunction ? `try{delete window['${flag}']}catch(e){}` : "";
-  return `window['${flag}'] = function(){${autoDeleteMountCode}${scriptCode}}`;
+  const register = callWhenReady(SCRIPT_REGISTRAR, "key, flag, scriptFunc, earlyScriptInfo");
+  const args = `'${bridgeKey}', '${flag}', function(){${scriptCode}}, ${JSON.stringify(earlyScriptInfo)}`;
+  return `((key, flag, scriptFunc, earlyScriptInfo) => { ${register} })(${args});\n`;
 }
 
 /**
@@ -280,30 +298,10 @@ export const trimScriptInfo = (script: ScriptLoadInfo): TScriptInfo => {
 };
 
 /**
- * 将脚本函数编译为预注入脚本代码
+ * 将脚本函数编译为预注入脚本代码，登记时附带脚本信息，不等 pageLoad 名单即可执行
  */
-export function compilePreInjectScript(
-  script: ScriptLoadInfo,
-  scriptCode: string,
-  autoDeleteMountFunction: boolean = false
-): string {
-  const scriptEnvTag = isInjectIntoContent(script.metadata) ? ScriptEnvTag.content : ScriptEnvTag.inject;
-  const eventNamePrefix = `evt${process.env.SC_RANDOM_KEY}.${scriptEnvTag}`; // 仅用于early-start初始化
-  const flag = `${script.flag}`;
-  const scriptInfo = trimScriptInfo(script);
-  const scriptInfoJSON = `${JSON.stringify(scriptInfo)}`;
-  const autoDeleteMountCode = autoDeleteMountFunction ? `try{delete window['${flag}']}catch(e){}` : "";
-  const evScriptLoad = `${eventNamePrefix}${DefinedFlags.scriptLoadComplete}`;
-  const evEnvLoad = `${eventNamePrefix}${DefinedFlags.envLoadComplete}`;
-  return `window['${flag}'] = function(){${autoDeleteMountCode}${scriptCode}};
-{
-  let o = { cancelable: true, detail: { scriptFlag: '${flag}', scriptInfo: (${scriptInfoJSON}) } },
-  c = typeof cloneInto === "function" ? cloneInto(o, performance) : o,
-  f = () => performance.dispatchEvent(new CustomEvent('${evScriptLoad}', c)),
-  needWait = f();
-  if (needWait) performance.addEventListener('${evEnvLoad}', f, { once: true });
-}
-`;
+export function compilePreInjectScript(script: ScriptLoadInfo, scriptCode: string, bridgeKey: string): string {
+  return compileInjectScriptByFlag(script.flag, scriptCode, bridgeKey, trimScriptInfo(script));
 }
 
 export function addStyle(css: string): HTMLStyleElement {
@@ -377,19 +375,3 @@ export const getScriptFlag = (uuid: string) => {
   // 实作内容有待检讨
   return `#-${uuid}`;
 };
-
-// 监听属性设置
-export function definePropertyListener<T>(obj: any, prop: string, listener: (val: T) => void) {
-  if (obj[prop] !== undefined) {
-    listener(obj[prop]);
-    delete obj[prop];
-    return;
-  }
-  Object.defineProperty(obj, prop, {
-    configurable: true,
-    set: (val: any) => {
-      delete obj[prop]; // 删除 property setter
-      listener(val);
-    },
-  });
-}

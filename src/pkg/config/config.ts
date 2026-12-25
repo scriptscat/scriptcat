@@ -5,7 +5,7 @@ import { matchLanguage } from "@App/locales/locales";
 import { ExtVersion } from "@App/app/const";
 import type { ScriptTemplateOverrides } from "@App/pkg/utils/script_template";
 import { BrowserType, getBrowserType, getBrowserVersion, toCamelCase } from "../utils/utils";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import { STORAGE_LOCAL_KEYS } from "./consts";
 
 export const SystemConfigChange = "systemConfigChange";
@@ -159,7 +159,7 @@ class SystemConfigExternalStore<K extends SystemConfigKey> implements ISystemCon
   constructor(
     private readonly config: SystemConfig,
     private readonly key: K,
-    private readonly events: EventEmitter<SystemConfigKey>
+    private readonly events: EventEmitter
   ) {}
 
   readonly getSnapshot = () => this.value;
@@ -225,7 +225,7 @@ export type EditorDefaults = {
 
 export class SystemConfig {
   private readonly cache = new Map<string, SystemConfigEntry>();
-  private readonly storeEvents = new EventEmitter<SystemConfigKey>();
+  private readonly storeEvents = new EventEmitter();
 
   // 跨设备同步的配置项，使用 chrome.storage.sync
   private readonly syncStorage = new ChromeStorage("system", true);
@@ -241,7 +241,7 @@ export class SystemConfig {
     return this.isLocalKey(key) ? this.localStorage : this.syncStorage;
   }
 
-  private readonly EE: EventEmitter<SystemConfigKey> = new EventEmitter<SystemConfigKey>();
+  private readonly EE: EventEmitter = new EventEmitter();
 
   constructor(
     private mq: IMessageQueue,

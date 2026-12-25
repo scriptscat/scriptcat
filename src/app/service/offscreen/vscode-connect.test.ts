@@ -3,7 +3,7 @@ import { VSCodeConnect, type VSCodeConnectParam } from "./vscode-connect";
 import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 import { MockMessage } from "@Packages/message/mock_message";
 import { Server } from "@Packages/message/server";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import { v5 as uuidv5 } from "uuid";
 
 initTestEnv();
@@ -97,7 +97,7 @@ describe("VSCodeConnect", () => {
     );
 
     // 设置消息服务
-    const ee = new EventEmitter<string, any>();
+    const ee = new EventEmitter();
     const mockMessage = new MockMessage(ee);
     const server = new Server("offscreen", mockMessage);
     const group = server.group("vscodeConnect");

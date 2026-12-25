@@ -1,5 +1,5 @@
 import { newMockXhr } from "mock-xmlhttprequest";
-import type EventEmitter from "eventemitter3";
+import type EventEmitter from "@Packages/message/event_emitter";
 import type MockXhrRequest from "../../node_modules/mock-xmlhttprequest/dist/cjs/MockXhrRequest.d.cts";
 
 export const setNetworkRequestCounter = (url: string) => {

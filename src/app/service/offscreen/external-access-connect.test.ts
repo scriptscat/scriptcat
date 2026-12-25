@@ -15,7 +15,7 @@ import {
 import { vi, describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
 import { MockMessage } from "@Packages/message/mock_message";
 import { Server } from "@Packages/message/server";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import { createCipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { CRYPTO, LIMITS } from "../service_worker/external_access/generated/protocol.generated";
 import { ExternalAccessConnectClient } from "./client";
@@ -162,7 +162,7 @@ describe("ExternalAccessConnect", () => {
     wsInstances = [];
     stubWebSocket();
 
-    const ee = new EventEmitter<string, any>();
+    const ee = new EventEmitter();
     const mockMessage = new MockMessage(ee);
     const server = new Server("offscreen", mockMessage);
     const group = server.group("externalAccessConnect");

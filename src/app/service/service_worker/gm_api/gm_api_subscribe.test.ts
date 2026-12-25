@@ -8,7 +8,7 @@ import GMApi, { MockGMExternalDependencies } from "./gm_api";
 import { initTestEnv } from "@Tests/utils";
 import { MockMessage } from "@Packages/message/mock_message";
 import { Server } from "@Packages/message/server";
-import EventEmitter from "eventemitter3";
+import EventEmitter from "@Packages/message/event_emitter";
 import { MessageQueue } from "@Packages/message/message_queue";
 import { SystemConfig } from "@App/pkg/config/config";
 import PermissionVerify from "../permission_verify";
@@ -50,7 +50,7 @@ function makeSubscribe(url: string, connect?: string[]): Subscribe {
 }
 
 function createGMApi(): GMApi {
-  const ee = new EventEmitter<string, any>();
+  const ee = new EventEmitter();
   const message = new MockMessage(ee);
   const messageQueue = new MessageQueue();
   const systemConfig = new SystemConfig(messageQueue);

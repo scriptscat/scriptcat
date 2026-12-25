@@ -48,6 +48,14 @@ interface Window {
 
 declare const UserAgentData: typeof GM_info.userAgentData | undefined;
 
+// 注册 inject.js / content.js 时写入的扩展 ID，其他环境没有
+declare const ExtensionId: string | undefined;
+// 注册 inject.js / content.js 时写入的消息桥密钥；UserBridgeKey 只提供给 content.js
+declare const MainBridgeKey: string;
+declare const UserBridgeKey: string;
+// inject.js 的完整代码，由 content.js 放进页面执行；Firefox 单独注册 inject.js，此处为空
+declare const PageRuntimeCode: string;
+
 // 可以让content与inject环境交换携带dom的对象
 declare let cloneInto: ((obj: object, targetScope: object, options?: object) => object) | undefined;
 

@@ -6,7 +6,7 @@ import type {
   InternalAgentTask,
   EventAgentTask,
 } from "@App/app/service/agent/core/types";
-import type EventEmitter from "eventemitter3";
+import type EventEmitter from "@Packages/message/event_emitter";
 
 // 运行时 this 是 GM_Base 实例
 interface GMBaseContext {
