@@ -60,7 +60,8 @@ function EditorToolbar(props: EditorToolbarProps) {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [mac, onToggleScriptList]);
 
-  const tabBtn = (v: SubView, label: string, Icon: typeof Code, title?: string) => (
+  // 空间不够时由标签文字让位（先截断，再窄只留图标），保证右侧的保存按钮始终在工具栏内
+  const tabBtn = (v: SubView, label: string, Icon: typeof Code, title: string) => (
     <button
       type="button"
       title={title}
@@ -68,14 +69,14 @@ function EditorToolbar(props: EditorToolbarProps) {
       onPointerEnter={() => onPreloadSubView?.(v)}
       onFocus={() => onPreloadSubView?.(v)}
       className={cn(
-        "flex items-center gap-1.5 border-b-2 pt-[2px] px-2.5 text-xs",
+        "flex min-w-0 items-center gap-1.5 border-b-2 pt-[2px] px-2.5 text-xs",
         subView === v
           ? "border-b-primary font-medium text-primary"
           : "border-b-transparent text-muted-foreground hover:text-foreground"
       )}
     >
-      <Icon className="size-3.5" />
-      {label}
+      <Icon className="size-3.5 shrink-0" />
+      <span className="truncate @max-[440px]/editor-toolbar:sr-only">{label}</span>
     </button>
   );
 
@@ -94,12 +95,12 @@ function EditorToolbar(props: EditorToolbarProps) {
         scriptListCollapsed={scriptListCollapsed}
         onToggleScriptList={onToggleScriptList}
         triggerIcon={<MenuIcon className="size-4" />}
-        triggerClassName="flex relative size-7 items-center justify-center self-center rounded text-muted-foreground hover:bg-accent hover:text-foreground hover:z-9 disabled:opacity-40"
+        triggerClassName="flex relative size-7 shrink-0 items-center justify-center self-center rounded text-muted-foreground hover:bg-accent hover:text-foreground hover:z-9 disabled:opacity-40"
       />
 
-      <div className="mx-1 h-4 w-px self-center bg-border" />
+      <div className="mx-1 h-4 w-px shrink-0 self-center bg-border" />
 
-      {tabBtn("code", t("editor:code"), Code)}
+      {tabBtn("code", t("editor:code"), Code, t("editor:code"))}
       {tabBtn("storage", t("editor:storage"), Database, t("editor:script_storage_tooltip"))}
       {tabBtn("resource", t("editor:resource"), Folder, t("editor:script_resource_tooltip"))}
       {tabBtn("setting", t("editor:script_setting"), SlidersHorizontal, t("editor:script_setting_tooltip"))}

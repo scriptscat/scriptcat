@@ -149,6 +149,13 @@ describe("EditorToolbar 桌面端编辑器工具栏", () => {
     expect(resource.compareDocumentPosition(setting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("标签文字可能被截断，每个标签都应有悬停提示", () => {
+    const { getByRole } = render(<EditorToolbar {...baseProps()} />);
+    for (const name of ["代码", "储存", "资源", "脚本设置"]) {
+      expect(getByRole("button", { name }).title).not.toBe("");
+    }
+  });
+
   it("点击 储存 标签应回调 onSubView('storage')", () => {
     const props = baseProps();
     const { getByText } = render(<EditorToolbar {...props} />);
