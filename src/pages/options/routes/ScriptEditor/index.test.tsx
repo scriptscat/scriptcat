@@ -281,6 +281,51 @@ describe("ScriptEditor 未保存导航保护", () => {
   });
 });
 
+describe("ScriptEditor 确认框被另一个确认框顶掉", () => {
+  const renderWithSettings = async () => {
+    const router = createMemoryRouter(
+      [
+        { path: "/script/editor/:uuid", element: <ScriptEditor /> },
+        { path: "/settings", element: <div data-testid="settings-page" /> },
+      ],
+      { initialEntries: ["/script/editor/u1"] }
+    );
+    render(<RouterProvider router={router} />);
+    fireEvent.click(await screen.findByTestId("change"));
+    return { leave: () => act(async () => void router.navigate("/settings")) };
+  };
+
+  it("保存冲突确认框被离开确认框顶掉后按取消处理，仍能再次保存", async () => {
+    saveScript.mockImplementationOnce(
+      async (_script: Script, _code: string, deps: { confirm: (o: { kind: "edit" }) => Promise<boolean> }) => {
+        if (!(await deps.confirm({ kind: "edit" }))) throw new Error("SAVE_CANCELED");
+        return { script, updated: true, updatetime: 200 };
+      }
+    );
+    const { leave } = await renderWithSettings();
+    await act(async () => fireEvent.click(screen.getByTestId("save")));
+    expect(document.body).toHaveTextContent("editor:edit_conflict");
+    expect(screen.getByTestId("save-state")).toHaveTextContent("saving");
+
+    await leave();
+    expect(document.body).toHaveTextContent("editor:script_modified_close_confirm");
+    await act(async () => fireEvent.click(screen.getByText("editor:cancel")));
+    expect(screen.getByTestId("save-state")).toHaveTextContent("unsaved");
+
+    await act(async () => fireEvent.click(screen.getByTestId("save")));
+    expect(saveScript).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("save-state")).toHaveTextContent(/^saved$/);
+  });
+
+  it("离开确认框打开时再次触发离开，确认后仍能离开编辑器", async () => {
+    const { leave } = await renderWithSettings();
+    await leave();
+    await leave();
+    await act(async () => fireEvent.click(screen.getByText("editor:confirm")));
+    expect(await screen.findByTestId("settings-page")).toBeInTheDocument();
+  });
+});
+
 describe("ScriptEditor 脚本列表加载", () => {
   it("列表未返回前编辑区应显示加载状态而不是空白", async () => {
     scriptData.loadingList = true;

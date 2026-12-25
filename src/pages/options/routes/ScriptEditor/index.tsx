@@ -108,8 +108,15 @@ export default function ScriptEditor() {
   const templateRef = useRef(searchParams.get("template") || undefined);
   const targetRef = useRef(searchParams.get("target") || undefined);
 
+  // 确认框只有一个，新的会顶掉旧的；旧的按取消了结，否则等它的一方（如保存）会一直挂起
+  const settleConfirmRef = useRef<((ok: boolean) => void) | null>(null);
   const confirm = useCallback(
-    (o: Omit<ConfirmState, "resolve">) => new Promise<boolean>((resolve) => setConfirmState({ ...o, resolve })),
+    (o: Omit<ConfirmState, "resolve">) =>
+      new Promise<boolean>((resolve) => {
+        settleConfirmRef.current?.(false);
+        settleConfirmRef.current = resolve;
+        setConfirmState({ ...o, resolve });
+      }),
     []
   );
 
@@ -212,10 +219,16 @@ export default function ScriptEditor() {
 
   useEffect(() => {
     if (navigationBlocker.state !== "blocked") return;
+    // 确认期间再次离开会换成新的拦截，旧确认框的结果不能再去操作它
+    let superseded = false;
     void confirm({ title: t("editor:script_modified_close_confirm"), destructive: true }).then((ok) => {
+      if (superseded) return;
       if (ok) navigationBlocker.proceed();
       else navigationBlocker.reset();
     });
+    return () => {
+      superseded = true;
+    };
   }, [confirm, navigationBlocker, t]);
 
   const subView = activeTab?.subView ?? "code";
