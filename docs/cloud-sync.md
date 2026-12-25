@@ -311,6 +311,9 @@ provider 应尽量抛 `FileSystemError`。同步层用 `classifySyncError()` 映
 
 原因：写入和删除不是安全幂等操作。重复执行可能创建重复文件、覆盖并发更新或误删。
 
+默认最多重试 10 次（指数退避，合计约 6 分钟）。用户正在页面上等待结果的手动备份与备份列表读取，通过
+`FileSystemFactory.create` 的 `RetryOptions` 改为最多 `MANUAL_MAX_RETRIES` 次，并回传进度、响应取消；云同步不传该参数。
+
 typed `retryable` 只覆盖限流（429）与瞬时 5xx（500/502/503/504）。501、505、507 等属于永久失败，不标记可重试，避免 limiter 空转退避。
 
 ## provider 差异

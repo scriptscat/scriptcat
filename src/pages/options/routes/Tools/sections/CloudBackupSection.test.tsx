@@ -1,10 +1,18 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeAll } from "vitest";
 import { act, render, screen, fireEvent, cleanup } from "@testing-library/react";
 import type { ChangeEvent, ReactNode } from "react";
+import type { CloudBackupProgress } from "@App/app/service/service_worker/synchronize";
+import { initTestLanguage } from "@Tests/initTestLanguage";
 
 const { create, backupToCloud } = vi.hoisted(() => ({
   create: vi.fn(),
-  backupToCloud: vi.fn(() => Promise.resolve()),
+  backupToCloud: vi.fn(
+    (
+      _type: string,
+      _params: unknown,
+      _opts?: { onProgress?: (p: CloudBackupProgress) => void; signal?: AbortSignal }
+    ): Promise<void> => Promise.resolve()
+  ),
 }));
 vi.mock("@Packages/filesystem/factory", () => ({
   default: {
@@ -66,6 +74,9 @@ vi.mock("../../../components/FileSystemParams", async () => {
 });
 
 import { CloudBackupSection } from "./CloudBackupSection";
+import { notify } from "@App/pages/components/ui/toast";
+
+beforeAll(() => initTestLanguage("zh-CN"));
 
 function mockBackup(over: Record<string, unknown> = {}) {
   get.mockImplementation((key: string) => {
@@ -76,6 +87,7 @@ function mockBackup(over: Record<string, unknown> = {}) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   get.mockReset();
   set.mockReset();
@@ -135,7 +147,69 @@ describe("云端备份分区", () => {
     const btn = await screen.findByTestId("tools_backup");
     await act(async () => fireEvent.click(btn));
     expect(set).toHaveBeenCalledWith("backup", expect.objectContaining({ filesystem: "webdav" }));
-    expect(backupToCloud).toHaveBeenCalledWith("webdav", { url: "https://dav" });
+    expect(backupToCloud).toHaveBeenCalledWith("webdav", { url: "https://dav" }, expect.anything());
+  });
+
+  it("备份期间持续说明进展：重试时给出状态码与次数，开始上传后不再提供取消", async () => {
+    mockBackup();
+    let onProgress!: (p: CloudBackupProgress) => void;
+    let finish!: () => void;
+    backupToCloud.mockImplementation((_type, _params, opts) => {
+      onProgress = opts!.onProgress!;
+      return new Promise<void>((resolve) => (finish = resolve));
+    });
+    render(<CloudBackupSection register={() => () => {}} />);
+    const btn = await screen.findByTestId("tools_backup");
+    await act(async () => fireEvent.click(btn));
+    expect(screen.getByTestId("tools_backup")).toHaveTextContent("正在备份");
+
+    act(() => onProgress({ stage: "retrying", attempt: 2, maxRetries: 3, status: 500, message: "err" }));
+    expect(screen.getByRole("status")).toHaveTextContent("HTTP 500");
+    expect(screen.getByRole("status")).toHaveTextContent("第 2 次，共 3 次");
+    expect(screen.getByRole("button", { name: "取消" })).toBeInTheDocument();
+
+    act(() => onProgress({ stage: "uploading" }));
+    expect(screen.getByRole("status")).toHaveTextContent("正在上传");
+    expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
+
+    await act(async () => finish());
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByTestId("tools_backup")).toBeEnabled();
+  });
+
+  it("取消备份后按钮立即恢复，提示已取消而不是失败", async () => {
+    mockBackup();
+    const info = vi.spyOn(notify, "info").mockReturnValue("");
+    const error = vi.spyOn(notify, "error").mockReturnValue("");
+    backupToCloud.mockImplementation(
+      (_type, _params, opts) =>
+        new Promise<void>((_resolve, reject) =>
+          opts!.signal!.addEventListener("abort", () => reject(opts!.signal!.reason))
+        )
+    );
+    render(<CloudBackupSection register={() => () => {}} />);
+    const btn = await screen.findByTestId("tools_backup");
+    await act(async () => fireEvent.click(btn));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "取消" })));
+
+    expect(screen.getByTestId("tools_backup")).toBeEnabled();
+    expect(info).toHaveBeenCalledWith("已取消");
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("读取备份列表时请求迟迟不返回也能取消，迟到的结果不再弹出列表", async () => {
+    mockBackup();
+    let finish!: (fs: unknown) => void;
+    create.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    render(<CloudBackupSection register={() => () => {}} />);
+    await openBackupList();
+    const cancel = await screen.findByRole("button", { name: "取消" });
+    await act(async () => fireEvent.click(cancel));
+    expect(screen.getByTestId("tools_backup_list")).toBeEnabled();
+
+    const late = { list: () => Promise.resolve([{ name: "late.zip", updatetime: 1 }]) };
+    await act(async () => finish({ openDir: () => Promise.resolve(late) }));
+    expect(screen.queryByText("late.zip")).toBeNull();
   });
 
   it("点击备份列表拉取 zip 文件并展示", async () => {
@@ -153,7 +227,11 @@ describe("云端备份分区", () => {
     render(<CloudBackupSection register={() => () => {}} />);
     const btn = await screen.findByTestId("tools_backup_list");
     await act(async () => fireEvent.click(btn));
-    expect(create).toHaveBeenCalledWith("webdav", { url: "https://dav" });
+    expect(create).toHaveBeenCalledWith(
+      "webdav",
+      { url: "https://dav" },
+      expect.objectContaining({ maxRetries: 3, signal: expect.any(AbortSignal) })
+    );
     expect(fs1.openDir).toHaveBeenCalledWith("ScriptCat");
     // 只展示 .zip，过滤掉 txt
     expect(await screen.findByText("a.zip")).toBeInTheDocument();

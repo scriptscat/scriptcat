@@ -55,6 +55,7 @@ import {
   type TBatchUpdateResult,
   type TCheckScriptUpdateResult,
   type TOpenUpdatePageResult,
+  type ScriptSearchResult,
 } from "./types";
 import { getSimilarityScore, ScriptUpdateCheck } from "./script_update_check";
 import { LocalStorageDAO } from "@App/app/repo/localStorage";
@@ -720,14 +721,14 @@ export class ScriptService {
     // 空格分开关键字搜索
     const keys = keyword.split(/\s+/).filter((e) => e.length);
 
-    const results: Partial<Record<string, string | boolean>>[] = [];
+    const results: ScriptSearchResult[] = [];
     const codeCache: Partial<Record<string, string>> = {}; // temp cache
     if (!keys.length) return results;
     for (let i = 0, l = scripts.length; i < l; i++) {
       const script = scripts[i];
       const scriptCode = scriptCodes[i];
       const uuid = script.uuid;
-      const result: Partial<Record<string, string | boolean>> = { uuid };
+      const result: ScriptSearchResult = { uuid };
 
       const searchName = (keyword: string) => {
         if (OPTION_CASE_INSENSITIVE) {
@@ -979,11 +980,13 @@ export class ScriptService {
           code: string;
           metadata: Partial<Record<string, string[]>>;
         }
+      | { updateAvailable?: undefined; failure: TCheckUpdateFailure }
     >();
 
-    // 预初始化 Map 确保顺序
-    for (const uuid of uuids as string[]) {
-      results.set(uuid, false);
+    // 预初始化 Map 确保顺序。参与检查的先记为未完成，超时中止时没跑完的才不会被当成「已是最新」
+    for (let idx = 0; idx < uuids.length; idx++) {
+      const eligible = scripts[idx] && checkScripts.includes(scripts[idx]);
+      results.set(uuids[idx], eligible ? { failure: { kind: "network", message: "check update timeout" } } : false);
     }
 
     const abortController = new AbortController();
@@ -1012,12 +1015,14 @@ export class ScriptService {
             // 超时中止引发的取消不计入 failed，归到 unfinished
             if (!abortController.signal.aborted) {
               failedScripts.push(script.name);
+              results.set(uuid, { failure: toCheckUpdateFailure(e) });
             }
             throw e;
           }
           if (!res) {
             if (!abortController.signal.aborted) {
               noUpdate++;
+              results.set(uuid, false);
             }
             return false;
           }
@@ -1112,7 +1117,7 @@ export class ScriptService {
         check_update_url: checkUpdateUrl,
         fallback_url: fallbackUrl,
       });
-      // 失败必须与「已是最新」区分开：手动检查据此提示失败，批量检查由 allSettled 吸收为无更新
+      // 失败必须与「已是最新」区分开：手动检查据此提示失败，批量检查记入汇总的 failures
       throw e;
     }
   }
@@ -1304,10 +1309,13 @@ export class ScriptService {
     );
     const checkResults = [];
     const slienceUpdates = [];
+    const failures: TCheckUpdateFailure[] = [];
     for (let i = 0, l = checkScripts.length; i < l; i++) {
       const script = checkScripts[i];
       const result = checkScriptsResult[i];
-      if (result) {
+      if (result && !result.updateAvailable) {
+        failures.push(result.failure);
+      } else if (result) {
         const withNewConnect = !checkSilenceUpdate(script.metadata, result.metadata);
         if (executeSlienceUpdate && !withNewConnect && !this.shouldIgnoreUpdate(script, result.metadata)) {
           slienceUpdates.push({
@@ -1428,6 +1436,7 @@ export class ScriptService {
     this.scriptUpdateCheck.setCacheFull({
       checktime: Date.now(),
       list: batchUpdateRecord,
+      summary: { total: checkScripts.length, failures },
     });
 
     // set CHECKED_BEFORE

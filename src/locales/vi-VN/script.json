@@ -21,6 +21,7 @@
   "source_script_link": "Liên kết script",
   "confirm_delete_scripts_content": "Bạn có chắc chắn muốn xóa {{count}} script đã chọn không? Hành động này không thể hoàn tác.",
   "confirm_delete_script_content": "Bạn có chắc chắn muốn xóa script \"{{name}}\" không? Hành động này không thể hoàn tác.",
+  "confirm_trash_script_content": "Bạn có chắc chắn muốn xóa script \"{{name}}\" không? Script sẽ được chuyển vào thùng rác và có thể khôi phục từ đó.",
   "delete_failed": "Xóa thất bại",
   "checking_for_updates": "Đang kiểm tra cập nhật...",
   "batch_check_update_checking": "Đang kiểm tra cập nhật cho {{count}} tập lệnh…",
