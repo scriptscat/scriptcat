@@ -8,9 +8,14 @@ export interface Value {
   updatetime: number;
 }
 
+const VALUE_PREFIX = "value:";
+
+/** 某个储存空间在 chrome.storage.local 中的键，供页面订阅变更 */
+export const valueStorageKey = (storageName: string) => VALUE_PREFIX + storageName;
+
 export class ValueDAO extends Repo<Value> {
   constructor() {
-    super("value");
+    super(VALUE_PREFIX);
   }
 
   save(key: string, value: Value) {

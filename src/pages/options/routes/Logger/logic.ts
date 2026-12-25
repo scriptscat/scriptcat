@@ -79,6 +79,24 @@ function matchQueries(label: LogLabel, queries: LogQuery[]): boolean {
   return true;
 }
 
+/**
+ * 把搜索框内容解析为正文匹配规则：默认按普通文字匹配，写成 `/…/` 或 `/…/i` 才按正则。
+ * 日志常含 `[`、`(`、`.` 等字符，一律当正则会匹配错或无法编译；斜杠内不是合法正则时同样按原文匹配，
+ * 不能退化成「不过滤」，否则「删除当前日志」会删掉全部。
+ */
+export function parseMessageSearch(search: string): RegExp | null {
+  if (!search) return null;
+  const pattern = /^\/(.+)\/(i?)$/.exec(search);
+  if (pattern) {
+    try {
+      return new RegExp(pattern[1], pattern[2]);
+    } catch {
+      // 不是合法正则，按原文匹配
+    }
+  }
+  return new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+}
+
 export interface FilterOptions {
   /** 标签过滤条件 */
   queries?: LogQuery[];

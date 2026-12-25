@@ -29,6 +29,8 @@ const renderBar = (over: Partial<React.ComponentProps<typeof BatchActionsBar>> =
   renderWithCheckUpdate(
     <BatchActionsBar
       selectedCount={3}
+      hiddenCount={0}
+      onDeselectHidden={noop}
       onBatchEnable={noop}
       onBatchDisable={noop}
       onBatchExport={noop}
@@ -146,6 +148,8 @@ describe("BatchActionsBar 批量检查更新按钮", () => {
       <>
         <BatchActionsBar
           selectedCount={3}
+          hiddenCount={0}
+          onDeselectHidden={noop}
           onBatchEnable={noop}
           onBatchDisable={noop}
           onBatchExport={noop}

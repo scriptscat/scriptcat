@@ -50,6 +50,7 @@ function mkView(p: Partial<ImportView> = {}): ImportView {
     doneCount: 0,
     totalCount: 0,
     summary: { scripts: 0, subscribes: 0, values: 0 },
+    failures: [],
     onToggleScript: () => {},
     onToggleAllScripts: () => {},
     onToggleSubscribe: () => {},
@@ -59,6 +60,7 @@ function mkView(p: Partial<ImportView> = {}): ImportView {
     onCancel: () => {},
     onClose: () => {},
     onRetry: () => {},
+    onRetryFailed: () => {},
     onOpenScriptList: () => {},
     ...p,
   };

@@ -3,6 +3,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Script } from "@App/app/repo/scripts";
 import { SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_NORMAL } from "@App/app/repo/scripts";
+import type { EditorTabsProps } from "./EditorTabs";
 
 const {
   invalidateResourcePane,
@@ -87,10 +88,35 @@ vi.mock("./tabs/CodePane", () => ({
   ),
 }));
 vi.mock("./ScriptListPanel", () => ({ default: () => null }));
-vi.mock("./EditorTabs", () => ({ default: () => null }));
+vi.mock("./EditorTabs", () => ({
+  default: ({ tabs, onNew, onActivate, onClose, onCloseOthers, onCloseLeft, onCloseRight }: EditorTabsProps) => (
+    <>
+      <button data-testid="new-tab" onClick={() => onNew()} />
+      {tabs.map(({ uuid }) => (
+        <div key={uuid} data-testid={`tab-${uuid}`}>
+          <button data-testid={`activate-${uuid}`} onClick={() => onActivate(uuid)} />
+          <button data-testid={`close-${uuid}`} onClick={() => onClose(uuid)} />
+          <button data-testid={`close-others-${uuid}`} onClick={() => onCloseOthers(uuid)} />
+          <button data-testid={`close-left-${uuid}`} onClick={() => onCloseLeft(uuid)} />
+          <button data-testid={`close-right-${uuid}`} onClick={() => onCloseRight(uuid)} />
+        </div>
+      ))}
+    </>
+  ),
+}));
 vi.mock("./EditorToolbar", () => ({
-  default: ({ onPreloadSubView }: { onPreloadSubView: (view: "storage") => void }) => (
-    <button data-testid="preload-storage" onPointerEnter={() => onPreloadSubView("storage")} />
+  default: ({
+    onPreloadSubView,
+    onSubView,
+  }: {
+    onPreloadSubView: (view: "storage") => void;
+    onSubView: (view: "code" | "storage") => void;
+  }) => (
+    <>
+      <button data-testid="preload-storage" onPointerEnter={() => onPreloadSubView("storage")} />
+      <button data-testid="view-storage" onClick={() => onSubView("storage")} />
+      <button data-testid="view-code" onClick={() => onSubView("code")} />
+    </>
   ),
 }));
 vi.mock("./EditorStatusBar", () => ({ default: () => null }));
@@ -102,7 +128,9 @@ vi.mock("./tabs/SettingsPane", () => ({
   usePreloadSettingsPane,
 }));
 vi.mock("./tabs/StoragePane", () => ({
-  default: () => null,
+  default: ({ uuid, onDirtyChange }: { uuid: string; onDirtyChange: (dirty: boolean) => void }) => (
+    <button data-testid={`storage-edit-${uuid}`} onClick={() => onDirtyChange(true)} />
+  ),
   invalidateStoragePane,
   preloadStoragePane,
   usePreloadStoragePane,
@@ -119,6 +147,7 @@ vi.mock("@App/pages/components/ui/alert-dialog", () => ({
 }));
 
 import ScriptEditor from "./index";
+import { emptyScript } from "./editorScriptLoaders";
 
 beforeEach(() => {
   saveScript.mockResolvedValue({ script, updated: true, updatetime: 200 });
@@ -215,5 +244,102 @@ describe("ScriptEditor 脚本列表加载", () => {
     fireEvent.click(screen.getByRole("button", { name: "editor:retry" }));
 
     expect(scriptData.reloadScriptList).toHaveBeenCalledTimes(1);
+  });
+});
+
+// 打开 u1，再依次新建 n1、n2（新标签插在激活标签之后，顺序为 u1 n1 n2），并改动 n1、n2
+const openThreeTabs = async () => {
+  for (const uuid of ["n1", "n2"]) {
+    vi.mocked(emptyScript).mockResolvedValueOnce({
+      uuid,
+      script: { ...script, uuid, name: `脚本${uuid}`, metadata: { name: [`脚本${uuid}`] } },
+      code: "",
+      subView: "code",
+      isChanged: false,
+    });
+  }
+  renderEditor();
+  await screen.findByTestId("tab-u1");
+  fireEvent.click(screen.getByTestId("new-tab"));
+  await screen.findByTestId("tab-n1");
+  fireEvent.click(screen.getByTestId("new-tab"));
+  await screen.findByTestId("tab-n2");
+  const [, n1, n2] = screen.getAllByTestId("change");
+  fireEvent.click(n1);
+  fireEvent.click(n2);
+};
+
+describe("ScriptEditor 批量关闭标签页", () => {
+  it.each([
+    ["关闭其他", "close-others-u1", ["脚本n1", "脚本n2"]],
+    ["关闭右侧", "close-right-n1", ["脚本n2"]],
+    ["关闭左侧", "close-left-n2", ["脚本n1"]],
+  ])("%s标签页前应列出未保存的脚本，取消后保留全部标签页", async (_name, action, names) => {
+    await openThreeTabs();
+    fireEvent.click(screen.getByTestId(action));
+
+    const items = await screen.findAllByRole("listitem");
+    expect(items.map((item) => item.textContent)).toEqual(names);
+
+    await act(async () => fireEvent.click(screen.getByText("editor:cancel")));
+    for (const uuid of ["u1", "n1", "n2"]) expect(screen.getByTestId(`tab-${uuid}`)).toBeInTheDocument();
+  });
+
+  it("确认放弃后才关闭其他标签页", async () => {
+    await openThreeTabs();
+    fireEvent.click(screen.getByTestId("close-others-u1"));
+    await act(async () => fireEvent.click(screen.getByText("editor:discard_and_close")));
+
+    expect(screen.getByTestId("tab-u1")).toBeInTheDocument();
+    expect(screen.queryByTestId("tab-n1")).toBeNull();
+    expect(screen.queryByTestId("tab-n2")).toBeNull();
+  });
+
+  it("要关闭的标签页都没有改动时直接关闭", async () => {
+    await openThreeTabs();
+    await act(async () => fireEvent.click(screen.getByTestId("close-left-n1")));
+
+    expect(screen.queryByTestId("tab-u1")).toBeNull();
+    expect(screen.getByTestId("tab-n1")).toBeInTheDocument();
+  });
+});
+
+describe("ScriptEditor 储存批量编辑未保存", () => {
+  const editStorage = async () => {
+    // 工具栏先于脚本加载渲染，须等标签页打开后切换子页才有效
+    await screen.findByTestId("tab-u1");
+    fireEvent.click(screen.getByTestId("view-storage"));
+    fireEvent.click(screen.getByTestId("storage-edit-u1"));
+  };
+
+  it("切换子页前应确认，取消后留在储存页", async () => {
+    renderEditor();
+    await editStorage();
+    fireEvent.click(screen.getByTestId("view-code"));
+    expect(await screen.findByText("editor:storage_unsaved_confirm")).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByText("editor:cancel")));
+    expect(screen.getByTestId("storage-edit-u1")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("view-code"));
+    await act(async () => fireEvent.click(await screen.findByText("editor:discard_changes")));
+    expect(screen.queryByTestId("storage-edit-u1")).toBeNull();
+  });
+
+  it("新建或切换标签页前应确认，取消后不切换", async () => {
+    renderEditor();
+    await editStorage();
+    fireEvent.click(screen.getByTestId("new-tab"));
+    expect(await screen.findByText("editor:storage_unsaved_confirm")).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByText("editor:cancel")));
+    expect(emptyScript).not.toHaveBeenCalled();
+  });
+
+  it("关闭该标签页前应确认", async () => {
+    renderEditor();
+    await editStorage();
+    fireEvent.click(screen.getByTestId("close-u1"));
+    expect(await screen.findByText("editor:script_modified_close_confirm")).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByText("editor:cancel")));
+    expect(screen.getByTestId("tab-u1")).toBeInTheDocument();
   });
 });

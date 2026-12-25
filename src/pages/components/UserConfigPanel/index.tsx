@@ -168,6 +168,7 @@ export default function UserConfigPanel({ script, userConfig, values, open, onOp
 
   const [tab, setTab] = useState(groupKeys[0] ?? "");
   const [form, setForm] = useState<FormState>(values);
+  const [saving, setSaving] = useState(false);
 
   // 打开/切换脚本时，重置表单与激活分组：渲染期对比上一次的 props，
   // 变化则同步 state（React 官方推荐的「随 prop 变化调整 state」模式，避免 effect 触发级联渲染）
@@ -196,18 +197,29 @@ export default function UserConfigPanel({ script, userConfig, values, open, onOp
       .sort((a, b) => (group[a].index || 0) - (group[b].index || 0))
       .map((k) => [k, group[k]]);
 
-  // 仅保存当前分组的值
-  const handleSave = () => {
-    const group = userConfig[tab] as ConfigGroup | undefined;
-    if (!group) return;
+  const isChanged = (fullKey: string) => JSON.stringify(form[fullKey]) !== JSON.stringify(values[fullKey]);
+  const fullKeysOf = (gk: string) => Object.keys((userConfig[gk] as ConfigGroup) || {}).map((key) => `${gk}.${key}`);
+  const changedGroups = groupKeys.filter((gk) => fullKeysOf(gk).some(isChanged));
+
+  // 写入当前分组，以及其他分组里改过的项；未改过的其他分组不写，以免用打开弹窗时的旧值覆盖脚本新写入的值
+  const handleSave = async () => {
     const keyValuePairs: TKeyValuePair[] = [];
-    for (const key of Object.keys(group)) {
-      const fullKey = `${tab}.${key}`;
-      const v = form[fullKey];
-      if (v === undefined) continue;
-      keyValuePairs.push([fullKey, encodeRValue(v)]);
+    for (const gk of groupKeys) {
+      for (const fullKey of fullKeysOf(gk)) {
+        const v = form[fullKey];
+        // 清空的项写为 undefined，即移除已存的值、回到默认值
+        if (isChanged(fullKey) || (gk === tab && v !== undefined)) keyValuePairs.push([fullKey, encodeRValue(v)]);
+      }
     }
-    void valueClient.setScriptValues({ uuid: script.uuid, keyValuePairs, isReplace: false, ts: Date.now() });
+    setSaving(true);
+    try {
+      await valueClient.setScriptValues({ uuid: script.uuid, keyValuePairs, isReplace: false, ts: Date.now() });
+    } catch (e) {
+      notify.error(`${t("editor:save_failed")}: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    } finally {
+      setSaving(false);
+    }
     notify.success(t("save_success"));
     onOpenChange(false);
   };
@@ -239,6 +251,14 @@ export default function UserConfigPanel({ script, userConfig, values, open, onOp
                 {groupKeys.map((gk) => (
                   <TabsTrigger key={gk} value={gk}>
                     {gk}
+                    {changedGroups.includes(gk) && (
+                      <span
+                        role="img"
+                        aria-label={t("settings:unsaved_changes")}
+                        title={t("settings:unsaved_changes")}
+                        className="ml-1.5 size-1.5 shrink-0 rounded-full bg-warning"
+                      />
+                    )}
                   </TabsTrigger>
                 ))}
               </TabsList>
@@ -263,11 +283,16 @@ export default function UserConfigPanel({ script, userConfig, values, open, onOp
         </Tabs>
 
         {/* 底部：取消 / 保存，顶部分隔线 */}
-        <DialogFooter className="shrink-0 border-t border-border px-5 py-3">
+        <DialogFooter className="shrink-0 border-t border-border px-5 py-3 sm:items-center">
+          {changedGroups.length > 0 && (
+            <span className="text-xs text-muted-foreground sm:mr-auto">
+              {t("editor:config_changed_groups", { count: changedGroups.length })}
+            </span>
+          )}
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             {t("editor:cancel")}
           </Button>
-          <Button onClick={handleSave} title={t("settings:save_only_current_group")}>
+          <Button disabled={saving} onClick={() => void handleSave()}>
             {t("save")}
           </Button>
         </DialogFooter>

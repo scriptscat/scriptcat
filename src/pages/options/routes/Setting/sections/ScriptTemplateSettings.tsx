@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { CircleAlert } from "lucide-react";
 import { Button } from "@App/pages/components/ui/button";
 import { SegmentedControl, type SegmentedControlOption } from "@App/pages/components/ui/segmented-control";
+import { Popconfirm } from "@App/pages/components/ui/popconfirm";
 import { notify } from "@App/pages/components/ui/toast";
 import {
   DEFAULT_SCRIPT_TEMPLATES,
@@ -18,7 +19,10 @@ export function ScriptTemplateSettings() {
   const { t } = useTranslation();
   const [templates, setTemplates] = useSystemConfig("script_templates");
   const [type, setType] = useState<ScriptTemplateType>("normal");
-  const [error, setError] = useState<string | null>(null);
+  // 草稿与错误按类型各自保留：切走再切回时，未通过校验的内容和原因都还在
+  const [drafts, setDrafts] = useState<Partial<Record<ScriptTemplateType, string>>>({});
+  const [errors, setErrors] = useState<Partial<Record<ScriptTemplateType, string>>>({});
+  const error = errors[type];
 
   // 占位符本身不翻译，也不能进 i18n 文案：花括号会被 i18next 当成插值
   const variables = [
@@ -36,12 +40,14 @@ export function ScriptTemplateSettings() {
   };
 
   const saved = resolveScriptTemplate(templates, type);
-  // 切换类型或配置加载完成时，于渲染期把编辑器内容同步为该类型的模板
-  const [draft, setDraft] = useState(saved);
-  const [prevSaved, setPrevSaved] = useState(saved);
-  if (saved !== prevSaved) {
-    setPrevSaved(saved);
-    setDraft(saved);
+  const draft = drafts[type] ?? saved;
+  const setDraft = (value: string | undefined) => setDrafts((prev) => ({ ...prev, [type]: value }));
+  const setError = (value: string | undefined) => setErrors((prev) => ({ ...prev, [type]: value }));
+  // 当前类型已保存的内容变化（配置加载完成、其他窗口修改）时，于渲染期改用新内容
+  const [prev, setPrev] = useState({ type, saved });
+  if (prev.type !== type || prev.saved !== saved) {
+    setPrev({ type, saved });
+    if (prev.type === type) setDraft(undefined);
   }
 
   const writeOverrides = (next: string | undefined) => {
@@ -52,20 +58,23 @@ export function ScriptTemplateSettings() {
   };
 
   const save = () => {
-    if (draft === saved) return;
+    if (draft === saved) {
+      setError(undefined);
+      return;
+    }
     const err = validateScriptTemplate(type, draft);
     if (err) {
       setError(err);
       notify.error(err);
       return;
     }
-    setError(null);
+    setError(undefined);
     writeOverrides(draft === DEFAULT_SCRIPT_TEMPLATES[type] ? undefined : draft);
     notify.success(t("settings:script_template_saved"));
   };
 
   const reset = () => {
-    setError(null);
+    setError(undefined);
     setDraft(DEFAULT_SCRIPT_TEMPLATES[type]);
     writeOverrides(undefined);
     notify.success(t("settings:script_template_reset"));
@@ -85,6 +94,14 @@ export function ScriptTemplateSettings() {
             {t("settings:script_template_modified")}
           </span>
         )}
+        {drafts[value] !== undefined && drafts[value] !== resolveScriptTemplate(templates, value) && (
+          <span
+            role="img"
+            aria-label={t("settings:unsaved_changes")}
+            title={t("settings:unsaved_changes")}
+            className="size-1.5 shrink-0 rounded-full bg-warning"
+          />
+        )}
       </span>
     ),
   }));
@@ -102,14 +119,19 @@ export function ScriptTemplateSettings() {
           className="w-auto max-w-full"
           value={type}
           options={options}
-          onValueChange={(next) => {
-            setError(null);
-            setType(next);
-          }}
+          onValueChange={setType}
         />
-        <Button variant="outline" size="sm" disabled={draft === DEFAULT_SCRIPT_TEMPLATES[type]} onClick={reset}>
-          {t("editor:restore_default_values")}
-        </Button>
+        <Popconfirm
+          description={t("settings:script_template_reset_confirm")}
+          destructive
+          confirmText={t("editor:restore_default_values")}
+          align="end"
+          onConfirm={reset}
+        >
+          <Button variant="outline" size="sm" disabled={draft === DEFAULT_SCRIPT_TEMPLATES[type]}>
+            {t("editor:restore_default_values")}
+          </Button>
+        </Popconfirm>
       </div>
 
       {error && (
