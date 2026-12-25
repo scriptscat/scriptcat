@@ -917,6 +917,7 @@ describe.concurrent("findIneffectiveBlacklistLines 找出不会拦截所写网�
     ["*://example.com", "*://example.com/*"],
     ["*.example.com", "*.example.com/*"],
     ["*example.com", "*example.com/*"],
+    ["*localhost:3000", "*localhost:3000/*"],
     ["example.com", "*://example.com/*"],
     ["example.com/*", "*://example.com/*"],
     ["example.com/docs", "*://example.com/docs"],
@@ -950,8 +951,25 @@ describe.concurrent("findIneffectiveBlacklistLines 找出不会拦截所写网�
     expect(findIneffectiveBlacklistLines([line])).toEqual([]);
   });
 
-  it.concurrent("看不出是哪个网站时只指出行，不给修改建议", () => {
-    expect(findIneffectiveBlacklistLines(["example"])).toEqual([{ index: 0, line: "example", suggestion: undefined }]);
+  // `*` 能跨过 `/`，这些行拦截的是路径的结尾；当成域名去补 `/*` 反而会让它们失效
+  it.concurrent.each([
+    ["*.pdf", "https://a.com/x.pdf"],
+    ["*.HTML", "https://a.com/x.HTML"],
+    ["*.user.js", "https://a.com/x.user.js"],
+    ["*index.html", "https://a.com/index.html"],
+    ["https://*.pdf", "https://a.com/x.pdf"],
+    ["https://example.com*.pdf", "https://example.com/x.pdf"],
+    ["*login", "https://a.com/login"],
+    ["https://example.com*login", "https://example.com/login"],
+  ])("%s 能拦截 %s，不提示", (line, page) => {
+    const url = new UrlMatch<string>();
+    url.addInclude(line, "line");
+    expect(url.urlMatch(page)).toEqual(["line"]);
+    expect(findIneffectiveBlacklistLines([line])).toEqual([]);
+  });
+
+  it.concurrent.each(["example", "*.epub", "https://*.com"])("%s 看不出是哪个网站时只指出行，不给修改建议", (line) => {
+    expect(findIneffectiveBlacklistLines([line])).toEqual([{ index: 0, line, suggestion: undefined }]);
   });
 
   it.concurrent("行号按原文计算，空行不算问题", () => {
