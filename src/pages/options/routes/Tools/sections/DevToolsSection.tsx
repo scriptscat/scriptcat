@@ -15,7 +15,8 @@ export function DevToolsSection({ register }: { register: (id: string) => (el: H
   const [url, setUrl] = useState("");
   const [reconnect, setReconnect] = useState(false);
   const [connecting, setConnecting] = useState(false);
-  const [failed, setFailed] = useState(false);
+  // 重试与否由发起连接时的参数决定，之后再切换自动连接只影响下次，不能据当前勾选状态说明
+  const [failure, setFailure] = useState<{ retrying: boolean } | null>(null);
 
   useEffect(() => {
     void Promise.resolve(systemConfig.get("vscode_url")).then((v) => setUrl((v as string) ?? ""));
@@ -26,13 +27,13 @@ export function DevToolsSection({ register }: { register: (id: string) => (el: H
     systemConfig.set("vscode_url", url);
     systemConfig.set("vscode_reconnect", reconnect);
     setConnecting(true);
-    setFailed(false);
+    setFailure(null);
     try {
       await new SystemClient(message).connectVSCode({ url, reconnect });
       notify.success(t("tools:connection_success"));
     } catch {
       // WebSocket 不暴露失败原因，回执里也只有内部描述，页面直接给出可操作的说明
-      setFailed(true);
+      setFailure({ retrying: reconnect });
     } finally {
       setConnecting(false);
     }
@@ -67,18 +68,18 @@ export function DevToolsSection({ register }: { register: (id: string) => (el: H
           data-testid="vscode_url_input"
           aria-label={t("tools:vscode_url")}
           className="w-[280px]"
-          aria-invalid={failed}
+          aria-invalid={failure !== null}
           value={url}
           onChange={(e) => {
             setUrl(e.target.value);
-            setFailed(false);
+            setFailure(null);
           }}
         />
       </SettingRow>
-      {failed && (
+      {failure && (
         <p role="alert" className="text-xs break-all text-destructive">
           {t("tools:vscode_connect_failed", { url })}
-          {reconnect && ` ${t("tools:vscode_connect_retrying")}`}
+          {failure.retrying && ` ${t("tools:vscode_connect_retrying")}`}
         </p>
       )}
       <label className="flex items-center gap-2 text-sm">

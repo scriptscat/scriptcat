@@ -65,6 +65,26 @@ describe("开发工具分区", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it.each([
+    { reconnect: true, retrying: true },
+    { reconnect: false, retrying: false },
+  ])(
+    "是否说明后台会重试，取决于发起连接时的自动连接（$reconnect），之后再切换不影响",
+    async ({ reconnect, retrying }) => {
+      mockConfig(reconnect);
+      connectVSCode.mockRejectedValueOnce("WebSocket connection failed");
+      render(<DevToolsSection register={() => () => {}} />);
+      await screen.findByDisplayValue("ws://localhost:8642");
+      await act(async () => fireEvent.click(screen.getByTestId("vscode_connect")));
+      const mentionsRetry = () => screen.getByRole("alert").textContent!.includes("后台继续重试");
+      expect(mentionsRetry()).toBe(retrying);
+
+      fireEvent.click(screen.getByTestId("vscode_reconnect"));
+      expect(connectVSCode).toHaveBeenCalledTimes(1);
+      expect(mentionsRetry()).toBe(retrying);
+    }
+  );
+
   it("勾选自动连接立即保存，不必再点连接", async () => {
     mockConfig(true);
     render(<DevToolsSection register={() => () => {}} />);
