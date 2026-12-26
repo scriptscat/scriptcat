@@ -35,7 +35,7 @@ const isSameValue = (a: unknown, b: unknown): boolean => {
 export class IncognitoValueSync {
   private readonly logger = LoggerCore.logger({ component: "incognitoValueSync" });
   private enabled: Promise<boolean> | null = null;
-  // 已收到通知、还没轮到处理的 storageName
+  // 已收到通知、还没开始读取存储的 storageName。开始读取后到达的通知不能并入：读到的可能是那次写入之前的值
   private readonly pending = new Map<string, ChangedValues>();
   // 本 SW 写过的 key。值按 storageName 整包保存，另一方可能用不含这些写入的旧数据把它们盖掉
   private readonly ownKeys = new Map<string, Set<string>>();
@@ -93,16 +93,22 @@ export class IncognitoValueSync {
     if (!relay || relay.incognito === chrome.extension.inIncognitoContext) return;
     const { uuid, storageName, keys, sender } = relay;
     const queued = this.pending.get(storageName);
-    this.pending.set(storageName, { uuid, storageName, keys: [...(queued?.keys ?? []), ...keys], sender });
-    if (queued) return;
+    if (queued) {
+      queued.uuid = uuid;
+      queued.keys.push(...keys);
+      queued.sender = sender;
+      return;
+    }
+    const changed: ChangedValues = { uuid, storageName, keys: [...keys], sender };
+    // 读取失败时，pending 里可能已是后到的通知，它有自己的读取，不能一并清掉
+    const detach = () => {
+      if (this.pending.get(storageName) === changed) this.pending.delete(storageName);
+    };
+    this.pending.set(storageName, changed);
     this.value
-      .reloadValues(storageName, (before, after) => {
-        const changed = this.pending.get(storageName)!;
-        this.pending.delete(storageName);
-        return this.pushChanges(changed, before, after);
-      })
+      .reloadValues(storageName, detach, (before, after) => this.pushChanges(changed, before, after))
       .catch((e) => {
-        this.pending.delete(storageName);
+        detach();
         this.logger.error("sync value update failed", { uuid, storageName }, Logger.E(e));
       });
   };

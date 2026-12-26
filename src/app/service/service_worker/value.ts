@@ -98,13 +98,16 @@ export class ValueService {
    * 存储被另一个 SW 修改后，在写入队列里重新读取并更新缓存，再把前后的值交付出去：
    * 排在前面的写入已经落盘，之后的写入以新值为基础，且晚于这次交付。
    * 旧值只在仍被缓存时才知道，否则 before 为 undefined。
+   * beforeRead 在即将读取存储时同步调用：此前已落盘的修改一定会被读到，之后的不保证。
    */
   reloadValues(
     storageName: string,
+    beforeRead: () => void,
     deliver: (before: ValueStore | undefined, after: ValueStore) => Promise<void>
   ): Promise<void> {
     return this.enqueue(storageName, async () => {
       const before = (await this.valueDAO.peek(storageName))?.data;
+      beforeRead();
       const after = (await this.valueDAO.reload(storageName))?.data ?? {};
       await deliver(before, after);
     });
