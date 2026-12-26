@@ -1,7 +1,7 @@
 import LoggerCore from "@App/app/logger/core";
-import type Logger from "@App/app/logger/logger";
+import Logger from "@App/app/logger/logger";
 import { type Script, ScriptDAO, type ValueStore } from "@App/app/repo/scripts";
-import { type Value, ValueDAO } from "@App/app/repo/value";
+import { ValueDAO, ValueRecord } from "@App/app/repo/value";
 import { TrashScriptDAO } from "@App/app/repo/trash_script";
 import type { IGetSender, Group } from "@Packages/message/server";
 import { type RuntimeService } from "./runtime";
@@ -27,6 +27,15 @@ export type TSetValuesParams = {
 // 缓存最近用到的 storageName 数量：够覆盖当前页面与后台脚本的反复读写，又不会让所有脚本的值常驻内存
 const VALUE_CACHE_LIMIT = 32;
 
+// 存储与另一个 SW 共用时，重排后延后清理旧分片：对方可能刚核对完片数，正要按旧布局写入
+const SHARED_SHARD_CLEANUP_DELAY = 5_000;
+
+type PendingWrite = {
+  params: TSetValuesParams;
+  resolve: (entries: ValueUpdateDataREntry[]) => void;
+  reject: (e: unknown) => void;
+};
+
 export class ValueService {
   logger: Logger;
   scriptDAO: ScriptDAO = new ScriptDAO();
@@ -34,6 +43,8 @@ export class ValueService {
   trashScriptDAO: TrashScriptDAO = new TrashScriptDAO();
   private popup: PopupService | undefined;
   private runtime: RuntimeService | undefined;
+  // 每个 storageName 正在接收写入的批次
+  private readonly openBatches = new Map<string, PendingWrite[]>();
 
   constructor(
     private group: Group,
@@ -44,12 +55,8 @@ export class ValueService {
   }
 
   async getScriptValueDetails(script: Script) {
-    let data: { [key: string]: any } = {};
     const ret = await this.valueDAO.get(getStorageName(script));
-    if (ret) {
-      data = ret.data;
-    }
-    const newValues = data;
+    const data: { [key: string]: any } = ret?.data ?? {};
     // 和userconfig组装
     const { config } = script;
     if (config) {
@@ -65,14 +72,14 @@ export class ValueService {
           // 动态变量
           if (tab[key].bind) {
             const bindKey = tab[key].bind!.substring(1);
-            newValues[bindKey] = data[bindKey] === undefined ? undefined : data[bindKey];
+            if (!(bindKey in data)) data[bindKey] = undefined;
           }
-          newValues[`${tabKey}.${key}`] =
+          data[`${tabKey}.${key}`] =
             data[`${tabKey}.${key}`] === undefined ? tab[key].default : data[`${tabKey}.${key}`];
         }
       }
     }
-    return [newValues, ret] as const;
+    return [data, ret] as const;
   }
 
   getScriptValue(script: Script): Promise<Record<string, any>> {
@@ -84,9 +91,7 @@ export class ValueService {
    * 之后的写入一定晚于这份快照推送，页面不会被快照覆盖回旧值。
    */
   deliverCurrentValue(script: Script, deliver: (value: Record<string, any>) => Promise<void>): Promise<void> {
-    return stackAsyncTask(`${CACHE_KEY_SET_VALUE}${getStorageName(script)}`, async () =>
-      deliver(await this.getScriptValue(script))
-    );
+    return this.enqueue(getStorageName(script), async () => deliver(await this.getScriptValue(script)));
   }
 
   /**
@@ -98,7 +103,7 @@ export class ValueService {
     storageName: string,
     deliver: (before: ValueStore | undefined, after: ValueStore) => Promise<void>
   ): Promise<void> {
-    return stackAsyncTask(`${CACHE_KEY_SET_VALUE}${storageName}`, async () => {
+    return this.enqueue(storageName, async () => {
       const before = (await this.valueDAO.peek(storageName))?.data;
       const after = (await this.valueDAO.reload(storageName))?.data ?? {};
       await deliver(before, after);
@@ -109,11 +114,98 @@ export class ValueService {
     return this.runtime!.pushValueUpdate(script, sendData);
   }
 
+  // 同一 storageName 的任务按到达顺序逐个执行。之后到达的写入不能并入排在 task 之前的批次
+  private enqueue<T>(storageName: string, task: () => Promise<T>): Promise<T> {
+    this.openBatches.delete(storageName);
+    return stackAsyncTask(`${CACHE_KEY_SET_VALUE}${storageName}`, task);
+  }
+
+  // 空闲时立即写入；前一次写入尚未完成时，期间到达的请求合并成一批，只落盘一次
+  private write(storageName: string, params: TSetValuesParams): Promise<ValueUpdateDataREntry[]> {
+    return new Promise((resolve, reject) => {
+      const pending: PendingWrite = { params, resolve, reject };
+      const open = this.openBatches.get(storageName);
+      if (open) {
+        open.push(pending);
+        return;
+      }
+      const batch = [pending];
+      void this.enqueue(storageName, () => this.commitBatch(storageName, batch));
+      this.openBatches.set(storageName, batch);
+    });
+  }
+
+  private async commitBatch(storageName: string, batch: PendingWrite[]) {
+    try {
+      const stored = await this.valueDAO.open(storageName).finally(() => {
+        if (this.openBatches.get(storageName) === batch) this.openBatches.delete(storageName);
+      });
+      const record = stored ?? this.createRecord(storageName, batch[0].params);
+      // 尚未落盘的改动，值为 undefined 表示删除
+      const changes = new Map<string, unknown>();
+      const results = batch.map(({ params }) => this.applyWrite(record, changes, params));
+      // 首次写入即使没有内容也建立记录，保留 updatetime
+      if (!stored || changes.size) {
+        const staleShards = await this.valueDAO.commit(storageName, record, changes);
+        if (staleShards) void this.cleanupShards(storageName, staleShards);
+      }
+      batch.forEach(({ resolve }, i) => resolve(results[i]));
+    } catch (e) {
+      batch.forEach(({ reject }) => reject(e));
+    }
+  }
+
+  private createRecord(storageName: string, { uuid, ts }: TSetValuesParams) {
+    const now = Date.now();
+    const time = ts ? Math.min(ts, now) : now;
+    return new ValueRecord({ uuid, storageName, createtime: time, updatetime: time }, [{}]);
+  }
+
+  // 把一个请求的改动并入 changes，返回相对于之前状态的变化
+  private applyWrite(
+    record: ValueRecord,
+    changes: Map<string, unknown>,
+    { keyValuePairs, isReplace }: TSetValuesParams
+  ): ValueUpdateDataREntry[] {
+    const entries: ValueUpdateDataREntry[] = [];
+    const current = (key: string) => (changes.has(key) ? changes.get(key) : record.get(key));
+    const containedKeys = new Set<string>();
+    for (const [key, rTyped1] of keyValuePairs) {
+      containedKeys.add(key);
+      const value = decodeRValue(rTyped1);
+      const oldValue = current(key);
+      if (oldValue === value) continue;
+      changes.set(key, value);
+      entries.push([key, rTyped1, encodeRValue(oldValue)]);
+    }
+    if (isReplace) {
+      // 处理原来有但没有在 keyValuePairs 中的情况
+      for (const key of new Set([...record.keys(), ...changes.keys()])) {
+        const oldValue = current(key);
+        if (containedKeys.has(key) || oldValue === undefined) continue;
+        changes.set(key, undefined);
+        entries.push([key, R_UNDEFINED, encodeRValue(oldValue)]);
+      }
+    }
+    return entries;
+  }
+
+  // 清理失败只会留下不再读取的旧分片，不影响已完成的写入
+  private async cleanupShards(storageName: string, shards: number) {
+    try {
+      if (await this.valueDAO.sharedWithPeer()) {
+        await new Promise((resolve) => setTimeout(resolve, SHARED_SHARD_CLEANUP_DELAY));
+      }
+      await this.enqueue(storageName, () => this.valueDAO.dropShards(storageName, shards));
+    } catch (e) {
+      this.logger.error("cleanup stale value shards failed", { storageName, shards }, Logger.E(e));
+    }
+  }
+
   // 批量设置
   async setValues(params: TSetValuesParams) {
-    const { uuid, keyValuePairs, isReplace } = params;
+    const { uuid } = params;
     const id = params.id || "";
-    const ts = params.ts || 0;
     const valueSender = params.valueSender || {
       runFlag: "user",
       tabId: -2,
@@ -123,78 +215,16 @@ export class ValueService {
     if (!script) {
       throw new Error("script not found");
     }
-    // 查询老的值
     const storageName = getStorageName(script);
-    let oldValueRecord: ValueStore = {};
-    const cacheKey = `${CACHE_KEY_SET_VALUE}${storageName}`;
-    const entries = [] as ValueUpdateDataREntry[];
-    const _flag = await stackAsyncTask<boolean>(cacheKey, async () => {
-      let valueModel: Value | undefined = await this.valueDAO.get(storageName);
-      if (!valueModel) {
-        const now = Date.now();
-        const dataModel: ValueStore = {};
-        for (const [key, rTyped1] of keyValuePairs) {
-          const value = decodeRValue(rTyped1);
-          if (value !== undefined) {
-            dataModel[key] = value;
-            entries.push([key, rTyped1, R_UNDEFINED]);
-          }
-        }
-        // 即使是空 dataModel 也进行更新
-        // 由于没entries, valueUpdated 是 false, 但 valueDAO 会有一个空的 valueModel 记录 updatetime
-        valueModel = {
-          uuid: uuid,
-          storageName: storageName,
-          data: dataModel,
-          createtime: ts ? Math.min(ts, now) : now,
-          updatetime: ts ? Math.min(ts, now) : now,
-        };
-      } else {
-        let changed = false;
-        let dataModel = (oldValueRecord = valueModel.data);
-        dataModel = { ...dataModel }; // 每次储存使用新参考
-        const containedKeys = new Set<string>();
-        for (const [key, rTyped1] of keyValuePairs) {
-          containedKeys.add(key);
-          const value = decodeRValue(rTyped1);
-          const oldValue = dataModel[key];
-          if (oldValue === value) continue;
-          changed = true;
-          if (value === undefined) {
-            delete dataModel[key];
-          } else {
-            dataModel[key] = value;
-          }
-          const rTyped2 = encodeRValue(oldValue);
-          entries.push([key, rTyped1, rTyped2]);
-        }
-        if (isReplace) {
-          // 处理oldValue有但是没有在data.values中的情况
-          for (const key of Object.keys(oldValueRecord)) {
-            if (!containedKeys.has(key)) {
-              changed = true;
-              const oldValue = oldValueRecord[key];
-              delete dataModel[key]; // 这里使用delete是因为保存不需要这个字段了
-              const rTyped2 = encodeRValue(oldValue);
-              entries.push([key, R_UNDEFINED, rTyped2]);
-            }
-          }
-        }
-        if (!changed) return false;
-        valueModel.data = dataModel; // 每次储存使用新参考
-      }
-      await this.valueDAO.save(storageName, valueModel);
-      return true;
-    });
+    const entries = await this.write(storageName, params);
     // 推送到所有加载了本脚本的tab中
-    const valueUpdated = entries.length > 0;
     const sendData = {
       id,
-      entries: entries,
+      entries,
       uuid,
       storageName,
       sender: valueSender,
-      valueUpdated,
+      valueUpdated: entries.length > 0,
     } as ValueUpdateDataEncoded;
     this.pushValueUpdate(script, sendData);
     return sendData;
@@ -220,7 +250,7 @@ export class ValueService {
         const matcher = (_: string, script: Script) => getStorageName(script) === storageName;
         const [alive, trashed] = await Promise.all([this.scriptDAO.find(matcher), this.trashScriptDAO.find(matcher)]);
         if (alive.length === 0 && trashed.length === 0) {
-          this.valueDAO.delete(storageName).then(() => {
+          this.enqueue(storageName, () => this.valueDAO.delete(storageName)).then(() => {
             this.logger.trace("delete value", { storageName });
           });
         }

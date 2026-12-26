@@ -68,49 +68,9 @@ function loadTypeCache(prefix: string): Promise<StorageRecord> {
   return readType(prefix);
 }
 
-// ---- 条目缓存：单条数据可能很大、但会被反复读写的类型（GM 值），只保留最近用到的条目 ----
-
-class EntryCache {
-  private readonly entries = new Map<string, Promise<any>>();
-
-  constructor(private readonly limit: number) {}
-
-  peek(key: string): Promise<any> | undefined {
-    return this.entries.get(key);
-  }
-
-  // 缓存的是读取的 Promise：读取期间发生的写入会替换它，迟到的旧结果不会再写回缓存
-  read(key: string): Promise<any> {
-    const cached = this.entries.get(key);
-    const value = cached ?? getStorage(key);
-    this.set(key, value);
-    if (!cached) {
-      value.catch(() => {
-        if (this.entries.get(key) === value) this.entries.delete(key);
-      });
-    }
-    return value;
-  }
-
-  set(key: string, value: Promise<any>) {
-    this.entries.delete(key);
-    this.entries.set(key, value);
-    if (this.entries.size > this.limit) {
-      this.entries.delete(this.entries.keys().next().value!);
-    }
-  }
-
-  delete(key: string) {
-    this.entries.delete(key);
-  }
-}
-
-// 同一类型的多个 DAO 实例共用一份
-const entryCaches = new Map<string, EntryCache>();
-
 const cloneItem = <T>(item: T): T => (item ? Object.assign({}, item) : item);
 
-function saveStorageRecord(record: Partial<Record<string, any>>): Promise<void> {
+export function saveStorageRecord(record: Partial<Record<string, any>>): Promise<void> {
   return new Promise((resolve, reject) => {
     chrome.storage.local.set(record, () => {
       const lastError = chrome.runtime.lastError;
@@ -123,7 +83,7 @@ function saveStorageRecord(record: Partial<Record<string, any>>): Promise<void> 
   });
 }
 
-function getStorage(key: string): Promise<any> {
+export function getStorage(key: string): Promise<any> {
   return new Promise((resolve, reject) => {
     chrome.storage.local.get(key, (result) => {
       const lastError = chrome.runtime.lastError;
@@ -136,7 +96,7 @@ function getStorage(key: string): Promise<any> {
   });
 }
 
-function getStorageRecord(keys: string[]): Promise<Partial<Record<string, any>>> {
+export function getStorageRecord(keys: string[]): Promise<Partial<Record<string, any>>> {
   if (!keys.length) return Promise.resolve({});
   return new Promise((resolve, reject) => {
     chrome.storage.local.get(keys, (result) => {
@@ -167,8 +127,6 @@ export abstract class Repo<T> {
   // 开启整类缓存，不重复加载数据
   useCache: boolean = false;
 
-  private entryCache?: EntryCache;
-
   constructor(protected prefix: string) {
     if (!prefix.endsWith(":")) {
       this.prefix += ":";
@@ -179,16 +137,6 @@ export abstract class Repo<T> {
   enableCache() {
     this.useCache = true;
     if (!typeCaches.has(this.prefix)) unloadedPrefixes.add(this.prefix);
-  }
-
-  /** 只缓存最近用到的 limit 条，find 仍读取存储 */
-  enableEntryCache(limit: number) {
-    let entryCache = entryCaches.get(this.prefix);
-    if (!entryCache) {
-      entryCache = new EntryCache(limit);
-      entryCaches.set(this.prefix, entryCache);
-    }
-    this.entryCache = entryCache;
   }
 
   protected joinKey(key: string) {
@@ -202,12 +150,6 @@ export abstract class Repo<T> {
   // 返回的条目可能就是缓存里的对象，交给调用方前需要复制
   private async readRecord(joinedKeys: string[]): Promise<StorageRecord> {
     if (this.useCache) return this.loadCache();
-    const { entryCache } = this;
-    if (entryCache) {
-      return Object.fromEntries(
-        await Promise.all(joinedKeys.map(async (key) => [key, await entryCache.read(key)] as const))
-      );
-    }
     return getStorageRecord(joinedKeys);
   }
 
@@ -215,8 +157,6 @@ export abstract class Repo<T> {
     await saveStorageRecord(record);
     if (this.useCache) {
       Object.assign(await this.loadCache(), record);
-    } else if (this.entryCache) {
-      for (const key of Object.keys(record)) this.entryCache.set(key, Promise.resolve(record[key]));
     }
   }
 
@@ -225,8 +165,6 @@ export abstract class Repo<T> {
     if (this.useCache) {
       const cache = await this.loadCache();
       for (const key of joinedKeys) delete cache[key];
-    } else if (this.entryCache) {
-      for (const key of joinedKeys) this.entryCache.delete(key);
     }
   }
 
@@ -238,27 +176,6 @@ export abstract class Repo<T> {
   public async get(key: string): Promise<T | undefined> {
     key = this.joinKey(key);
     return cloneItem((await this.readRecord([key]))[key]);
-  }
-
-  /** 只返回已在条目缓存中的数据，不读取存储 */
-  public async peek(key: string): Promise<T | undefined> {
-    return cloneItem(await this.entryCache?.peek(this.joinKey(key)));
-  }
-
-  /** 重新读取存储并更新缓存：存储可能被另一个 SW（普通 / 隐身窗口各一个）修改，本 SW 的缓存不知情 */
-  public async reload(key: string): Promise<T | undefined> {
-    key = this.joinKey(key);
-    if (this.entryCache) {
-      this.entryCache.delete(key);
-      return cloneItem(await this.entryCache.read(key));
-    }
-    const cache = this.useCache ? await this.loadCache() : undefined;
-    const value = await getStorage(key);
-    if (cache) {
-      if (value === undefined) delete cache[key];
-      else cache[key] = value;
-    }
-    return value;
   }
 
   public async gets(keys: string[]): Promise<(T | undefined)[]> {

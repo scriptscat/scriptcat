@@ -4,9 +4,6 @@ import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 import { randomUUID } from "crypto";
 import type { Script } from "@App/app/repo/scripts";
 import { SCRIPT_RUN_STATUS_COMPLETE, SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_NORMAL } from "@App/app/repo/scripts";
-import type { Group } from "@Packages/message/server";
-import type { IMessageQueue } from "@Packages/message/message_queue";
-import type { ScriptDAO } from "@App/app/repo/scripts";
 import { ValueDAO, type Value } from "@App/app/repo/value";
 import { MockMessage } from "@Packages/message/mock_message";
 import { Server } from "@Packages/message/server";
@@ -15,7 +12,7 @@ import { MessageQueue } from "@Packages/message/message_queue";
 import type { ValueUpdateSender } from "../content/types";
 import { getStorageName } from "@App/pkg/utils/utils";
 import type { TKeyValuePair } from "@App/pkg/utils/message_value";
-import { encodeRValue } from "@App/pkg/utils/message_value";
+import { encodeRValue, R_UNDEFINED } from "@App/pkg/utils/message_value";
 import { TrashScriptDAO, type TrashScript } from "@App/app/repo/trash_script";
 import type { TDeleteScript } from "@App/app/service/queue";
 import { createMockOPFS } from "@App/app/repo/test-helpers";
@@ -26,457 +23,297 @@ initTestEnv();
 
 beforeEach(() => createMockOPFS());
 
-/**
- * ValueService.setValue 方法的单元测试
- *
- * 测试覆盖的场景：
- * 1. 设置新脚本的值（首次设置）
- * 2. 更新现有脚本的值
- * 3. 值未改变时的处理（不进行保存）
- * 4. 删除值（设置为undefined）
- * 5. 脚本不存在时的错误处理
- */
-describe("ValueService - setValue 方法测试", () => {
-  let valueService: ValueService;
-  let mockGroup: Group;
-  let mockMessageQueue: IMessageQueue;
-  let mockScriptDAO: ScriptDAO;
-  let mockValueDAO: ValueDAO;
+const createService = () => {
+  const service = new ValueService(
+    new Server("test", new MockMessage(new EventEmitter())).group("value"),
+    new MessageQueue()
+  );
+  service.pushValueUpdate = vi.fn(async () => {});
+  return service;
+};
 
-  // 测试数据创建工具函数
-  const createMockScript = (overrides: Partial<Script> = {}): Script => ({
-    uuid: randomUUID(),
-    name: "test-script",
-    namespace: "test-namespace",
-    type: SCRIPT_TYPE_NORMAL,
-    status: SCRIPT_STATUS_ENABLE,
-    sort: 0,
-    runStatus: "running" as const,
-    createtime: Date.now(),
-    checktime: Date.now(),
-    metadata: {
-      storageName: [`test_storage_${randomUUID()}`],
-    },
-    ...overrides,
-  });
+const createScript = (storageName: string = randomUUID()) =>
+  ({ uuid: randomUUID(), metadata: { storagename: [storageName] } }) as unknown as Script;
 
-  const createMockValueSender = (): ValueUpdateSender => ({
-    runFlag: "user",
-    tabId: -2,
-  });
+const sender: ValueUpdateSender = { runFlag: "user", tabId: -2 };
+
+// 让 storage.local.set 停在写入中，release 之后才完成
+const holdNextSet = () => {
+  const set = chrome.storage.local.set.bind(chrome.storage.local) as (...args: any[]) => any;
+  let release!: () => void;
+  vi.spyOn(chrome.storage.local, "set").mockImplementationOnce(((items: unknown, callback: () => void) => {
+    release = () => set(items, callback);
+  }) as any);
+  return () => release();
+};
+
+const setLastError = (message?: string) => {
+  (chrome.runtime as { lastError?: chrome.runtime.LastError }).lastError = message ? { message } : undefined;
+};
+
+describe("ValueService - setValues", () => {
+  let service: ValueService;
+  let script: Script;
+  let storageName: string;
+  const write = (values: Record<string, unknown>, options: { id?: string; isReplace?: boolean } = {}) =>
+    service.setValues({
+      uuid: script.uuid,
+      id: options.id,
+      keyValuePairs: Object.entries(values).map(([key, value]): TKeyValuePair => [key, encodeRValue(value)]),
+      isReplace: options.isReplace ?? false,
+      valueSender: sender,
+    });
+  const read = async () => (await new ValueDAO().get(storageName))?.data;
+  const pushed = () => vi.mocked(service.pushValueUpdate).mock.calls.map(([, data]) => data);
 
   beforeEach(() => {
-    // 创建消息系统
-    const eventEmitter = new EventEmitter();
-    const mockMessage = new MockMessage(eventEmitter);
-    const server = new Server("test", mockMessage);
-    mockGroup = server.group("value");
-    mockMessageQueue = new MessageQueue();
-
-    // 创建ValueService实例
-    valueService = new ValueService(mockGroup, mockMessageQueue);
-
-    // Mock ScriptDAO
-    mockScriptDAO = {
-      get: vi.fn(),
-    } as any;
-    valueService.scriptDAO = mockScriptDAO;
-
-    // Mock ValueDAO
-    mockValueDAO = {
-      get: vi.fn(),
-      save: vi.fn(),
-    } as any;
-    valueService.valueDAO = mockValueDAO;
-
-    // Mock pushValueUpdate 方法
-    valueService.pushValueUpdate = vi.fn();
-
-    // Mock mq.emit 方法
-    mockMessageQueue.emit = vi.fn();
+    service = createService();
+    storageName = randomUUID();
+    script = createScript(storageName);
+    vi.spyOn(service.scriptDAO, "get").mockImplementation(async (uuid) => (uuid === script.uuid ? script : undefined));
   });
-
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  // 快照若晚于后一次写入的投递到达，页面会被覆盖回旧值且不再收敛
-  it("交付当前值期间到来的写入，排在交付完成之后才落盘和推送", async () => {
-    const script = createMockScript();
-    const stored = { uuid: script.uuid, data: { k: "old" }, createtime: 1, updatetime: 1 } as Value;
-    vi.mocked(mockScriptDAO.get).mockResolvedValue(script);
-    vi.mocked(mockValueDAO.get).mockImplementation(async () => ({ ...stored }));
-    const events: unknown[] = [];
-    vi.mocked(mockValueDAO.save).mockImplementation(async () => events.push("save") as any);
-    vi.mocked(valueService.pushValueUpdate).mockImplementation(async () => void events.push("push"));
-    let finishDeliver!: () => void;
+  it("首次写入建立记录并通知", async () => {
+    await write({ k: "v" }, { id: "id-1" });
 
-    const delivering = valueService.deliverCurrentValue(script, (value) => {
-      events.push(value);
-      return new Promise<void>((resolve) => (finishDeliver = resolve));
-    });
-    const writing = valueService.setValues({
+    expect(await new ValueDAO().get(storageName)).toEqual({
       uuid: script.uuid,
-      keyValuePairs: [["k", encodeRValue("new")]],
-      isReplace: false,
+      storageName,
+      data: { k: "v" },
+      createtime: expect.any(Number),
+      updatetime: expect.any(Number),
     });
-    await vi.waitFor(() => expect(events).toEqual([{ k: "old" }]));
-    finishDeliver();
-    await Promise.all([delivering, writing]);
-
-    expect(events).toEqual([{ k: "old" }, "save", "push"]);
-  });
-
-  it("应该成功设置新脚本的值", async () => {
-    // 准备测试数据
-    const mockScript = createMockScript();
-    const mockSender = createMockValueSender();
-    const key = "testKey";
-    const value = "testValue";
-
-    // 配置mock返回值
-    vi.mocked(mockScriptDAO.get).mockResolvedValue(mockScript);
-    vi.mocked(mockValueDAO.get).mockResolvedValue(undefined); // 新脚本，没有现有值
-    vi.mocked(mockValueDAO.save).mockResolvedValue({} as any);
-
-    // 执行测试
-    await valueService.setValues({
-      uuid: mockScript.uuid,
-      id: "testId-4021",
-      keyValuePairs: [[key, encodeRValue(value)]],
-      valueSender: mockSender,
-      isReplace: false,
+    expect(service.pushValueUpdate).toHaveBeenCalledTimes(1);
+    expect(service.pushValueUpdate).toHaveBeenCalledWith(script, {
+      id: "id-1",
+      entries: [["k", encodeRValue("v"), R_UNDEFINED]],
+      uuid: script.uuid,
+      storageName,
+      sender,
+      valueUpdated: true,
     });
-
-    // 验证结果
-    expect(mockScriptDAO.get).toHaveBeenCalledWith(mockScript.uuid);
-    expect(mockValueDAO.get).toHaveBeenCalled();
-    expect(mockValueDAO.save).toHaveBeenCalled();
-    expect(valueService.pushValueUpdate).toHaveBeenCalledTimes(1);
-    expect(valueService.pushValueUpdate).toHaveBeenNthCalledWith(
-      1,
-      mockScript,
-      expect.objectContaining({
-        entries: expect.any(Object),
-        id: "testId-4021",
-        sender: expect.objectContaining({
-          runFlag: expect.any(String),
-          tabId: expect.any(Number),
-        }),
-        storageName: getStorageName(mockScript),
-        uuid: mockScript.uuid,
-        valueUpdated: true,
-      })
-    );
-
-    // 验证保存的数据结构
-    const saveCall = vi.mocked(mockValueDAO.save).mock.calls[0];
-    const savedValue = saveCall[1];
-    expect(savedValue.uuid).toBe(mockScript.uuid);
-    expect(savedValue.data[key]).toBe(value);
-    expect(savedValue.createtime).toBeTypeOf("number");
-    expect(savedValue.updatetime).toBeTypeOf("number");
   });
 
-  it("应该成功设置新脚本的值 (storageName fallback)", async () => {
-    // 准备测试数据
-    const mockScript = createMockScript();
-    mockScript.metadata = {}; // storageName fallback
-    const mockSender = createMockValueSender();
-    const key = "testKey";
-    const value = "testValue";
-
-    // 配置mock返回值
-    vi.mocked(mockScriptDAO.get).mockResolvedValue(mockScript);
-    vi.mocked(mockValueDAO.get).mockResolvedValue(undefined); // 新脚本，没有现有值
-    vi.mocked(mockValueDAO.save).mockResolvedValue({} as any);
-
-    // 执行测试
-    await valueService.setValues({
-      uuid: mockScript.uuid,
-      id: "testId-4022",
-      keyValuePairs: [[key, encodeRValue(value)]],
-      valueSender: mockSender,
-      isReplace: false,
-    });
-
-    // 验证结果
-    expect(mockScriptDAO.get).toHaveBeenCalledWith(mockScript.uuid);
-    expect(mockValueDAO.get).toHaveBeenCalled();
-    expect(mockValueDAO.save).toHaveBeenCalled();
-    expect(valueService.pushValueUpdate).toHaveBeenCalledTimes(1);
-    expect(valueService.pushValueUpdate).toHaveBeenNthCalledWith(
-      1,
-      mockScript,
-      expect.objectContaining({
-        entries: expect.any(Object),
-        id: "testId-4022",
-        sender: expect.objectContaining({
-          runFlag: expect.any(String),
-          tabId: expect.any(Number),
-        }),
-        storageName: getStorageName(mockScript),
-        uuid: mockScript.uuid,
-        valueUpdated: true,
-      })
-    );
-
-    // 验证保存的数据结构
-    const saveCall = vi.mocked(mockValueDAO.save).mock.calls[0];
-    const savedValue = saveCall[1];
-    expect(savedValue.uuid).toBe(mockScript.uuid);
-    expect(savedValue.data[key]).toBe(value);
-    expect(savedValue.createtime).toBeTypeOf("number");
-    expect(savedValue.updatetime).toBeTypeOf("number");
+  it("没有 storagename 时以 uuid 作为存储名", async () => {
+    script.metadata = {};
+    storageName = getStorageName(script);
+    await write({ k: "v" });
+    expect(await read()).toEqual({ k: "v" });
+    expect(pushed()[0].storageName).toBe(script.uuid);
   });
 
-  it("应该成功更新现有脚本的值", async () => {
-    // 准备测试数据
-    const mockScript = createMockScript();
-    const mockSender = createMockValueSender();
-    const key = "testKey";
-    const oldValue = "oldTestValue";
-    const newValue = "newTestValue";
-
-    const originalData = { [key]: oldValue };
-    const existingValueModel = {
-      uuid: mockScript.uuid,
-      storageName: getStorageName(mockScript),
-      data: originalData,
-      createtime: Date.now() - 1000,
-      updatetime: Date.now() - 1000,
-    };
-
-    // 配置mock返回值
-    vi.mocked(mockScriptDAO.get).mockResolvedValue(mockScript);
-    vi.mocked(mockValueDAO.get).mockResolvedValue(existingValueModel);
-    vi.mocked(mockValueDAO.save).mockResolvedValue({} as any);
-
-    // 执行测试
-    await valueService.setValues({
-      uuid: mockScript.uuid,
-      id: "testId-4023",
-      keyValuePairs: [[key, encodeRValue(newValue)]],
-      valueSender: mockSender,
-      isReplace: false,
-    });
-
-    // 验证结果
-    expect(mockScriptDAO.get).toHaveBeenCalledWith(mockScript.uuid);
-    expect(mockValueDAO.get).toHaveBeenCalled();
-    expect(mockValueDAO.save).toHaveBeenCalled();
-    expect(valueService.pushValueUpdate).toHaveBeenCalledTimes(1);
-    expect(valueService.pushValueUpdate).toHaveBeenNthCalledWith(
-      1,
-      mockScript,
-      expect.objectContaining({
-        entries: expect.any(Object),
-        id: "testId-4023",
-        sender: expect.objectContaining({
-          runFlag: expect.any(String),
-          tabId: expect.any(Number),
-        }),
-        storageName: getStorageName(mockScript),
-        uuid: mockScript.uuid,
-        valueUpdated: true,
-      })
-    );
-
-    // 验证保存的数据被正确更新
-    const saveCall = vi.mocked(mockValueDAO.save).mock.calls[0];
-    const savedValue = saveCall[1];
-    expect(savedValue.data[key]).toBe(newValue);
-    // 验证引用是否与原始数据不同（这表明创建了新的数据引用）
-    expect(savedValue.data).not.toBe(originalData);
-  });
-
-  it("当值未改变时不应该执行保存操作", async () => {
-    // 准备测试数据
-    const mockScript = createMockScript();
-    const mockSender = createMockValueSender();
-    const key = "testKey";
-    const value = "sameValue";
-
-    const existingValueModel = {
-      uuid: mockScript.uuid,
-      storageName: getStorageName(mockScript),
-      data: { [key]: value }, // 相同的值
-      createtime: Date.now() - 1000,
-      updatetime: Date.now() - 1000,
-    };
-
-    // 配置mock返回值
-    vi.mocked(mockScriptDAO.get).mockResolvedValue(mockScript);
-    vi.mocked(mockValueDAO.get).mockResolvedValue(existingValueModel);
-
-    // 执行测试
-    await valueService.setValues({
-      uuid: mockScript.uuid,
-      id: "testId-4024",
-      keyValuePairs: [[key, encodeRValue(value)]],
-      valueSender: mockSender,
-      isReplace: false,
-    });
-
-    // 验证结果 - 不应该保存或发送更新
-    expect(mockScriptDAO.get).toHaveBeenCalledWith(mockScript.uuid);
-    expect(mockValueDAO.get).toHaveBeenCalled();
-    expect(mockValueDAO.save).not.toHaveBeenCalled(); // 值未改变，不应该保存
-    expect(valueService.pushValueUpdate).toHaveBeenCalledTimes(1);
-    expect(valueService.pushValueUpdate).toHaveBeenNthCalledWith(
-      1,
-      mockScript,
-      expect.objectContaining({
-        entries: expect.any(Object),
-        id: "testId-4024",
-        sender: expect.objectContaining({
-          runFlag: expect.any(String),
-          tabId: expect.any(Number),
-        }),
-        storageName: getStorageName(mockScript),
-        uuid: mockScript.uuid,
-        valueUpdated: false,
-      })
-    ); // 值未改变
-  });
-
-  it("当设置值为undefined时应该删除该键", async () => {
-    // 准备测试数据
-    const mockScript = createMockScript();
-    const mockSender = createMockValueSender();
-    const key = "testKey";
-    const oldValue = "valueToDelete";
-
-    const existingValueModel = {
-      uuid: mockScript.uuid,
-      storageName: getStorageName(mockScript),
-      data: { [key]: oldValue, otherKey: "otherValue" },
-      createtime: Date.now() - 1000,
-      updatetime: Date.now() - 1000,
-    };
-
-    // 配置mock返回值
-    vi.mocked(mockScriptDAO.get).mockResolvedValue(mockScript);
-    vi.mocked(mockValueDAO.get).mockResolvedValue(existingValueModel);
-    vi.mocked(mockValueDAO.save).mockResolvedValue({} as any);
-
-    // 执行测试 - 设置值为undefined
-    await valueService.setValues({
-      uuid: mockScript.uuid,
-      id: "testId-4025",
-      keyValuePairs: [[key, encodeRValue(undefined)]],
-      valueSender: mockSender,
-      isReplace: false,
-    });
-
-    // 验证结果
-    expect(mockValueDAO.save).toHaveBeenCalled();
-
-    // 验证键被删除
-    const saveCall = vi.mocked(mockValueDAO.save).mock.calls[0];
-    const savedValue = saveCall[1];
-    expect(savedValue.data).not.toHaveProperty(key); // 键应该被删除
-    expect(savedValue.data.otherKey).toBe("otherValue"); // 其他键保持不变
-  });
-
-  it("当脚本不存在时应该抛出错误", async () => {
-    // 准备测试数据
-    const nonExistentUuid = randomUUID();
-    const mockSender = createMockValueSender();
-
-    // 配置mock返回值 - 脚本不存在
-    vi.mocked(mockScriptDAO.get).mockResolvedValue(undefined);
-
-    // 执行测试并验证抛出错误
-    const keyValuePairs1 = [["testKey", encodeRValue("testValue")]] satisfies TKeyValuePair[];
-    await expect(
-      valueService.setValues({
-        uuid: nonExistentUuid,
-        id: "testId-4026",
-        keyValuePairs: keyValuePairs1,
-        valueSender: mockSender,
-        isReplace: false,
-      })
-    ).rejects.toThrow("script not found");
-
-    // 验证不会执行后续操作
-    expect(mockValueDAO.get).not.toHaveBeenCalled();
-    expect(mockValueDAO.save).not.toHaveBeenCalled();
-    expect(valueService.pushValueUpdate).not.toHaveBeenCalled();
-    expect(mockMessageQueue.emit).toHaveBeenCalledTimes(0);
-  });
-
-  it("应该正确处理并发访问的缓存键", async () => {
-    // 这个测试验证 stackAsyncTask 的使用，确保相同 storageName 的操作不会冲突
-    const mockScript = createMockScript();
-    const mockSender = createMockValueSender();
-    const key1 = "key1";
-    const key2 = "key2";
-    const value1 = "value1";
-    const value2 = "value2";
-
-    // 配置mock返回值
-    vi.mocked(mockScriptDAO.get).mockResolvedValue(mockScript);
-    vi.mocked(mockValueDAO.get).mockResolvedValue(undefined);
-    vi.mocked(mockValueDAO.save).mockResolvedValue({} as any);
-    expect(mockScriptDAO.get).toHaveBeenCalledTimes(0);
-    expect(mockValueDAO.save).toHaveBeenCalledTimes(0);
-    expect(valueService.pushValueUpdate).toHaveBeenCalledTimes(0);
-
-    // 并发执行两个setValue操作
-    const keyValuePairs1 = [[key1, encodeRValue(value1)]] satisfies TKeyValuePair[];
-    const keyValuePairs2 = [[key2, encodeRValue(value2)]] satisfies TKeyValuePair[];
-    await Promise.all([
-      valueService.setValues({
-        uuid: mockScript.uuid,
-        id: "testId-4041",
-        keyValuePairs: keyValuePairs1,
-        valueSender: mockSender,
-        isReplace: false,
-      }),
-      valueService.setValues({
-        uuid: mockScript.uuid,
-        id: "testId-4042",
-        keyValuePairs: keyValuePairs2,
-        valueSender: mockSender,
-        isReplace: false,
-      }),
+  it("更新与删除只影响指定的 key，并带上旧值", async () => {
+    await write({ a: 1, b: 2, c: 3 });
+    await write({ a: 10, b: undefined });
+    expect(await read()).toEqual({ a: 10, c: 3 });
+    expect(pushed()[1].entries).toEqual([
+      ["a", encodeRValue(10), encodeRValue(1)],
+      ["b", R_UNDEFINED, encodeRValue(2)],
     ]);
+  });
 
-    // 验证两个操作都被调用
-    expect(mockScriptDAO.get).toHaveBeenCalledTimes(2);
-    expect(mockValueDAO.save).toHaveBeenCalledTimes(2);
-    expect(valueService.pushValueUpdate).toHaveBeenCalledTimes(2);
-    expect(valueService.pushValueUpdate).toHaveBeenNthCalledWith(
-      1,
-      mockScript,
-      expect.objectContaining({
-        entries: expect.any(Object),
-        id: "testId-4041",
-        sender: expect.objectContaining({
-          runFlag: expect.any(String),
-          tabId: expect.any(Number),
-        }),
-        storageName: getStorageName(mockScript),
-        uuid: mockScript.uuid,
-        valueUpdated: true,
-      })
+  it("整体替换会删除没有提供的 key", async () => {
+    await write({ a: 1, b: 2 });
+    await write({ b: 3 }, { isReplace: true });
+    expect(await read()).toEqual({ b: 3 });
+    expect(pushed()[1].entries).toEqual([
+      ["b", encodeRValue(3), encodeRValue(2)],
+      ["a", R_UNDEFINED, encodeRValue(1)],
+    ]);
+  });
+
+  it("值未改变时不写存储，仍回执但标记为未更新", async () => {
+    await write({ k: "same" });
+    const set = vi.spyOn(chrome.storage.local, "set");
+    await write({ k: "same" }, { id: "id-2" });
+    expect(set).not.toHaveBeenCalled();
+    expect(pushed()[1]).toMatchObject({ id: "id-2", entries: [], valueUpdated: false });
+  });
+
+  it("脚本不存在时报错且不写入", async () => {
+    await expect(service.setValues({ uuid: "none", keyValuePairs: [], isReplace: false })).rejects.toThrow(
+      "script not found"
     );
-    expect(valueService.pushValueUpdate).toHaveBeenNthCalledWith(
-      2,
-      mockScript,
-      expect.objectContaining({
-        entries: expect.any(Object),
-        id: "testId-4042",
-        sender: expect.objectContaining({
-          runFlag: expect.any(String),
-          tabId: expect.any(Number),
+    expect(service.pushValueUpdate).not.toHaveBeenCalled();
+  });
+
+  describe("合并写入", () => {
+    it("空闲时立即写入；写入期间到达的请求合并成一次落盘，每个请求仍按顺序各自通知", async () => {
+      await write({ k: 0 });
+      const release = holdNextSet();
+      const first = write({ k: 1 }, { id: "1" });
+      await vi.waitFor(() => expect(chrome.storage.local.set).toHaveBeenCalledTimes(1));
+      const rest = [write({ k: 2 }, { id: "2" }), write({ other: "x" }, { id: "3" }), write({ k: 3 }, { id: "4" })];
+      release();
+      await Promise.all([first, ...rest]);
+
+      expect(chrome.storage.local.set).toHaveBeenCalledTimes(2);
+      expect(await read()).toEqual({ k: 3, other: "x" });
+      expect(
+        pushed()
+          .slice(1)
+          .map(({ id, entries }) => [id, entries])
+      ).toEqual([
+        ["1", [["k", encodeRValue(1), encodeRValue(0)]]],
+        ["2", [["k", encodeRValue(2), encodeRValue(1)]]],
+        ["3", [["other", encodeRValue("x"), R_UNDEFINED]]],
+        ["4", [["k", encodeRValue(3), encodeRValue(2)]]],
+      ]);
+    });
+
+    it("同一批里的整体替换以前面的写入为基础", async () => {
+      await write({ a: 1 });
+      await Promise.all([write({ b: 2 }), write({ c: 3 }, { isReplace: true }), write({ d: 4 })]);
+      expect(await read()).toEqual({ c: 3, d: 4 });
+      expect(pushed()[2].entries).toEqual([
+        ["c", encodeRValue(3), R_UNDEFINED],
+        ["a", R_UNDEFINED, encodeRValue(1)],
+        ["b", R_UNDEFINED, encodeRValue(2)],
+      ]);
+    });
+
+    it("一批落盘失败时该批全部报错、不通知、值不变，之后的写入不受影响", async () => {
+      await write({ k: "old" });
+      vi.spyOn(chrome.storage.local, "set").mockImplementationOnce(((_items: unknown, callback: () => void) => {
+        setLastError("disk full");
+        callback();
+        setLastError();
+      }) as any);
+      const results = await Promise.allSettled([write({ k: "a" }), write({ other: "b" })]);
+
+      expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+      expect(service.pushValueUpdate).toHaveBeenCalledTimes(1);
+      expect(await service.getScriptValue(script)).toEqual({ k: "old" });
+
+      await write({ k: "new" });
+      expect(await read()).toEqual({ k: "new" });
+    });
+
+    // 快照若晚于后一次写入的投递到达，页面会被覆盖回旧值且不再收敛
+    it("交付当前值时包含之前到达的写入；交付期间到达的写入等交付完成后才落盘和推送", async () => {
+      await write({ k: "old" });
+      const release = holdNextSet();
+      const before = [write({ k: 1 })];
+      await vi.waitFor(() => expect(chrome.storage.local.set).toHaveBeenCalled());
+      before.push(write({ k: 2 }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const events: unknown[] = [];
+      let finishDeliver!: () => void;
+      const delivering = service.deliverCurrentValue(script, (value) => {
+        events.push(value);
+        return new Promise<void>((resolve) => (finishDeliver = resolve));
+      });
+      const after = write({ k: 3 }).then(() => events.push("written"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      release();
+      await vi.waitFor(() => expect(events).toEqual([{ k: 2 }]));
+      expect(await read()).toEqual({ k: 2 });
+      finishDeliver();
+      await Promise.all([...before, delivering, after]);
+
+      expect(events).toEqual([{ k: 2 }, "written"]);
+      expect(await read()).toEqual({ k: 3 });
+    });
+
+    it("删除排在之前的写入之后，不残留值", async () => {
+      service.init({} as RuntimeService, {} as PopupService);
+      await write(Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`key_${i}`, "x".repeat(1000)])));
+      const release = holdNextSet();
+      const writing = write({ key_1: "new" });
+      await vi.waitFor(() => expect(chrome.storage.local.set).toHaveBeenCalled());
+      // @ts-expect-error 直接向 service 订阅的队列广播
+      service.mq.publish<TDeleteScript[]>("deleteScripts", [{ uuid: script.uuid, storageName, type: 1 }]);
+      release();
+      await writing;
+      await vi.waitFor(async () =>
+        expect((await chrome.storage.local.getKeys()).filter((key) => key.includes(storageName))).toEqual([])
+      );
+    });
+  });
+});
+
+describe("ValueService —— 普通窗口与隐身窗口的 SW 共用存储", () => {
+  let storageName: string;
+  let script: Script;
+  const data = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`key_${i}`, "x".repeat(1000)]));
+  const more = Object.fromEntries(Array.from({ length: 700 }, (_, i) => [`more_${i}`, "x".repeat(1000)]));
+
+  const createPeer = () => {
+    const service = createService();
+    vi.spyOn(service.scriptDAO, "get").mockImplementation(async () => script);
+    service.valueDAO.sharedWithPeer = async () => true;
+    return {
+      service,
+      write: (values: Record<string, unknown>) =>
+        service.setValues({
+          uuid: script.uuid,
+          keyValuePairs: Object.entries(values).map(([key, value]): TKeyValuePair => [key, encodeRValue(value)]),
+          isReplace: false,
         }),
-        storageName: getStorageName(mockScript),
-        uuid: mockScript.uuid,
-        valueUpdated: true,
-      })
+    };
+  };
+  const read = async () => (await new ValueDAO().get(storageName))?.data;
+  const shardLayouts = async () =>
+    new Set(
+      (await chrome.storage.local.getKeys())
+        .filter((key) => key.startsWith("valueShard:") && key.endsWith(storageName))
+        .map((key) => Number(key.split(":")[1]))
     );
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    storageName = randomUUID();
+    script = createScript(storageName);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["扩容", more],
+    ["缩容", Object.fromEntries(Object.keys(data).map((key) => [key, undefined]))],
+  ])("一方%s并清理旧分片后，另一方带着旧缓存写入不会丢失其余数据", async (_name, changes) => {
+    const [normal, incognito] = [createPeer(), createPeer()];
+    await normal.write({ ...data, keep: 1 });
+    await incognito.service.getScriptValue(script);
+
+    await normal.write(changes);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await shardLayouts()).has(8)).toBe(true);
+    await vi.runAllTimersAsync();
+    expect((await shardLayouts()).has(8)).toBe(false);
+    await incognito.write({ mine: 1 });
+
+    const expected = Object.fromEntries(
+      Object.entries({ ...data, keep: 1, ...changes, mine: 1 }).filter(([, value]) => value !== undefined)
+    );
+    expect(await read()).toEqual(expected);
+  });
+
+  it("核对片数之后布局才被另一方改变时，写入前已有的数据仍完整，且不会被延后的清理删掉", async () => {
+    // 真实环境里两个 SW 各有自己的写入队列；测试中模块级队列是共用的，因此另一方直接用 DAO 模拟
+    const normal = new ValueDAO();
+    const incognito = createPeer();
+    await incognito.write(data);
+
+    const release = holdNextSet();
+    const writing = incognito.write({ mine: 1 });
+    await vi.waitFor(() => expect(chrome.storage.local.set).toHaveBeenCalledTimes(1));
+    const staleShards = await normal.commit(
+      storageName,
+      (await normal.open(storageName))!,
+      new Map(Object.entries(more))
+    );
+    release();
+    await writing;
+    await normal.dropShards(storageName, staleShards!);
+
+    expect(staleShards).toBe(8);
+    expect(await read()).toEqual({ ...data, mine: 1 });
   });
 });
 
@@ -553,5 +390,32 @@ describe("ValueService —— 共享 storagename 的回收站感知", () => {
     await new Promise((r) => setTimeout(r, 0));
 
     expect(await valueDAO.get(lonely)).toBeUndefined();
+  });
+});
+
+describe("ValueService —— UserConfig 默认值", () => {
+  it("读取脚本值后写入其他 key，默认值不落库，脚本更新默认值后立即生效", async () => {
+    const service = new ValueService(
+      new Server("test", new MockMessage(new EventEmitter())).group("value"),
+      new MessageQueue()
+    );
+    service.pushValueUpdate = vi.fn();
+    const storageName = randomUUID();
+    const script = {
+      uuid: randomUUID(),
+      metadata: { storagename: [storageName] },
+      config: { tab: { opt: { title: "opt", default: "old" } } },
+    } as unknown as Script;
+    vi.spyOn(service.scriptDAO, "get").mockResolvedValue(script);
+    const write = (key: string, value: unknown) =>
+      service.setValues({ uuid: script.uuid, keyValuePairs: [[key, encodeRValue(value)]], isReplace: false });
+
+    await write("a", 1);
+    expect(await service.getScriptValue(script)).toEqual({ a: 1, "tab.opt": "old" });
+    await write("b", 2);
+
+    expect((await new ValueDAO().get(storageName))?.data).toEqual({ a: 1, b: 2 });
+    script.config = { tab: { opt: { title: "opt", default: "new" } } } as unknown as Script["config"];
+    expect((await service.getScriptValue(script))["tab.opt"]).toBe("new");
   });
 });

@@ -47,6 +47,7 @@ export class IncognitoValueSync {
 
   init() {
     if (!this.isSplit()) return;
+    this.value.valueDAO.sharedWithPeer = () => this.isEnabled();
     // 必须同步注册，SW 才能被另一方的通知唤醒；查出未允许隐身模式后再移除，避免每次存储变化都投递到 SW
     chrome.storage.local.onChanged.addListener(this.onStorageChanged);
     this.isEnabled().then((enabled) => {

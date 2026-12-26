@@ -11,7 +11,7 @@ needs (see [Adding an entity](#adding-an-entity) below), not by defaulting to `R
 | `Repo<T>` | `chrome.storage.local` | Small config/metadata objects, optionally cached in memory | [`repo.ts`](../../src/app/repo/repo.ts) |
 | `DAO<T>` | Dexie (IndexedDB) | Data needing indexed queries (`where`/pagination) | [`dao.ts`](../../src/app/repo/dao.ts) |
 | `OPFSRepo` | Origin Private File System | Larger JSON blobs / files that don't fit a key-value store (Agent chat history, skills) | [`opfs_repo.ts`](../../src/app/repo/opfs_repo.ts) |
-| Custom repository | Purpose-built | Only when none of the above fit (e.g. `TrashScriptDAO`) | e.g. [`trash_script.ts`](../../src/app/repo/trash_script.ts) |
+| Custom repository | Purpose-built | Only when none of the above fit (e.g. `TrashScriptDAO`, `ValueDAO`) | e.g. [`trash_script.ts`](../../src/app/repo/trash_script.ts) |
 
 ### `Repo<T>`
 
@@ -22,7 +22,6 @@ export abstract class Repo<T> {
     if (!prefix.endsWith(":")) this.prefix += ":";   // every key is "<prefix>:<key>"
   }
   enableCache() { /* ... */ }                        // whole type loaded once, served from memory
-  enableEntryCache(limit) { /* ... */ }              // only the most recently used entries
   protected joinKey(key: string) { return this.prefix + key; }
   protected _save(key, val): Promise<T> { /* cache or storage */ }
   get(key): Promise<T | undefined>;
@@ -41,8 +40,8 @@ Design notes:
 - **Cache:** pick by size and access frequency; caches are process-local and shared by all instances of a type.
   - `enableCache()` keeps the whole type in memory. Use it for small, constantly read types (script metadata,
     permissions, compiled match data). The first read loads every type registered so far with a single key scan.
-  - `enableEntryCache(limit)` keeps only the most recently used entries. `ValueDAO` uses it: GM values are read and
-    rewritten constantly, but a single record can be megabytes.
+  - GM values are read and rewritten constantly, but a single record can be megabytes. `ValueDAO` keeps only the most
+    recently used records; see [GM value storage](#gm-value-storage).
   - No cache for script code and `@require`/`@resource` content. They are read when registering or installing a
     script, and `RuntimeService` keeps its own copy for scripts that matched a page.
 - **`Resource.base64` may be empty.** `@require`/`@require-css` records drop it when `content` encodes back to exactly
@@ -67,7 +66,6 @@ Names ending in `DAO` don't all share one base class — check which backend bef
 | Repo | File | Entity | Notes |
 |---|---|---|---|
 | `ScriptDAO` | [`scripts.ts`](../../src/app/repo/scripts.ts) | `Script` (metadata) | Cached; companion `ScriptCodeDAO` stores source separately and is not cached; dedup via `searchExistingScript` |
-| `ValueDAO` | [`value.ts`](../../src/app/repo/value.ts) | `Value` (GM storage) | Keyed by storage name (per-script or shared `@storageName`); entry-cached |
 | `ResourceDAO` | [`resource.ts`](../../src/app/repo/resource.ts) | `Resource` (`@require`/`@resource`) | Not cached; overrides `joinKey` to hash URLs; `CompiledResourceDAO` caches compiled deps with a version namespace |
 | `PermissionDAO` | [`permission.ts`](../../src/app/repo/permission.ts) | `Permission` | Composite key `<uuid>:<permission>:<value>` |
 | `SubscribeDAO` | [`subscribe.ts`](../../src/app/repo/subscribe.ts) | `Subscribe` | Keyed by feed URL |
@@ -95,8 +93,29 @@ Names ending in `DAO` don't all share one base class — check which backend bef
 | Repo | File | Notes |
 |---|---|---|
 | `TrashScriptDAO` | [`trash_script.ts`](../../src/app/repo/trash_script.ts) | Purpose-built for the trash/restore flow; doesn't extend `Repo<T>` or `DAO<T>` |
+| `ValueDAO` | [`value.ts`](../../src/app/repo/value.ts) | GM values, keyed by storage name (per-script or shared `@storageName`); sharded, see below |
 
 Current exact set: `git grep -nE 'class [A-Za-z0-9_]*(DAO|Repo)' -- src/app/repo`.
+
+### GM value storage
+
+`chrome.storage` rewrites a whole record on every `set`, so one record per script makes `GM_setValue` cost grow with
+everything the script has stored. `ValueDAO` therefore splits large stores:
+
+- **Layout.** Small stores stay in one record, `value:<storageName>`. Larger ones keep only a header there (metadata,
+  shard count, total weight and key count) and put the values in `valueShard:<shards>:<index>:<storageName>`, chosen by a
+  hash of the key. The hash and key format are persisted: never change them without a migration.
+- **Shard count** is a power of two up to 64, derived from the store's *weight* (key and value length plus a constant per
+  key, because many tiny keys are slow to write even when they are few bytes). It grows as data grows and shrinks only
+  when a quarter or less of the shards are needed, so edits near a boundary do not keep re-sharding.
+- **Atomicity.** A write, including a re-shard, is one `storage.local.set`, which is atomic in Chromium and Firefox. Old
+  shards are removed afterwards; if that is interrupted they are ignored until the store is deleted or re-sharded.
+- **Group commit.** `ValueService` writes immediately when idle and merges requests that arrive during a write into the
+  next one. Each request still settles after its data is stored and sends its own value-change notification, in order. If
+  a batch fails to store, every request in it fails. Tasks that must not overtake writes go through the same queue.
+- **Two Service Workers.** Regular and incognito windows each run one against the same storage. Writing with a cached,
+  outdated shard count would point the header at deleted shards and lose the rest of the data, so `ValueDAO.open` checks
+  the stored count before a write and old shards are removed after a delay.
 
 ### Adding an entity
 

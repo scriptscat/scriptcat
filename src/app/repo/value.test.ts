@@ -1,0 +1,260 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ValueDAO, ValueRecord, type Value } from "./value";
+
+const NAME = "store";
+const HEAD = `value:${NAME}`;
+
+const makeData = (count: number, length: number) =>
+  Object.fromEntries(Array.from({ length: count }, (_, i) => [`key_${i}`, `${i}_`.padEnd(length, "x")]));
+const makeValue = (data: Value["data"]): Value => ({
+  uuid: "u",
+  storageName: NAME,
+  data,
+  createtime: 1,
+  updatetime: 2,
+});
+const stored = () => chrome.storage.local.get() as Promise<Record<string, any>>;
+const shardCount = async () => (await stored())[HEAD]?.shards ?? 1;
+const shardKeys = async () => (await chrome.storage.local.getKeys()).filter((key) => key.startsWith("valueShard:"));
+
+const setLastError = (message?: string) => {
+  (chrome.runtime as { lastError?: chrome.runtime.LastError }).lastError = message ? { message } : undefined;
+};
+
+describe("ValueDAO", () => {
+  let dao: ValueDAO;
+  const write = async (changes: Record<string, unknown>) => {
+    const record = (await dao.open(NAME)) ?? new ValueRecord(makeValue({}), [{}]);
+    const stale = await dao.commit(NAME, record, new Map(Object.entries(changes)));
+    if (stale) await dao.dropShards(NAME, stale);
+  };
+  const read = async () => (await new ValueDAO().get(NAME))?.data;
+
+  beforeEach(async () => {
+    await chrome.storage.local.clear();
+    dao = new ValueDAO();
+    dao.enableEntryCache(2);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe("存储布局", () => {
+    it("小数据保持原有的整条格式", async () => {
+      await write({ a: 1, b: { c: [null, "x"] } });
+      expect(await stored()).toEqual({ [HEAD]: makeValue({ a: 1, b: { c: [null, "x"] } }) });
+    });
+
+    it.each([
+      ["约 1 MB", 1000, 1000, 32],
+      ["大量小 key：按 key 数量而不只按字节分片", 5000, 20, 16],
+      ["单个大值拆不开，不分片", 1, 1_000_000, 1],
+      ["超过上限时固定为 64 片", 5000, 1000, 64],
+    ])("%s", async (_name, count, length, shards) => {
+      const data = makeData(count, length);
+      await write(data);
+      expect(await shardCount()).toBe(shards);
+      expect(await shardKeys()).toHaveLength(shards === 1 ? 0 : shards);
+      expect(await read()).toEqual(data);
+    });
+
+    it("升级前的整条大数据可直接读取，首次写入时转换且内容不变", async () => {
+      const data = makeData(300, 1000);
+      await chrome.storage.local.set({ [HEAD]: makeValue(data) });
+      expect(await dao.get(NAME)).toEqual(makeValue(data));
+      expect(await shardCount()).toBe(1);
+
+      await write({ key_0: "new" });
+      expect(await shardCount()).toBe(8);
+      expect((await stored())[HEAD]).not.toHaveProperty("data");
+      expect(await new ValueDAO().get(NAME)).toEqual(makeValue({ ...data, key_0: "new" }));
+    });
+  });
+
+  // Firefox 的消息与存储使用结构化克隆，BigInt 能一路传到这里，而 JSON.stringify 会对它抛错
+  it("可以写入各种基本类型", async () => {
+    const data = { bigint: 1n, nan: NaN, zero: 0, no: false, nil: null, empty: "" };
+    await write(data);
+    await write({ zero: 1 });
+    expect(await read()).toEqual({ ...data, zero: 1 });
+  });
+
+  it("分片后修改一个 key 只写头记录和它所在的分片", async () => {
+    await write(makeData(1000, 1000));
+    const set = vi.spyOn(chrome.storage.local, "set");
+    await write({ key_1: "new" });
+    expect(set).toHaveBeenCalledTimes(1);
+    const keys = Object.keys(set.mock.calls[0][0]);
+    expect(keys).toHaveLength(2);
+    expect(keys).toContain(HEAD);
+  });
+
+  describe("扩容与缩容", () => {
+    it("片数随数据增长，内容不变且不留旧分片", async () => {
+      const data = makeData(1000, 1000);
+      const entries = Object.entries(data);
+      const counts: number[] = [];
+      for (let i = 0; i < entries.length; i += 100) {
+        await write(Object.fromEntries(entries.slice(i, i + 100)));
+        counts.push(await shardCount());
+      }
+      expect(counts[0]).toBe(1);
+      expect(counts).toEqual([...counts].sort((a, b) => a - b));
+      expect(counts.at(-1)).toBe(32);
+      expect(await shardKeys()).toHaveLength(32);
+      expect(await read()).toEqual(data);
+    });
+
+    it("降到所需片数的 1/4 才缩容，删掉的值不再留在存储里", async () => {
+      const data = makeData(1000, 1000);
+      await write(data);
+      const remove = (from: number, to: number) =>
+        write(
+          Object.fromEntries(
+            Object.keys(data)
+              .slice(from, to)
+              .map((key) => [key, undefined])
+          )
+        );
+
+      await remove(0, 500);
+      expect(await shardCount()).toBe(32);
+      expect(JSON.stringify(await stored())).not.toContain('"key_0"');
+
+      await remove(500, 800);
+      expect(await shardCount()).toBe(4);
+      expect(await shardKeys()).toHaveLength(4);
+      expect(await read()).toEqual(Object.fromEntries(Object.entries(data).slice(800)));
+
+      await remove(800, 999);
+      expect(await stored()).toEqual({ [HEAD]: makeValue({ key_999: data.key_999 }) });
+    });
+
+    it("在分片边界附近反复增删不会反复重排", async () => {
+      await write(makeData(150, 1000));
+      const shards = await shardCount();
+      expect(shards).toBeGreaterThan(1);
+      for (let i = 0; i < 3; i++) {
+        await write(Object.fromEntries(Array.from({ length: 80 }, (_, n) => [`key_${n}`, undefined])));
+        expect(await shardCount()).toBe(shards);
+        await write(makeData(80, 1000));
+        expect(await shardCount()).toBe(shards);
+      }
+    });
+
+    it("旧分片还没删除时读到的是新布局；清理不会删掉正在使用的分片", async () => {
+      const data = makeData(300, 1000);
+      await write(data);
+      const more = Object.fromEntries(Object.entries(makeData(1000, 1000)).slice(300));
+      const stale = await dao.commit(NAME, (await dao.open(NAME))!, new Map(Object.entries(more)));
+
+      expect(stale).toBe(8);
+      expect(await shardKeys()).toHaveLength(8 + 32);
+      expect(await read()).toEqual({ ...data, ...more });
+
+      await dao.dropShards(NAME, 32);
+      expect(await read()).toEqual({ ...data, ...more });
+      await dao.dropShards(NAME, 8);
+      expect(await shardKeys()).toHaveLength(32);
+      expect(await read()).toEqual({ ...data, ...more });
+    });
+  });
+
+  it("删除后不残留任何分片，包括中断留下的旧分片", async () => {
+    await write(makeData(300, 1000));
+    await dao.commit(NAME, (await dao.open(NAME))!, new Map(Object.entries(makeData(1000, 1000))));
+    await dao.delete(NAME);
+    expect(await stored()).toEqual({});
+    expect(await dao.get(NAME)).toBeUndefined();
+  });
+
+  it("整体保存会替换原有内容并清掉旧分片", async () => {
+    await dao.save(NAME, makeValue(makeData(1000, 1000)));
+    await dao.save(NAME, makeValue({ a: 1 }));
+    expect(await stored()).toEqual({ [HEAD]: makeValue({ a: 1 }) });
+    expect(await dao.get(NAME)).toEqual(makeValue({ a: 1 }));
+  });
+
+  it.each([
+    ["整条", makeData(2, 10)],
+    ["已分片", makeData(300, 1000)],
+  ])("%s：写入失败时报错，缓存与存储都保持原值", async (_name, data) => {
+    await write(data);
+    vi.spyOn(chrome.storage.local, "set").mockImplementationOnce(((_items: unknown, callback: () => void) => {
+      setLastError("disk full");
+      callback();
+      setLastError();
+    }) as typeof chrome.storage.local.set);
+    await expect(write({ key_0: "new" })).rejects.toThrow("disk full");
+    expect((await dao.get(NAME))?.data).toEqual(data);
+    expect(await read()).toEqual(data);
+  });
+
+  it("分片缺失时报错，不返回残缺数据", async () => {
+    await write(makeData(300, 1000));
+    await chrome.storage.local.remove([(await shardKeys())[0]]);
+    await expect(read()).rejects.toThrow(NAME);
+  });
+
+  it("读取头记录后布局被改变时，按新布局重新读取", async () => {
+    const data = makeData(300, 1000);
+    await write(data);
+    const get = chrome.storage.local.get.bind(chrome.storage.local) as (...args: any[]) => any;
+    vi.spyOn(chrome.storage.local, "get").mockImplementationOnce(((key: string, callback: (r: unknown) => void) =>
+      get(key, async (result: unknown) => {
+        await dao.save(NAME, makeValue({ a: 1 }));
+        callback(result);
+      })) as any);
+    expect(await read()).toEqual({ a: 1 });
+  });
+
+  describe("缓存", () => {
+    it("命中缓存时不读存储，返回的数据可随意修改", async () => {
+      await write({ a: 1 });
+      const get = vi.spyOn(chrome.storage.local, "get");
+      (await dao.get(NAME))!.data.a = 2;
+      expect((await dao.get(NAME))!.data).toEqual({ a: 1 });
+      expect(get).not.toHaveBeenCalled();
+    });
+
+    it("超出上限时丢弃最久未用的条目，再读取仍得到存储中的值", async () => {
+      await write({ a: 1 });
+      await dao.get("other-1");
+      await dao.get("other-2");
+      expect(await dao.peek(NAME)).toBeUndefined();
+      expect((await dao.get(NAME))?.data).toEqual({ a: 1 });
+    });
+
+    it("读取未返回时发生的写入不会被旧的读取结果覆盖", async () => {
+      let finishRead!: () => void;
+      vi.spyOn(chrome.storage.local, "get").mockImplementationOnce(((_: string, callback: (r: unknown) => void) => {
+        finishRead = () => callback({ [HEAD]: makeValue({ a: "old" }) });
+      }) as any);
+      const reading = dao.get(NAME);
+      await dao.commit(NAME, new ValueRecord(makeValue({}), [{}]), new Map([["a", "new"]]));
+      finishRead();
+      await reading;
+      expect((await dao.get(NAME))?.data).toEqual({ a: "new" });
+    });
+
+    it("peek 不访问存储；reload 能识别布局变化", async () => {
+      await write({ a: 1 });
+      const data = makeData(300, 1000);
+      await new ValueDAO().save(NAME, makeValue(data));
+      expect((await dao.peek(NAME))?.data).toEqual({ a: 1 });
+      expect((await dao.reload(NAME))?.data).toEqual(data);
+      expect((await dao.peek(NAME))?.data).toEqual(data);
+    });
+
+    it("读取失败时报错，下一次读取会重试", async () => {
+      await chrome.storage.local.set({ [HEAD]: makeValue({ a: 1 }) });
+      vi.spyOn(chrome.storage.local, "get").mockImplementationOnce(((_: string, callback: (r: unknown) => void) => {
+        setLastError("read failed");
+        callback({});
+        setLastError();
+      }) as any);
+      await expect(dao.get(NAME)).rejects.toThrow("read failed");
+      expect((await dao.get(NAME))?.data).toEqual({ a: 1 });
+    });
+  });
+});
