@@ -900,6 +900,28 @@ describe.concurrent("@include /REGEX/", () => {
   });
 });
 
+describe.concurrent("通配符后的最后一段在网址中重复出现", () => {
+  const url = new UrlMatch<string>();
+  url.addMatch("https://example.com/*/", "match-slash");
+  url.addMatch("https://example.com/*.html", "match-html");
+  url.addInclude("https://example.com/*/", "include-slash");
+  url.addInclude("*.html", "include-html");
+  it.concurrent("最后一段匹配结尾", () => {
+    expect(url.urlMatch("https://example.com/a/")).toEqual(["match-slash", "include-slash"]);
+    expect(url.urlMatch("https://example.com/a/b/")).toEqual(["match-slash", "include-slash"]);
+    expect(url.urlMatch("https://example.com/a.html/b.html")).toEqual(["match-html", "include-html"]);
+  });
+  it.concurrent("最后一段不在结尾时不匹配", () => {
+    expect(url.urlMatch("https://example.com/a/b")).toEqual([]);
+    expect(url.urlMatch("https://example.com/a.html/b")).toEqual([]);
+  });
+  it.concurrent("exclude 同样生效", () => {
+    const rules = extractUrlPatterns(["@match https://example.com/*", "@exclude https://example.com/*/edit"]);
+    expect(isUrlIncluded("https://example.com/a/edit/b/edit", rules)).toBe(false);
+    expect(isUrlIncluded("https://example.com/a/edit/b", rules)).toBe(true);
+  });
+});
+
 describe.concurrent("invalid or unsupported glob #1271", () => {
   const url = new UrlMatch<string>();
   url.addInclude("*://*?*", "ok1");

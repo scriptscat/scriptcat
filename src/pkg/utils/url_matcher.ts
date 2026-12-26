@@ -312,8 +312,9 @@ const isUrlMatchPattern = (s: string, m: string[]): boolean => {
       idx = path.length;
       break;
     }
-    const jdx = path.indexOf(arr[k], idx);
-    if (jdx < 0) return false;
+    // 最后一段必须位于结尾，前面出现的相同内容属于 *
+    const jdx = k === l - 1 ? path.lastIndexOf(arr[k]) : path.indexOf(arr[k], idx);
+    if (jdx < idx) return false;
     pathMatches[k - 1] = path.substring(idx, jdx);
     idx = jdx + arr[k].length;
     k++;
@@ -369,8 +370,9 @@ const isUrlMatchGlob = (s: string, gs: string[]): boolean => {
         break;
       }
       if (!next) throw new Error("invalid or unsupported glob"); // 不支持 ** 及 *? (已事先处理，故不会报错)
-      const jdx = path.indexOf(next, idx);
-      if (jdx < 0) return false;
+      // 最后一段必须位于结尾，前面出现的相同内容属于 *
+      const jdx = j === l - 1 ? path.lastIndexOf(next) : path.indexOf(next, idx);
+      if (jdx < idx) return false;
       matches[k] = path.substring(idx, jdx);
       idx = jdx + next.length;
     } else {
