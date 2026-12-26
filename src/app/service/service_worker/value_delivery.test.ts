@@ -218,6 +218,33 @@ describe("ValueUpdateDelivery 登记收敛到仍在显示的 document", () => {
     expect(delivered()).toEqual([[1, "new-doc", "s1"]]);
   });
 
+  // 标签页关闭后不会再有 onRemoved，此时登记回来的记录会一直留着，之后每次写入都要白连一次
+  it("查询期间标签页已关闭时，迟到的查询结果不会重新登记", async () => {
+    const delivery = new ValueUpdateDelivery();
+    const finish = delivery.beginLoad(target(1, 0));
+    delivery.dropTab(1);
+    finish(["s1"]);
+
+    await delivery.push(update("s1"));
+
+    expect(opened()).toEqual([]);
+  });
+
+  // 缺少 documentId 时分不清断开的是旧页面还是新页面，不能因此让新页面收不到更新
+  it("缺少 documentId 时，旧页面的 Port 在新页面查询期间断开，新页面查完后仍会登记", async () => {
+    const delivery = new ValueUpdateDelivery();
+    const frame = { tabId: 1, frameId: 4 };
+    delivery.register(frame, ["s1"]);
+    await delivery.push(update("s1", undefined, "a"));
+    const finish = delivery.beginLoad(frame);
+    ports[0].closeFromPage();
+    finish(["s1"]);
+
+    await delivery.push(update("s1", undefined, "b"));
+
+    expect(delivered().map(([, , id]) => id)).toEqual(["a", "b"]);
+  });
+
   it("bfcache 还原先于旧 Port 的断开到达时，迟到的断开不移除还原后的登记", async () => {
     const delivery = new ValueUpdateDelivery();
     delivery.register(target(1, 0), ["s1"]);

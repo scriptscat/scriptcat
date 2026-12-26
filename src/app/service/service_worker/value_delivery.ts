@@ -74,14 +74,16 @@ export class ValueUpdateDelivery {
 
   /**
    * pageLoad 到达：查询脚本期间先接收所有更新，返回的函数在查完后登记实际运行的 storageName。
-   * 期间该 frame 可能已跳到新页面并完成登记，迟到的旧结果不能覆盖它，否则新页面再也收不到更新。
+   * 期间该 frame 可能已跳到新页面并完成登记，迟到的旧结果不能覆盖它，否则新页面再也收不到更新；
+   * 登记也可能已随标签页关闭或 document 销毁被移除，不能再加回来，否则之后每次写入都会向不存在的页面打开 Port。
+   * 缺少 documentId 时例外：移除登记的可能是同一 frame 旧页面迟到的断开，当前页面仍在，照常登记。
    */
   beginLoad(target: ValueUpdateTarget) {
     this.register(target, null);
     const pending = this.tabs.get(target.tabId)!.get(target.frameId);
     return (storageNames: string[]) => {
       const current = this.tabs.get(target.tabId)?.get(target.frameId);
-      if (current && current !== pending) return;
+      if (current !== pending && (current || target.documentId)) return;
       this.register(target, storageNames);
     };
   }
