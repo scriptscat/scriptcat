@@ -94,7 +94,17 @@ class ExtCache implements CacheStorage {
     });
   }
 
-  list(): Promise<string[]> {
+  async list(): Promise<string[]> {
+    // getKeys 需要 Chrome 130 / Firefox 143，更低版本只能连值一起读出
+    if (typeof chrome.storage.session.getKeys === "function") {
+      try {
+        return await chrome.storage.session.getKeys();
+      } catch (e) {
+        console.error("chrome.storage.session.getKeys failed:", e);
+        // 无视storage API错误，继续执行
+        return [];
+      }
+    }
     return new Promise((resolve) => {
       chrome.storage.session.get(null, (value) => {
         const lastError = chrome.runtime.lastError;

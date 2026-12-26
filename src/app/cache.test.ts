@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, onTestFinished, vi } from "vitest";
 import { cacheInstance } from "./cache";
 
 describe("Cache", () => {
@@ -62,6 +62,24 @@ describe("Cache", () => {
       expect(keys).toContain("key1");
       expect(keys).toContain("key2");
       expect(keys).toContain("key3");
+    });
+
+    it("列出键时不读取值", async () => {
+      await cacheInstance.batchSet({ key1: "v1", key2: "v2" });
+      const get = vi.spyOn(chrome.storage.session, "get");
+      onTestFinished(() => get.mockRestore());
+
+      expect((await cacheInstance.list()).sort()).toEqual(["key1", "key2"]);
+      expect(get).not.toHaveBeenCalled();
+    });
+
+    it("浏览器没有 getKeys（Chrome < 130、Firefox < 143）时仍能列出键", async () => {
+      await cacheInstance.batchSet({ key1: "v1", key2: "v2" });
+      const { session } = chrome.storage;
+      Object.defineProperty(session, "getKeys", { value: undefined, configurable: true });
+      onTestFinished(() => void Reflect.deleteProperty(session, "getKeys"));
+
+      expect((await cacheInstance.list()).sort()).toEqual(["key1", "key2"]);
     });
   });
 
