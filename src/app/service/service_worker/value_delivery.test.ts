@@ -123,6 +123,19 @@ describe("ValueUpdateDelivery 投递目标", () => {
     expect(delivered()).toEqual([[1, "doc-0", "s1"]]);
   });
 
+  // 没有变化的写入只剩回执的作用，其他页面收到后什么都不做
+  it("值没有变化的写入只回执发起写入的 document，不投递给其他运行该 storageName 的 document", async () => {
+    const delivery = new ValueUpdateDelivery();
+    for (let tabId = 1; tabId <= 3; tabId++) delivery.register(target(tabId, 0), ["s1"]);
+    const sender = { runFlag: "f", tabId: 2, frameId: 0, documentId: doc(0) };
+
+    await delivery.push({ ...update("s1", sender, "unchanged"), valueUpdated: false });
+    expect(delivered()).toEqual([[2, "doc-0", "unchanged"]]);
+
+    await delivery.push(update("s1", sender, "changed"));
+    expect(delivered().filter(([, , id]) => id === "changed")).toHaveLength(3);
+  });
+
   // 子 frame 跳到新页面后、新页面 pageLoad 登记完成前，旧页面的登记还在；
   // early-start 脚本此时写值，回执必须发给新页面的 document，而不是被并进同一 frameId 的旧 document
   it("发起方与同一 frame 里尚未清掉的旧 document 不同时，两个 document 各自收到", async () => {
@@ -352,6 +365,30 @@ describe("ValueUpdateDelivery Service Worker 重启", () => {
     expect(await chrome.storage.session.get(null)).toEqual({
       "valueUpdateTargets:1": { 0: { documentId: "doc-0", storageNames: ["s1"] } },
     });
+  });
+
+  // SW 冷启动时读 storage.session 需要时间，期间同一标签页的各个 frame 会陆续登记
+  it("恢复期间同一标签页的多次登记只写一次 storage.session，内容包含全部 frame", async () => {
+    let finishList!: (keys: string[]) => void;
+    vi.spyOn(cacheInstance, "list").mockReturnValue(new Promise((resolve) => (finishList = resolve)));
+    const setSpy = vi.spyOn(chrome.storage.session, "set");
+    const delivery = new ValueUpdateDelivery();
+    for (let frameId = 0; frameId < 40; frameId++) {
+      delivery.register(target(1, frameId), ["s1"]);
+      await Promise.resolve();
+    }
+    finishList([]);
+    await delivery.push(update("warm-up"));
+
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    const persisted = async () =>
+      Object.keys((await chrome.storage.session.get(null))["valueUpdateTargets:1"] as object).length;
+    expect(await persisted()).toBe(40);
+
+    // 之后的登记仍会写入
+    delivery.register(target(1, 40), ["s1"]);
+    await delivery.push(update("warm-up"));
+    expect(await persisted()).toBe(41);
   });
 
   it("关闭的标签页也从 storage.session 移除", async () => {

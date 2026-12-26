@@ -35,6 +35,8 @@ export class ValueUpdateDelivery {
   private readonly logger = LoggerCore.logger({ component: "valueUpdateDelivery" });
   private readonly tabs = new Map<number, Map<number, FrameRecord>>();
   private readonly persistedTabs = new Set<number>();
+  // 已安排、还没执行落盘的标签页：执行时写入的是当时的最新登记，不必重复安排
+  private readonly persisting = new Set<number>();
   // 恢复完成前就重新载入或关闭的标签页，持久化里的旧记录不能再合并回来
   private readonly droppedBeforeRestore = new Set<number>();
   private restoring: Promise<void> | null = null;
@@ -121,11 +123,14 @@ export class ValueUpdateDelivery {
   async push(data: ValueUpdateDataEncoded) {
     await this.restore();
     const targets = new Map<string, ValueUpdateTarget>();
-    for (const [tabId, frames] of this.tabs) {
-      for (const [frameId, frame] of frames) {
-        if (runs(frame, data.storageName)) {
-          const target = { tabId, frameId, documentId: frame.documentId };
-          targets.set(portKey(target), target);
+    // 值没有变化时，其他 document 无事可做，只需给发起方回执
+    if (data.valueUpdated) {
+      for (const [tabId, frames] of this.tabs) {
+        for (const [frameId, frame] of frames) {
+          if (runs(frame, data.storageName)) {
+            const target = { tabId, frameId, documentId: frame.documentId };
+            targets.set(portKey(target), target);
+          }
         }
       }
     }
@@ -223,7 +228,10 @@ export class ValueUpdateDelivery {
   // 在恢复之后写入：恢复前写会用不完整的内存副本覆盖持久化记录。
   // 只落盘运行脚本的 frame：没有脚本的 frame（如反复载入的广告 iframe）不值得每次都重写一遍持久化记录
   private persist(tabId: number) {
+    if (this.persisting.has(tabId)) return;
+    this.persisting.add(tabId);
     this.restore().then(() => {
+      this.persisting.delete(tabId);
       const running = [...(this.tabs.get(tabId) ?? [])].filter(([, frame]) => !!frame.storageNames?.length);
       const key = `${CACHE_KEY_VALUE_UPDATE_TARGETS}${tabId}`;
       if (running.length) {
