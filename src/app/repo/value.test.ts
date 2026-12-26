@@ -89,6 +89,16 @@ describe("ValueDAO", () => {
     expect(keys).toContain(HEAD);
   });
 
+  // 期望值由独立实现算出。哈希或分片 key 的格式一旦改变，已落盘的数据就读不到了
+  it("key 所在的分片是持久化格式，不能改变", async () => {
+    const expected = { "": 1, key_0: 6, token: 3, 设置: 7, "😀": 1, "a.b:c": 4 };
+    await write({ ...makeData(300, 1000), ...Object.fromEntries(Object.keys(expected).map((key) => [key, "golden"])) });
+    const all = await stored();
+    for (const [key, index] of Object.entries(expected)) {
+      expect(all[`valueShard:8:${index}:${NAME}`]).toHaveProperty([key], "golden");
+    }
+  });
+
   describe("扩容与缩容", () => {
     it("片数随数据增长，内容不变且不留旧分片", async () => {
       const data = makeData(1000, 1000);
