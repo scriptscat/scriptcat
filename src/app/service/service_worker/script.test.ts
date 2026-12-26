@@ -5,6 +5,7 @@ import { ScriptService } from "./script";
 import { ScriptDAO, SCRIPT_TYPE_NORMAL, SCRIPT_STATUS_ENABLE, SCRIPT_RUN_STATUS_COMPLETE } from "@App/app/repo/scripts";
 import { TrashScriptDAO, type TrashScript } from "@App/app/repo/trash_script";
 import type { Script } from "@App/app/repo/scripts";
+import { PendingUpdateCodeDAO } from "@App/app/repo/pending_update_code";
 import { SubscribeDAO, type Subscribe } from "@App/app/repo/subscribe";
 import { MessageQueue } from "@Packages/message/message_queue";
 import { MockMessage } from "@Packages/message/mock_message";
@@ -1526,6 +1527,164 @@ describe("ScriptService._checkScriptUpdate —— 检查期间脚本被更新", 
     await expect(service.checkScriptUpdate({ checkType: "user" })).resolves.toMatchObject({ ok: true });
     expect(service["scriptUpdateCheck"].cacheFull?.list?.find((e) => e.uuid === "u-changed")?.checkUpdate).toBe(false);
     expect(service["scriptUpdateCheck"].cacheFull?.list?.find((e) => e.uuid === "u-stable")?.checkUpdate).toBe(true);
+  });
+});
+
+describe("ScriptService._checkScriptUpdate —— 同一版本的新代码只下载一次", () => {
+  const DOWNLOAD_URL = "https://example.test/once.user.js";
+  const META_URL = "https://example.test/once.meta.js";
+
+  const userscript = (version: string, body = "console.log(1);") =>
+    [
+      "// ==UserScript==",
+      "// @name        只下载一次",
+      "// @namespace   scriptcat-test",
+      `// @version     ${version}`,
+      "// ==/UserScript==",
+      body,
+    ].join("\n");
+
+  const updateTo = (version: string, extra: Record<string, string[]> = {}) => ({
+    updateAvailable: true as const,
+    code: "",
+    metadata: { name: ["只下载一次"], namespace: ["scriptcat-test"], version: [version], ...extra },
+  });
+
+  type CheckResults = Awaited<ReturnType<ScriptService["checkUpdatesAvailable"]>>;
+
+  /** 每轮都用新的 ScriptService：内存里的检查结果随 Service Worker 回收而消失，跨轮复用只能靠落盘的代码 */
+  const check = async (result: CheckResults[number]) => {
+    const { service } = buildService();
+    vi.spyOn(service, "checkUpdatesAvailable").mockResolvedValue([result]);
+    await expect(service.checkScriptUpdate({ checkType: "system" })).resolves.toMatchObject({ ok: true });
+    return service["scriptUpdateCheck"].cacheFull?.list?.find((e) => e.uuid === "u-once");
+  };
+
+  beforeEach(async () => {
+    await chrome.storage.local.clear();
+    await chrome.storage.sync.clear();
+    h.fetchScriptBody.mockReset();
+    const { scriptDAO, codeDAO } = buildService();
+    await scriptDAO.save(
+      makeScript({
+        uuid: "u-once",
+        name: "只下载一次",
+        namespace: "scriptcat-test",
+        metadata: { name: ["只下载一次"], namespace: ["scriptcat-test"], version: ["1.0.0"] },
+        downloadUrl: DOWNLOAD_URL,
+        checkUpdateUrl: META_URL,
+        checkUpdate: true,
+      })
+    );
+    await codeDAO.save({ uuid: "u-once", code: userscript("1.0.0") });
+  });
+
+  it("用户一直没有更新时,后续检查应复用已下载的新代码", async () => {
+    h.fetchScriptBody.mockResolvedValue(userscript("2.0.0"));
+
+    const first = await check(updateTo("2.0.0"));
+    const second = await check(updateTo("2.0.0"));
+
+    expect(h.fetchScriptBody.mock.calls).toEqual([[DOWNLOAD_URL]]);
+    expect(second?.newCode).toBe(userscript("2.0.0"));
+    expect(second?.codeSimilarity).toBe(first?.codeSimilarity);
+  });
+
+  it("用户已忽略该版本时,后续检查也不应重复下载", async () => {
+    h.fetchScriptBody.mockResolvedValue(userscript("2.0.0"));
+    await buildService().scriptDAO.update("u-once", { ignoreVersion: "2.0.0" });
+
+    await check(updateTo("2.0.0"));
+    const second = await check(updateTo("2.0.0"));
+
+    expect(h.fetchScriptBody).toHaveBeenCalledTimes(1);
+    expect(second?.newCode).toBe(userscript("2.0.0"));
+  });
+
+  it("作者又发布了新版本时,应下载新版本的代码", async () => {
+    h.fetchScriptBody.mockResolvedValueOnce(userscript("2.0.0")).mockResolvedValueOnce(userscript("3.0.0"));
+
+    await check(updateTo("2.0.0"));
+    const second = await check(updateTo("3.0.0"));
+
+    expect(h.fetchScriptBody).toHaveBeenCalledTimes(2);
+    expect(second?.newCode).toBe(userscript("3.0.0"));
+  });
+
+  it("版本号没变但元数据变了时,应重新下载以免展示的 @connect 与代码不符", async () => {
+    h.fetchScriptBody
+      .mockResolvedValueOnce(userscript("2.0.0", "old();"))
+      .mockResolvedValueOnce(userscript("2.0.0", "fixed();"));
+
+    await check(updateTo("2.0.0"));
+    const second = await check(updateTo("2.0.0", { connect: ["api.example.test"] }));
+
+    expect(h.fetchScriptBody).toHaveBeenCalledTimes(2);
+    expect(second?.newCode).toBe(userscript("2.0.0", "fixed();"));
+  });
+
+  it("下载地址变了时,不应复用旧地址下载的代码", async () => {
+    const movedUrl = "https://mirror.example.test/once.user.js";
+    h.fetchScriptBody.mockResolvedValue(userscript("2.0.0"));
+
+    await check(updateTo("2.0.0"));
+    await buildService().scriptDAO.update("u-once", { downloadUrl: movedUrl });
+    await check(updateTo("2.0.0"));
+
+    expect(h.fetchScriptBody.mock.calls).toEqual([[DOWNLOAD_URL], [movedUrl]]);
+  });
+
+  it("下载失败时不应留下记录,下一轮应重新下载", async () => {
+    h.fetchScriptBody.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(userscript("2.0.0"));
+
+    await check(updateTo("2.0.0"));
+    const second = await check(updateTo("2.0.0"));
+
+    expect(h.fetchScriptBody).toHaveBeenCalledTimes(2);
+    expect(second?.newCode).toBe(userscript("2.0.0"));
+  });
+
+  it.each([
+    ["下载地址仍返回旧版本", userscript("1.5.0")],
+    ["返回的不是脚本", "Service Unavailable"],
+  ])("%s时不应当作新版本保存,下一轮应重新下载", async (_name, wrongBody) => {
+    h.fetchScriptBody.mockResolvedValueOnce(wrongBody).mockResolvedValueOnce(userscript("2.0.0"));
+
+    await check(updateTo("2.0.0"));
+    const second = await check(updateTo("2.0.0"));
+
+    expect(h.fetchScriptBody).toHaveBeenCalledTimes(2);
+    expect(second?.newCode).toBe(userscript("2.0.0"));
+  });
+
+  it("某一轮检查失败时应保留已下载的代码", async () => {
+    h.fetchScriptBody.mockResolvedValue(userscript("2.0.0"));
+
+    await check(updateTo("2.0.0"));
+    await check({ failure: { kind: "network", message: "offline" } });
+    await check(updateTo("2.0.0"));
+
+    expect(h.fetchScriptBody).toHaveBeenCalledTimes(1);
+  });
+
+  it("脚本已无待更新时应清掉保存的代码", async () => {
+    h.fetchScriptBody.mockResolvedValue(userscript("2.0.0"));
+
+    await check(updateTo("2.0.0"));
+    expect(await new PendingUpdateCodeDAO().uuids()).toEqual(["u-once"]);
+    await check(false);
+
+    expect(await new PendingUpdateCodeDAO().uuids()).toEqual([]);
+  });
+
+  it("本地存储不可用时,检查仍应列出更新并带上刚下载的代码", async () => {
+    h.fetchScriptBody.mockResolvedValue(userscript("2.0.0"));
+    vi.mocked(navigator.storage.getDirectory).mockRejectedValue(new DOMException("denied", "SecurityError"));
+
+    const entry = await check(updateTo("2.0.0"));
+
+    expect(entry?.checkUpdate).toBe(true);
+    expect(entry?.newCode).toBe(userscript("2.0.0"));
   });
 });
 
