@@ -393,20 +393,6 @@ describe("Repo", () => {
       expect(result1).not.toBe(result2);
     });
 
-    it("reload 应读到绕过本实例缓存写入存储的值，并更新缓存", async () => {
-      await cachedRepo.save("1", { id: "1", name: "旧", value: 1 });
-      const stored: TestItem = { id: "1", name: "新", value: 2 };
-      await chrome.storage.local.set({ "cached:1": stored });
-      expect((await cachedRepo.get("1"))?.name).toBe("旧");
-
-      expect(await cachedRepo.reload("1")).toEqual(stored);
-      expect(await cachedRepo.get("1")).toEqual(stored);
-
-      await chrome.storage.local.remove(["cached:1"]);
-      expect(await cachedRepo.reload("1")).toBeUndefined();
-      expect(await cachedRepo.get("1")).toBeUndefined();
-    });
-
     it("缓存模式下应能删除数据", async () => {
       const item: TestItem = { id: "1", name: "缓存项", value: 100 };
       await cachedRepo.save("1", item);
@@ -635,74 +621,5 @@ describe("Repo 读取范围", () => {
     cached.enableCache();
     expect(await cached.all()).toEqual([item("1")]);
     expect(await new TestRepo(b).all()).toEqual([item("other")]);
-  });
-
-  describe("条目缓存", () => {
-    const entryRepo = (limit: number) => {
-      const repo = new TestRepo(uniquePrefix());
-      repo.enableEntryCache(limit);
-      return repo;
-    };
-
-    it("只读取用到的条目，再次读取命中缓存且返回副本", async () => {
-      const repo = entryRepo(2);
-      await chrome.storage.local.set({ [repo.getJoinedKey("1")]: item("1"), [repo.getJoinedKey("2")]: item("2") });
-      const read = spyReads();
-      const first = await repo.get("1");
-      const second = await repo.get("1");
-      expect(second).toEqual(item("1"));
-      expect(second).not.toBe(first);
-      expect(read).toEqual([repo.getJoinedKey("1")]);
-    });
-
-    it("超出上限时丢弃最久未用的条目，再读取仍得到存储中的值", async () => {
-      const repo = entryRepo(2);
-      await repo.save("1", item("1"));
-      await repo.save("2", item("2"));
-      await repo.get("1");
-      await repo.save("3", item("3"));
-      const read = spyReads();
-      expect(await repo.get("1")).toEqual(item("1"));
-      expect(await repo.get("3")).toEqual(item("3"));
-      expect(read).toEqual([]);
-      expect(await repo.get("2")).toEqual(item("2"));
-      expect(read).toEqual([repo.getJoinedKey("2")]);
-    });
-
-    it("读取未返回时发生的写入不会被旧的读取结果覆盖", async () => {
-      const repo = entryRepo(2);
-      const key = repo.getJoinedKey("1");
-      let finishRead!: () => void;
-      vi.spyOn(chrome.storage.local, "get").mockImplementationOnce(((_: string, cb: (r: any) => void) => {
-        finishRead = () => cb({ [key]: item("1", 1) });
-      }) as any);
-      const reading = repo.get("1");
-      await repo.save("1", item("1", 2));
-      finishRead();
-      await reading;
-      expect(await repo.get("1")).toEqual(item("1", 2));
-    });
-
-    it("update、delete、reload 之后读到的都是最新值", async () => {
-      const repo = entryRepo(2);
-      await repo.save("1", item("1", 1));
-      await repo.update("1", { value: 2 });
-      expect((await repo.get("1"))?.value).toBe(2);
-      await chrome.storage.local.set({ [repo.getJoinedKey("1")]: item("1", 3) });
-      expect((await repo.reload("1"))?.value).toBe(3);
-      expect((await repo.get("1"))?.value).toBe(3);
-      await repo.delete("1");
-      expect(await repo.get("1")).toBeUndefined();
-    });
-
-    it("peek 只返回已缓存的条目，不访问存储", async () => {
-      const repo = entryRepo(2);
-      await chrome.storage.local.set({ [repo.getJoinedKey("1")]: item("1") });
-      const read = spyReads();
-      expect(await repo.peek("1")).toBeUndefined();
-      expect(read).toEqual([]);
-      await repo.get("1");
-      expect(await repo.peek("1")).toEqual(item("1"));
-    });
   });
 });

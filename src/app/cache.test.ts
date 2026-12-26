@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, onTestFinished, vi } from "vitest";
 import { cacheInstance } from "./cache";
 
 describe("Cache", () => {
@@ -62,6 +62,57 @@ describe("Cache", () => {
       expect(keys).toContain("key1");
       expect(keys).toContain("key2");
       expect(keys).toContain("key3");
+    });
+
+    it("列出键时不读取值", async () => {
+      await cacheInstance.batchSet({ key1: "v1", key2: "v2" });
+      const get = vi.spyOn(chrome.storage.session, "get");
+      onTestFinished(() => get.mockRestore());
+
+      expect((await cacheInstance.list()).sort()).toEqual(["key1", "key2"]);
+      expect(get).not.toHaveBeenCalled();
+    });
+
+    it("浏览器没有 getKeys（Chrome < 130、Firefox < 143）时仍能列出键", async () => {
+      await cacheInstance.batchSet({ key1: "v1", key2: "v2" });
+      const { session } = chrome.storage;
+      Object.defineProperty(session, "getKeys", { value: undefined, configurable: true });
+      onTestFinished(() => void Reflect.deleteProperty(session, "getKeys"));
+
+      expect((await cacheInstance.list()).sort()).toEqual(["key1", "key2"]);
+    });
+
+    it("getKeys 失败时改用旧的读法，不会当作没有任何键", async () => {
+      await cacheInstance.batchSet({ key1: "v1", key2: "v2" });
+      const getKeys = vi.spyOn(chrome.storage.session, "getKeys").mockRejectedValueOnce(new Error("getKeys failed"));
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      onTestFinished(() => {
+        getKeys.mockRestore();
+        error.mockRestore();
+      });
+
+      expect((await cacheInstance.list()).sort()).toEqual(["key1", "key2"]);
+    });
+
+    it("两种读法都失败时返回空列表，不会一直等待", async () => {
+      const getKeys = vi.spyOn(chrome.storage.session, "getKeys").mockRejectedValueOnce(new Error("getKeys failed"));
+      const get = vi.spyOn(chrome.storage.session, "get").mockImplementationOnce(((
+        _keys: null,
+        callback: (items?: Record<string, unknown>) => void
+      ) => {
+        const runtime = chrome.runtime as { lastError?: chrome.runtime.LastError };
+        runtime.lastError = { message: "get failed" };
+        callback(undefined);
+        runtime.lastError = undefined;
+      }) as any);
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      onTestFinished(() => {
+        getKeys.mockRestore();
+        get.mockRestore();
+        error.mockRestore();
+      });
+
+      expect(await cacheInstance.list()).toEqual([]);
     });
   });
 

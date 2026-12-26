@@ -94,7 +94,16 @@ class ExtCache implements CacheStorage {
     });
   }
 
-  list(): Promise<string[]> {
+  async list(): Promise<string[]> {
+    // getKeys 需要 Chrome 130 / Firefox 143，更低版本只能连值一起读出
+    if (typeof chrome.storage.session.getKeys === "function") {
+      try {
+        return await chrome.storage.session.getKeys();
+      } catch (e) {
+        // 不能当作没有任何键：值更新的投递表只在 SW 启动后恢复一次，漏掉的页面不会再收到更新
+        console.error("chrome.storage.session.getKeys failed, fall back to get:", e);
+      }
+    }
     return new Promise((resolve) => {
       chrome.storage.session.get(null, (value) => {
         const lastError = chrome.runtime.lastError;
@@ -102,7 +111,8 @@ class ExtCache implements CacheStorage {
           console.error("chrome.runtime.lastError in chrome.storage.session.get:", lastError);
           // 无视storage API错误，继续执行
         }
-        resolve(Object.keys(value));
+        // 出错时 value 为 undefined
+        resolve(Object.keys(value ?? {}));
       });
     });
   }
