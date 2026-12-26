@@ -179,11 +179,12 @@ export class ValueDAO {
 
   /**
    * 取得用于写入的快照。另一个 SW 可能已经改变片数并删掉旧分片，此时按缓存里的旧片数写回头记录会丢失其余数据，
-   * 所以先核对存储里的片数。
+   * 所以先核对存储里的片数。没有记录或未分片时写入会替换整条记录，核对与重读的开销相同，直接重读。
    */
   async open(storageName: string): Promise<ValueRecord | undefined> {
     const record = await this.load(storageName);
-    if (!record || record.shards.length === 1 || !(await this.sharedWithPeer())) return record;
+    if (!(await this.sharedWithPeer())) return record;
+    if (!record || record.shards.length === 1) return this.refresh(storageName);
     const stored: ShardHeader | Value | undefined = await getStorage(valueKey(storageName));
     const shards = stored && "shards" in stored ? stored.shards : 1;
     return shards === record.shards.length ? record : this.refresh(storageName);
@@ -287,9 +288,12 @@ export class ValueDAO {
         const { data, ...meta } = stored;
         return new ValueRecord(meta, [data]);
       }
-      const { shards: count, weight, count: keyCount, ...meta } = stored;
-      const keys = shardKeys(storageName, count);
-      const record = await getStorageRecord(keys);
+      const keys = shardKeys(storageName, stored.shards);
+      // 连同头记录一起读：两次读取之间另一个 SW 可能写入过，头记录与分片必须来自同一版本
+      const record = await getStorageRecord([valueKey(storageName), ...keys]);
+      const header = record[valueKey(storageName)] as ShardHeader | Value | undefined;
+      if (!header || !("shards" in header) || header.shards !== stored.shards) continue;
+      const { shards: _shards, weight, count: keyCount, ...meta } = header;
       const shards = keys.map((key) => record[key] as Shard | undefined);
       // 空分片也会写入，读不到就是缺失
       if (shards.every((shard) => shard !== undefined)) {

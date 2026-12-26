@@ -294,6 +294,20 @@ describe("ValueService —— 普通窗口与隐身窗口的 SW 共用存储", (
     expect(await read()).toEqual(expected);
   });
 
+  it.each([
+    ["没有记录", {}],
+    ["未分片的记录", { keep: 1 }],
+  ])("缓存的是%s时，另一方写入后本方再写入，不会用旧缓存覆盖对方的数据", async (_name, initial) => {
+    const [normal, incognito] = [createPeer(), createPeer()];
+    if (Object.keys(initial).length) await normal.write(initial);
+    await incognito.service.getScriptValue(script);
+
+    await normal.write(data);
+    await incognito.write({ mine: 1 });
+
+    expect(await read()).toEqual({ ...initial, ...data, mine: 1 });
+  });
+
   it("核对片数之后布局才被另一方改变时，写入前已有的数据仍完整，且不会被延后的清理删掉", async () => {
     // 真实环境里两个 SW 各有自己的写入队列；测试中模块级队列是共用的，因此另一方直接用 DAO 模拟
     const normal = new ValueDAO();

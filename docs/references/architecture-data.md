@@ -114,8 +114,11 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
   next one. Each request still settles after its data is stored and sends its own value-change notification, in order. If
   a batch fails to store, every request in it fails. Tasks that must not overtake writes go through the same queue.
 - **Two Service Workers.** Regular and incognito windows each run one against the same storage. Writing with a cached,
-  outdated shard count would point the header at deleted shards and lose the rest of the data, so `ValueDAO.open` checks
-  the stored count before a write and old shards are removed after a delay.
+  outdated shard count would point the header at deleted shards and lose the rest of the data, so `ValueDAO.open`
+  checks the stored count before a write and old shards are removed after a delay. A missing or unsharded record is
+  re-read instead, because writing it replaces everything. This narrows the race but is not a lock: a write that
+  stalls between that check and its `set` can still overwrite the other worker's changes, and if it stalls past the
+  cleanup delay it can leave the header pointing at removed shards.
 
 ### Adding an entity
 

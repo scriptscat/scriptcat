@@ -225,6 +225,23 @@ describe("ValueDAO", () => {
     expect(await read()).toEqual({ a: 1 });
   });
 
+  it.each([
+    ["片数不变", { added: 1 }],
+    ["片数改变但旧分片尚未清理", Object.fromEntries(Object.entries(makeData(1000, 1000)).slice(300))],
+  ])("读取头记录后另一方写入（%s），读到的统计与内容仍来自同一版本", async (_name, changes) => {
+    const data = makeData(300, 1000);
+    await write(data);
+    const get = chrome.storage.local.get.bind(chrome.storage.local) as (...args: any[]) => any;
+    vi.spyOn(chrome.storage.local, "get").mockImplementationOnce(((key: string, callback: (r: unknown) => void) =>
+      get(key, async (result: unknown) => {
+        await dao.commit(NAME, (await dao.open(NAME))!, new Map(Object.entries(changes)));
+        callback(result);
+      })) as any);
+    const record = (await new ValueDAO().open(NAME))!;
+    expect(record.toValue().data).toEqual({ ...data, ...changes });
+    expect(record.stats.count).toBe(record.keys().length);
+  });
+
   describe("缓存", () => {
     it("命中缓存时不读存储，返回的数据可随意修改", async () => {
       await write({ a: 1 });
