@@ -120,7 +120,8 @@ export class ValueService {
     return stackAsyncTask(`${CACHE_KEY_SET_VALUE}${storageName}`, task);
   }
 
-  // 空闲时立即写入；前一次写入尚未完成时，期间到达的请求合并成一批，只落盘一次
+  // 该 storageName 的队列为空时立即开始，没有防抖延迟。批次在读完当前记录、开始落盘前停止接收请求，
+  // 之后到达的请求合并成下一批，每批只落盘一次
   private write(storageName: string, params: TSetValuesParams): Promise<ValueUpdateDataREntry[]> {
     return new Promise((resolve, reject) => {
       const pending: PendingWrite = { params, resolve, reject };

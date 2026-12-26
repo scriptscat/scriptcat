@@ -110,8 +110,9 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
   when a quarter or less of the shards are needed, so edits near a boundary do not keep re-sharding.
 - **Atomicity.** A write, including a re-shard, is one `storage.local.set`, which is atomic in Chromium and Firefox. Old
   shards are removed afterwards; if that is interrupted they are ignored until the store is deleted or re-sharded.
-- **Group commit.** `ValueService` writes immediately when idle and merges requests that arrive during a write into the
-  next one. Each request still settles after its data is stored and sends its own value-change notification, in order. If
+- **Group commit.** Writes are queued per storage name. When that queue is empty `ValueService` starts at once, with
+  no debounce. A batch accepts requests until the current record has been read; later ones are merged into the next
+  batch. Each request still settles after its data is stored and sends its own value-change notification, in order. If
   a batch fails to store, every request in it fails. Tasks that must not overtake writes go through the same queue.
 - **Two Service Workers.** Regular and incognito windows each run one against the same storage. Writing with a cached,
   outdated shard count would point the header at deleted shards and lose the rest of the data, so `ValueDAO.open`
