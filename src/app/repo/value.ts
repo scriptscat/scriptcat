@@ -30,8 +30,10 @@ const KEY_WEIGHT = 128;
 const valueKey = (storageName: string) => VALUE_PREFIX + storageName;
 
 // 片数写进 key，不同布局的分片互不覆盖
+const shardKey = (storageName: string, shards: number, index: number) =>
+  `${SHARD_PREFIX}${shards}:${index}:${storageName}`;
 const shardKeys = (storageName: string, shards: number) =>
-  Array.from({ length: shards }, (_, i) => `${SHARD_PREFIX}${shards}:${i}:${storageName}`);
+  Array.from({ length: shards }, (_, i) => shardKey(storageName, shards, i));
 
 // FNV-1a，末尾混合高位使低位分布均匀。结果决定 key 存放在哪一片，属于持久化格式，不能更改
 function shardIndex(key: string, shards: number): number {
@@ -226,6 +228,8 @@ export class ValueDAO {
     if (next !== current) {
       shards = redistribute(shards, next);
       stats = measure(shards);
+      // 之前记录的是旧布局的下标，缩容后可能越界
+      touched.clear();
       shards.forEach((_, index) => touched.add(index));
     }
 
@@ -234,8 +238,7 @@ export class ValueDAO {
       items[valueKey(storageName)] = { ...meta, data: shards[0] } satisfies Value;
     } else {
       items[valueKey(storageName)] = { ...meta, ...stats, shards: next } satisfies ShardHeader;
-      const keys = shardKeys(storageName, next);
-      for (const index of touched) items[keys[index]] = shards[index];
+      for (const index of touched) items[shardKey(storageName, next, index)] = shards[index];
     }
     await saveStorageRecord(items);
     this.cache?.set(storageName, Promise.resolve(new ValueRecord(meta, shards, stats)));

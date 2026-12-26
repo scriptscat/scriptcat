@@ -130,6 +130,23 @@ describe("ValueDAO", () => {
       expect(await stored()).toEqual({ [HEAD]: makeValue({ key_999: data.key_999 }) });
     });
 
+    it("缩容时只提交头记录和新布局的分片", async () => {
+      const data = makeData(1000, 1000);
+      await write(data);
+      const set = vi.spyOn(chrome.storage.local, "set");
+      await write(
+        Object.fromEntries(
+          Object.keys(data)
+            .slice(0, 800)
+            .map((key) => [key, undefined])
+        )
+      );
+      expect(set).toHaveBeenCalledTimes(1);
+      expect(Object.keys(set.mock.calls[0][0]).sort()).toEqual(
+        [HEAD, ...[0, 1, 2, 3].map((index) => `valueShard:4:${index}:${NAME}`)].sort()
+      );
+    });
+
     it("在分片边界附近反复增删不会反复重排", async () => {
       await write(makeData(150, 1000));
       const shards = await shardCount();
