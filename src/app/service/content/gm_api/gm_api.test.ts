@@ -931,6 +931,38 @@ describe.concurrent("GM_value", () => {
 
       await vi.waitFor(() => expect(state.done).toBe(true));
     });
+
+    // 快照里不含监听函数刚发起的写入，不能当作它的回执
+    it.concurrent("快照触发的监听里新发起的 GM.setValue 等到自己的回执才完成", async () => {
+      const sendMessage = vi.fn().mockReturnValue(new Promise(() => {}));
+      const { exec, ret } = start(
+        `const state = { old: false, fresh: false };
+        GM.setValue("k", 1).then(() => { state.old = true; });
+        GM_addValueChangeListener("trigger", () => {
+          GM.setValue("x", 1).then(() => { state.fresh = true; });
+        });
+        return state;`,
+        sendMessage
+      );
+      const state = (await ret) as { old: boolean; fresh: boolean };
+
+      exec.valueSnapshot({ k: 1, trigger: 1 });
+      // 排空微任务
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(state).toEqual({ old: true, fresh: false });
+
+      const { params, runFlag } = sendMessage.mock.calls.at(-1)![0].data;
+      expect(params[1]).toBe("x");
+      exec.valueUpdate({
+        id: params[0],
+        entries: [["x", encodeRValue(1), encodeRValue(undefined)]],
+        uuid: exec.scriptRes!.uuid,
+        storageName: exec.scriptRes!.uuid,
+        sender: { runFlag, tabId: 1 },
+        valueUpdated: true,
+      });
+      await vi.waitFor(() => expect(state.fresh).toBe(true));
+    });
   });
 
   it.concurrent("value引用问题 #1141", async () => {

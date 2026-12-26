@@ -1740,7 +1740,7 @@ describe("值更新按 pageLoad / pageShow 登记的 document 投递", () => {
     uuid: "uuid-1",
     storageName,
     sender: { runFlag: "", tabId: -1 },
-    valueUpdated: false,
+    valueUpdated: true,
   });
   // SW 向 document 打开的 Port 以及经它送出的值更新
   type OpenedPort = {

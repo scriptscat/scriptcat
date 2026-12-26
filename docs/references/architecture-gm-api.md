@@ -60,7 +60,8 @@ work.
 `ValueService.setValues` ([`service_worker/value.ts`](../../src/app/service/service_worker/value.ts)) hands each
 saved update to `ValueUpdateDelivery`
 ([`service_worker/value_delivery.ts`](../../src/app/service/service_worker/value_delivery.ts)), which sends it only
-to the documents registered as running that storage name, plus the document that made the write. Frames register on
+to the documents registered as running that storage name, plus the document that made the write. A write that changes
+nothing goes only to the document that made it, as the receipt its `GM.setValue` promise waits for. Frames register on
 `pageLoad` and, after a bfcache restore, on `pageShow`; the registry lives in `chrome.storage.session` so it survives
 the SW being stopped.
 
@@ -79,22 +80,31 @@ consistent:
   meanwhile are not replayed. On restore, `pageShow` re-registers the document and the SW sends each script's current
   values as a `runtime/valueSnapshot` on the same Port; the page updates the keys that differ and fires each listener
   once. The snapshot is taken inside the storage name's write queue (`ValueService.deliverCurrentValue`), so a later
-  write is always pushed after it. It also completes `GM.setValue` promises whose receipt was lost.
+  write is always pushed after it. It also completes `GM.setValue` promises whose receipt was lost, but not writes
+  started by the listeners it fires; those wait for their own receipt.
 - **Navigation.** The late `pageLoad` result of an old document, or the late disconnect of a Port from before a restore,
-  never replaces the current registration (`ValueUpdateDelivery.beginLoad` / `restoreDocument`).
+  never replaces the current registration, and a late `pageLoad` result does not bring back the registration of a
+  document that is already gone (`ValueUpdateDelivery.beginLoad` / `restoreDocument`).
 - **Incognito windows.** Chrome packages use `incognito: "split"`, so normal and incognito windows have separate SWs that
   each reach only their own tabs and keep their own value cache; only `chrome.storage.local` is shared. When the user
   allows the extension in incognito, `IncognitoValueSync`
   ([`service_worker/incognito_value_sync.ts`](../../src/app/service/service_worker/incognito_value_sync.ts)) writes a
   notice naming the changed keys to `storage.local`. The other SW reloads the values inside the storage name's write
-  queue, refreshes its cache and pushes the stored result to its own pages, which ignore keys that did not change. Only
-  the SWs listen to `storage.local`, never the pages, so a write does not fan out to every frame.
+  queue, refreshes its cache and pushes the stored result to its own pages, which ignore keys that did not change.
+  Notices that arrive before a reload starts share it; one that arrives during a reload triggers another, because the
+  read in progress may predate it. Only the SWs listen to `storage.local`, never the pages, so a write does not fan
+  out to every frame.
 
-Consistency is per key and last-write-wins; a script that reads, modifies and writes back can still overwrite a
-concurrent write, including in the moment between a bfcache restore and its snapshot. Known gaps:
+Within one SW, consistency is per key and last-write-wins; a script that reads, modifies and writes back can still
+overwrite a concurrent write, including in the moment between a bfcache restore and its snapshot. Known gaps:
 
 - **Page load.** An update saved after the SW read the values for a `pageLoad` response, but reaching the page before
   that response, is missed; the page keeps the older value until the key is written again.
+- **bfcache restore.** A `GM.setValue` started after the restore but before the snapshot arrives is completed by the
+  snapshot, before its own receipt.
+- **Normal and incognito windows writing at once.** Each SW saves the whole storage name from its own cache, so
+  near-simultaneous writes can drop the other side's change even when the keys differ. Pages on both sides still end up
+  matching storage.
 - **Frames outside any tab** (a website embedded in another extension's popup or side panel) cannot be reached with
   `tabs.connect`. Their own `GM_setValue` still completes, because the SW returns the update in the response, but
   writes from other pages do not reach them.
