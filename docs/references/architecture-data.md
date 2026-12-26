@@ -82,6 +82,7 @@ Names ending in `DAO` don't all share one base class — check which backend bef
 | Repo | File | Notes |
 |---|---|---|
 | `TrashScriptDAO` | [`trash_script.ts`](../../src/app/repo/trash_script.ts) | Purpose-built for the trash/restore flow; doesn't extend `Repo<T>` or `DAO<T>` |
+| `PendingUpdateCodeDAO` | [`pending_update_code.ts`](../../src/app/repo/pending_update_code.ts) | One OPFS file per script holding the downloaded-but-not-installed new version, reused across update checks; see [script updates](./architecture-script-updates.md) |
 
 Current exact set: `git grep -nE 'class [A-Za-z0-9_]*(DAO|Repo)' -- src/app/repo`.
 

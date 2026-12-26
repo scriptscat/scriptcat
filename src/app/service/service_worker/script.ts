@@ -67,6 +67,7 @@ import { TempStorageDAO, TempStorageItemType } from "@App/app/repo/tempStorage";
 import { EnableAgent } from "@App/app/const";
 import { TrashScriptDAO } from "@App/app/repo/trash_script";
 import type { TrashScript } from "@App/app/repo/trash_script";
+import { PendingUpdateCodeDAO } from "@App/app/repo/pending_update_code";
 import { SubscribeDAO } from "@App/app/repo/subscribe";
 import { listenScriptInstallNavigation } from "./script_install_navigation";
 import { isSkillInstallUrl } from "@App/pkg/utils/script_install_url";
@@ -121,6 +122,7 @@ export class ScriptService {
   compiledResourceDAO: CompiledResourceDAO = new CompiledResourceDAO();
   trashScriptDAO: TrashScriptDAO = new TrashScriptDAO();
   subscribeDAO: SubscribeDAO = new SubscribeDAO();
+  pendingUpdateCodeDAO: PendingUpdateCodeDAO = new PendingUpdateCodeDAO();
   private readonly scriptUpdateCheck;
   private normalizeScriptSortTask: Promise<void> | null = null;
 
@@ -1261,6 +1263,42 @@ export class ScriptService {
     return typeof newVersion === "string" && script.ignoreVersion === newVersion;
   }
 
+  /**
+   * 取待更新脚本的新版代码：同一地址、同一份元数据（含版本号）只下载一次。
+   * 用户可能长期不处理更新，而检查结果只在内存里，不落盘就会每轮都重新下载整份代码。
+   */
+  private async getPendingUpdateCode(uuid: string, url: string, metadata: SCMetadata): Promise<string> {
+    const logger = this.logger.with({ uuid, url });
+    const metadataText = JSON.stringify(metadata);
+    try {
+      const saved = await this.pendingUpdateCodeDAO.get(uuid);
+      if (saved?.url === url && saved.metadata === metadataText) return saved.code;
+    } catch (e) {
+      logger.warn("read pending update code failed", Logger.E(e));
+    }
+    const code = await fetchScriptBody(url);
+    // 下载地址可能还没同步到新版，或返回了错误页：这种内容存下来会一直被当成新版复用
+    const downloaded = parseMetadata(code);
+    if (downloaded && downloaded.version?.[0] === metadata.version?.[0]) {
+      try {
+        await this.pendingUpdateCodeDAO.save({ uuid, url, metadata: metadataText, code });
+      } catch (e) {
+        logger.warn("save pending update code failed", Logger.E(e));
+      }
+    }
+    return code;
+  }
+
+  /** 清掉不再待更新（已安装、已删除、不再检查）的脚本留下的新版代码 */
+  private async prunePendingUpdateCodes(keep: Set<string>) {
+    try {
+      const uuids = await this.pendingUpdateCodeDAO.uuids();
+      await Promise.all(uuids.filter((uuid) => !keep.has(uuid)).map((uuid) => this.pendingUpdateCodeDAO.delete(uuid)));
+    } catch (e) {
+      this.logger.warn("prune pending update codes failed", Logger.E(e));
+    }
+  }
+
   // 用于定时自动检查脚本更新
   async _checkScriptUpdate(opts: TCheckScriptUpdateOption): Promise<TCheckScriptUpdateResult> {
     const executeSlienceUpdate = opts.checkType === "system" && (await this.systemConfig.getSilenceUpdateScript());
@@ -1345,7 +1383,7 @@ export class ScriptService {
           return url
             ? url === script.checkUpdateUrl
               ? (entry.result.code as string)
-              : await fetchScriptBody(url)
+              : await this.getPendingUpdateCode(script.uuid, url, entry.result.metadata)
             : "";
         } catch (_e) {
           return "";
@@ -1382,6 +1420,14 @@ export class ScriptService {
         upsertBy: "system",
       });
     }
+
+    // 检查失败的脚本不代表没有更新，保留已下载的代码，免得恢复后又重新下载
+    const silentUpdated = new Set(slienceUpdates.map((entry) => entry.uuid));
+    await this.prunePendingUpdateCodes(
+      new Set(
+        checkScripts.filter((script, i) => checkScriptsResult[i] && !silentUpdated.has(script.uuid)).map((s) => s.uuid)
+      )
+    );
 
     const checkScriptsScores = await Promise.all(
       checkResults.map(async (entry, i) => {

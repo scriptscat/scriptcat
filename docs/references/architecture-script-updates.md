@@ -21,6 +21,7 @@
   `checkUpdatesAvailable`、`batchUpdateListAction`、`openUpdatePageByUUID`、`installScript`，负责检查、预取、安装与缓存对账触发。
 - [`script_update_check.ts`](../../src/app/service/service_worker/script_update_check.ts)、
   [`types.ts`](../../src/app/service/service_worker/types.ts)：`ScriptUpdateCheck` 的内存缓存、本地对账、轻量记录、消息和结果类型。
+- [`pending_update_code.ts`](../../src/app/repo/pending_update_code.ts)：待更新脚本新版代码的 OPFS 存储，跨检查周期复用。
 - [`client.ts`](../../src/app/service/service_worker/client.ts)、
   [`hooks.ts`](../../src/pages/batchupdate/hooks.ts)、
   [`logic.ts`](../../src/pages/batchupdate/logic.ts)：RPC 客户端、页面交互状态、记录拼装与分组；桌面和移动视图共用该逻辑。
@@ -39,6 +40,10 @@
   `checkUpdatesAvailable` 对候选脚本进行带延迟和超时的网络检查（超时中止后丢弃迟到结果），`_checkUpdateAvailable` 比较版本；
   仅当下载地址与检查地址不同且 `deriveMetaUrl(downloadUrl) === checkUpdateUrl` 时允许失败回退到下载地址；其他检查地址失败不擅自换源。
 - 发现更新后提前准备新版代码。检查地址与下载地址相同时直接复用检查取得的代码，两者不同时走下载地址。
+  非静默的候选项下载后写入 `PendingUpdateCodeDAO`（OPFS，每个脚本只留一份）：后续检查得到的下载地址和元数据（含版本号）
+  都没变时直接复用，用户长期不处理或已忽略的更新不会每个周期重新下载。下载内容的版本与检查结果不一致、或不是脚本时不写入；
+  读写失败只记日志并退回下载。因此元数据不变、只改正文的重新发布，不会替换已下载的那份，直到元数据变化或条目被清理。
+  每轮检查结束时清掉不再待更新的脚本的代码；检查失败的脚本保留。
   系统检查仅在静默更新配置允许、没有新增 `@connect` 且未忽略目标版本时走该批量静默更新分支；
   其余候选项准备新旧代码、相似度、元数据和站点信息，提交给 `setCacheFull`。相似度是展示用的变更提示，不是安全判定。
 - 检查结束写入记录前会重新读取候选脚本，已删除的脚本不入缓存，本地版本变化的候选只保留
