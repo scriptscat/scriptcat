@@ -81,6 +81,39 @@ describe("Cache", () => {
 
       expect((await cacheInstance.list()).sort()).toEqual(["key1", "key2"]);
     });
+
+    it("getKeys 失败时改用旧的读法，不会当作没有任何键", async () => {
+      await cacheInstance.batchSet({ key1: "v1", key2: "v2" });
+      const getKeys = vi.spyOn(chrome.storage.session, "getKeys").mockRejectedValueOnce(new Error("getKeys failed"));
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      onTestFinished(() => {
+        getKeys.mockRestore();
+        error.mockRestore();
+      });
+
+      expect((await cacheInstance.list()).sort()).toEqual(["key1", "key2"]);
+    });
+
+    it("两种读法都失败时返回空列表，不会一直等待", async () => {
+      const getKeys = vi.spyOn(chrome.storage.session, "getKeys").mockRejectedValueOnce(new Error("getKeys failed"));
+      const get = vi.spyOn(chrome.storage.session, "get").mockImplementationOnce(((
+        _keys: null,
+        callback: (items?: Record<string, unknown>) => void
+      ) => {
+        const runtime = chrome.runtime as { lastError?: chrome.runtime.LastError };
+        runtime.lastError = { message: "get failed" };
+        callback(undefined);
+        runtime.lastError = undefined;
+      }) as any);
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      onTestFinished(() => {
+        getKeys.mockRestore();
+        get.mockRestore();
+        error.mockRestore();
+      });
+
+      expect(await cacheInstance.list()).toEqual([]);
+    });
   });
 
   describe("getOrSet 方法", () => {
