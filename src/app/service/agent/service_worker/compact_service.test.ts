@@ -221,4 +221,78 @@ describe("CompactService 自动压缩", () => {
     await expect(service.summarizeContent("content", "extract")).resolves.toMatchObject({ content: "summary" });
     expect(chatRepo.deleteAttachment).toHaveBeenCalledWith("summary-orphan.png");
   });
+
+  it("自动压缩：摘要被输出上限截断且未闭合时应失败并保留历史", async () => {
+    const usage = { inputTokens: 66, outputTokens: 22 };
+    const currentMessages = [{ role: "user" as const, content: "原始历史" }];
+    const orchestrator = {
+      callLLM: vi.fn().mockResolvedValue({ content: "<analysis>The user first asked", truncated: true, usage }),
+    };
+    const chatRepo = {
+      getAttachment: vi.fn().mockResolvedValue(null),
+      getMessageSnapshot: vi.fn().mockResolvedValue({ generation: "gen-1", revision: 2, messages: [] }),
+      saveMessages: vi.fn().mockResolvedValue(undefined),
+    } as any;
+    const service = new CompactService({} as any, orchestrator, chatRepo);
+    const sendEvent = vi.fn();
+
+    await expect(
+      service.autoCompact("conv-1", "gen-1", MODEL, currentMessages, sendEvent, new AbortController().signal)
+    ).rejects.toMatchObject({
+      message: "Compact summary was cut off by the output limit; conversation history was kept",
+      usage,
+    });
+
+    expect(chatRepo.saveMessages).not.toHaveBeenCalled();
+    expect(currentMessages).toEqual([{ role: "user", content: "原始历史" }]);
+    expect(sendEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "compact_done" }));
+  });
+
+  it("自动压缩：空摘要应失败并保留历史", async () => {
+    const usage = { inputTokens: 66, outputTokens: 0 };
+    const currentMessages = [{ role: "user" as const, content: "原始历史" }];
+    const orchestrator = {
+      callLLM: vi.fn().mockResolvedValue({ content: "<summary></summary>", usage }),
+    };
+    const chatRepo = {
+      getAttachment: vi.fn().mockResolvedValue(null),
+      getMessageSnapshot: vi.fn().mockResolvedValue({ generation: "gen-1", revision: 2, messages: [] }),
+      saveMessages: vi.fn().mockResolvedValue(undefined),
+    } as any;
+    const service = new CompactService({} as any, orchestrator, chatRepo);
+
+    await expect(
+      service.autoCompact("conv-1", "gen-1", MODEL, currentMessages, vi.fn(), new AbortController().signal)
+    ).rejects.toMatchObject({
+      message: "Compact summary was empty; conversation history was kept",
+      usage,
+    });
+
+    expect(chatRepo.saveMessages).not.toHaveBeenCalled();
+    expect(currentMessages).toEqual([{ role: "user", content: "原始历史" }]);
+  });
+
+  it("自动压缩：被截断但 <summary> 已闭合时仍接受摘要", async () => {
+    const usage = { inputTokens: 66, outputTokens: 22 };
+    const currentMessages = [{ role: "user" as const, content: "原始历史" }];
+    const orchestrator = {
+      callLLM: vi.fn().mockResolvedValue({ content: "<summary>完整摘要</summary>", truncated: true, usage }),
+    };
+    const chatRepo = {
+      getAttachment: vi.fn().mockResolvedValue(null),
+      getMessageSnapshot: vi.fn().mockResolvedValue({ generation: "gen-1", revision: 2, messages: [] }),
+      saveMessages: vi.fn().mockResolvedValue(undefined),
+    } as any;
+    const service = new CompactService({} as any, orchestrator, chatRepo);
+    const sendEvent = vi.fn();
+
+    await expect(
+      service.autoCompact("conv-1", "gen-1", MODEL, currentMessages, sendEvent, new AbortController().signal)
+    ).resolves.toEqual(usage);
+
+    expect(chatRepo.saveMessages).toHaveBeenCalledTimes(1);
+    expect(chatRepo.saveMessages.mock.calls[0][1][0].content).toBe("[Conversation Summary]\n\n完整摘要");
+    expect(currentMessages).toEqual([{ role: "user", content: "[Conversation Summary]\n\n完整摘要" }]);
+    expect(sendEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "compact_done", summary: "完整摘要" }));
+  });
 });

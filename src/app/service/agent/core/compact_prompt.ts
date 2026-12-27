@@ -59,3 +59,15 @@ export function extractSummary(content: string): string {
   const match = content.match(/<summary>([\s\S]*?)<\/summary>/);
   return match ? match[1].trim() : content.trim();
 }
+
+/** 压缩摘要必须可用；被输出上限截断且未闭合 <summary> 时不能覆盖原历史。 */
+export function extractCompleteSummary(content: string, truncated: boolean): string {
+  const summary = extractSummary(content);
+  if (!summary) {
+    throw new Error("Compact summary was empty; conversation history was kept");
+  }
+  if (truncated && !/<summary>[\s\S]*?<\/summary>/.test(content)) {
+    throw new Error("Compact summary was cut off by the output limit; conversation history was kept");
+  }
+  return summary;
+}

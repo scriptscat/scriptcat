@@ -257,6 +257,45 @@ describe("Compact 功能", () => {
     expect(compactDone.originalCount).toBe(-1); // 自动 compact 标记
   });
 
+  it("手动 compact：输出上限截断的未闭合摘要不得覆盖原历史", async () => {
+    const { service, mockRepo } = createTestService();
+    const { sender, sentMessages } = createMockSender();
+    const original = [
+      {
+        id: "m1",
+        conversationId: "conv-1",
+        role: "user",
+        content: "Book the 9:40 flight, not the 8:15",
+        createtime: 1,
+      },
+      { id: "m2", conversationId: "conv-1", role: "assistant", content: "Booked 9:40, ref QX7", createtime: 2 },
+    ];
+    mockRepo.listConversations.mockResolvedValue([BASE_CONV]);
+    await mockRepo.saveMessages("conv-1", original);
+    mockRepo.saveMessages.mockClear();
+
+    fetchSpy.mockResolvedValueOnce(
+      makeSSEResponse([
+        `data: {"choices":[{"delta":{"content":"<analysis>The user first asked"},"finish_reason":null}]}\n\n`,
+        `data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n`,
+        `data: [DONE]\n\n`,
+      ])
+    );
+
+    await (service as any).handleConversationChat({ conversationId: "conv-1", message: "", compact: true }, sender);
+
+    expect(mockRepo.saveMessages).not.toHaveBeenCalled();
+    const stored = await mockRepo.getMessages("conv-1");
+    expect(stored.slice(0, 2).map((m: any) => m.content)).toEqual([
+      "Book the 9:40 flight, not the 8:15",
+      "Booked 9:40, ref QX7",
+    ]);
+    const events = sentMessages.map((m) => m.data);
+    expect(events.some((e: any) => e.type === "compact_done")).toBe(false);
+    expect(events.some((e: any) => e.type === "done")).toBe(false);
+    expect(events.find((e: any) => e.type === "error")?.message).toContain("cut off by the output limit");
+  });
+
   it("自动 compact：usage 低于 80% 阈值不触发", async () => {
     const { service, mockRepo } = createTestService();
     const { sender } = createMockSender();

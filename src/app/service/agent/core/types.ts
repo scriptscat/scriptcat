@@ -160,6 +160,8 @@ export type ForwardableEvent =
         cacheCreationInputTokens?: number;
         cacheReadInputTokens?: number;
       };
+      /** Provider stopped at its output limit (OpenAI finish_reason=length / Anthropic stop_reason=max_tokens). */
+      truncated?: boolean;
       durationMs?: number;
     }
   | {

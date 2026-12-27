@@ -145,6 +145,8 @@ export function parseOpenAIStream(
   // 非标准 provider"；否则无法区分"网络中断"与"正常结束"，不应把截断的部分内容当作
   // 完整答案持久化。
   let sawFinishReason = false;
+  // 输出达到上限时 finish_reason=length，内容不完整，必须随 done 传给调用方
+  let truncated = false;
 
   // 跨 chunk 追踪 <think>...</think> 块状态（用于把思考混在 content 里的模型）
   let inThinkBlock = false;
@@ -169,7 +171,7 @@ export function parseOpenAIStream(
       if (sseEvent.data === "[DONE]") {
         flushThinkCarry();
         doneSent = true;
-        onEvent({ type: "done", usage: lastUsage });
+        onEvent({ type: "done", usage: lastUsage, ...(truncated ? { truncated: true } : {}) });
         return true;
       }
 
@@ -189,7 +191,10 @@ export function parseOpenAIStream(
 
         const choice = json.choices?.[0];
         if (choice) {
-          if (choice.finish_reason != null) sawFinishReason = true;
+          if (choice.finish_reason != null) {
+            sawFinishReason = true;
+            if (choice.finish_reason === "length") truncated = true;
+          }
           const delta = choice.delta;
           if (delta) {
             // 思考过程增量（reasoning_content 兼容 deepseek / openai o-series）
@@ -312,7 +317,7 @@ export function parseOpenAIStream(
       if (!signal.aborted && !doneSent) {
         flushThinkCarry();
         if (sawFinishReason) {
-          onEvent({ type: "done", usage: lastUsage });
+          onEvent({ type: "done", usage: lastUsage, ...(truncated ? { truncated: true } : {}) });
         } else {
           onEvent({ type: "error", message: "Stream ended unexpectedly without a finish reason", usage: lastUsage });
         }

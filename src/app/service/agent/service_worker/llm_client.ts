@@ -22,6 +22,8 @@ export interface LLMCallResult {
     cacheReadInputTokens?: number;
   };
   contentBlocks?: ContentBlock[];
+  /** Provider stopped at its output limit, so content may be incomplete. */
+  truncated?: boolean;
   /** Non-fatal issue surfaced alongside an otherwise-successful result, e.g. a generated image that
    * failed to persist. The round still resolves so accumulated usage/text aren't discarded, but callers
    * should show this to the user and persist it onto the assistant message. */
@@ -141,6 +143,7 @@ export class LLMClient {
     let usage:
       | { inputTokens: number; outputTokens: number; cacheCreationInputTokens?: number; cacheReadInputTokens?: number }
       | undefined;
+    let truncated = false;
     // 收集带 data 的图片 block（模型生成的图片），stream 结束后统一保存到 OPFS
     const pendingImageSaves: Array<{ block: ContentBlock & { type: "image" }; data: string }> = [];
 
@@ -216,6 +219,9 @@ export class LLMClient {
           case "done": {
             if (event.usage) {
               usage = event.usage;
+            }
+            if (event.truncated) {
+              truncated = true;
             }
 
             // 保存模型生成的图片到 OPFS，然后转发事件。
@@ -300,6 +306,7 @@ export class LLMClient {
                   toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
                   usage,
                   contentBlocks,
+                  truncated: truncated || undefined,
                   warning,
                 });
               })
