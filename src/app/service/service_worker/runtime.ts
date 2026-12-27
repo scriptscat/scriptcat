@@ -1732,7 +1732,7 @@ export class RuntimeService {
       );
     }
 
-    const enableScriptList = enableScriptListByIndex.filter((item) => item !== undefined) as (ScriptLoadInfo & {
+    let enableScriptList = enableScriptListByIndex.filter((item) => item !== undefined) as (ScriptLoadInfo & {
       scriptUrlPatterns: URLRuleEntry[];
     })[];
 
@@ -1744,12 +1744,20 @@ export class RuntimeService {
     const scriptsWithUpdatedResources = await this.refreshLocalResourcesForPageLoad(enableScriptList, scriptCodes);
 
     const { value } = this;
+    const unreadable = new Set<string>();
     await Promise.all(
       enableScriptList.map(async (script) => {
-        // value（GM 值）会在页面间变化，必须每次页面加载都实时读取，绝不能走页面加载缓存。
-        script.value = await value.getScriptValue(script);
+        try {
+          // value（GM 值）会在页面间变化，必须每次页面加载都实时读取，绝不能走页面加载缓存。
+          script.value = await value.getScriptValue(script);
+        } catch (e) {
+          // 不能当作没有值继续运行：脚本会按首次运行处理，用默认值覆盖用户的数据
+          unreadable.add(script.uuid);
+          this.logger.error("load script values failed, skip the script", { uuid: script.uuid }, Logger.E(e));
+        }
       })
     );
+    if (unreadable.size) enableScriptList = enableScriptList.filter(({ uuid }) => !unreadable.has(uuid));
 
     const bridgeKeys = scriptsWithUpdatedResources.size ? await this.getBridgeKeys() : undefined;
     if (bridgeKeys) {
