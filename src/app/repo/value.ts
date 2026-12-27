@@ -158,6 +158,9 @@ export class ValueDAO {
   /** 存储是否还会被另一个 SW（普通 / 隐身窗口各一个）修改 */
   sharedWithPeer: () => Promise<boolean> = async () => false;
 
+  /** 写入前重新读取存储、换掉缓存里的旧值时调用。之后再比较缓存，已看不出另一个 SW 改过什么 */
+  onRefreshed: (storageName: string, before: Value["data"], after: Value["data"]) => void = () => {};
+
   /** 只缓存最近用到的 limit 个 storageName */
   enableEntryCache(limit: number) {
     this.cache = new RecordCache(limit);
@@ -184,10 +187,14 @@ export class ValueDAO {
   async open(storageName: string): Promise<ValueRecord | undefined> {
     const record = await this.load(storageName);
     if (!(await this.sharedWithPeer())) return record;
-    if (!record || record.shards.length === 1) return this.refresh(storageName);
-    const stored: ShardHeader | Value | undefined = await getStorage(valueKey(storageName));
-    const shards = stored && "shards" in stored ? stored.shards : 1;
-    return shards === record.shards.length ? record : this.refresh(storageName);
+    if (record && record.shards.length > 1) {
+      const stored: ShardHeader | Value | undefined = await getStorage(valueKey(storageName));
+      const shards = stored && "shards" in stored ? stored.shards : 1;
+      if (shards === record.shards.length) return record;
+    }
+    const refreshed = await this.refresh(storageName);
+    if (record) this.onRefreshed(storageName, record.toValue().data, refreshed?.toValue().data ?? {});
+    return refreshed;
   }
 
   /**

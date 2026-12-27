@@ -108,6 +108,8 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
 - **Shard count** is a power of two up to 64, derived from the store's *weight* (key and value length plus a constant per
   key, because many tiny keys are slow to write even when they are few bytes). It grows as data grows and shrinks only
   when a quarter or less of the shards are needed, so edits near a boundary do not keep re-sharding.
+- **Key order.** Values are read back shard by shard, so `GM_listValues` on a sharded store follows neither insertion nor
+  alphabetical order, and the order changes when the store is re-sharded.
 - **Atomicity.** A write, including a re-shard, is one `storage.local.set`, which is atomic in Chromium and Firefox. Old
   shards are removed afterwards; if that is interrupted they are ignored until the store is deleted or re-sharded.
 - **Group commit.** Writes are queued per storage name. When that queue is empty `ValueService` starts at once, with
@@ -117,9 +119,10 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
 - **Two Service Workers.** Regular and incognito windows each run one against the same storage. Writing with a cached,
   outdated shard count would point the header at deleted shards and lose the rest of the data, so `ValueDAO.open`
   checks the stored count before a write and old shards are removed after a delay. A missing or unsharded record is
-  re-read instead, because writing it replaces everything. This narrows the race but is not a lock: a write that
-  stalls between that check and its `set` can still overwrite the other worker's changes, and if it stalls past the
-  cleanup delay it can leave the header pointing at removed shards.
+  re-read instead, because writing it replaces everything. Re-reading replaces the cached values that
+  `IncognitoValueSync` compares against, so `open` reports the old and new values through `onRefreshed`. This narrows
+  the race but is not a lock: a write that stalls between that check and its `set` can still overwrite the other
+  worker's changes, and if it stalls past the cleanup delay it can leave the header pointing at removed shards.
 
 ### Adding an entity
 
