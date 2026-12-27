@@ -915,6 +915,17 @@ describe.concurrent("通配符后的最后一段在网址中重复出现", () =>
     expect(url.urlMatch("https://example.com/a/b")).toEqual([]);
     expect(url.urlMatch("https://example.com/a.html/b")).toEqual([]);
   });
+  it.concurrent("only ignores a trailing ? for an empty query", () => {
+    expect(url.urlMatch("https://example.com/a.html/b.html?")).toEqual(["match-html", "include-html"]);
+    expect(url.urlMatch("https://example.com/a.html?next=b.html?")).toEqual([]);
+  });
+  it.concurrent("keeps a nonempty query ending in ? when checking exclusions", () => {
+    const page = "https://example.com/a.html?next=b.html?";
+    for (const exclude of ["@exclude *.html", "@exclude-match https://example.com/*.html"]) {
+      const rules = extractUrlPatterns(["@match https://example.com/*", exclude]);
+      expect(isUrlIncluded(page, rules)).toBe(true);
+    }
+  });
   it.concurrent("exclude 同样生效", () => {
     const rules = extractUrlPatterns(["@match https://example.com/*", "@exclude https://example.com/*/edit"]);
     expect(isUrlIncluded("https://example.com/a/edit/b/edit", rules)).toBe(false);

@@ -322,7 +322,7 @@ const isUrlMatchPattern = (s: string, m: string[]): boolean => {
   // 当路径以单独的 "?" 结尾时也算匹配（即空查询字符串）。
   // 用于处理类似 "http://example.com/path?" 这样的 URL，
   // 确保在其余部分匹配时，这类 URL 也会被认为是匹配。
-  return idx === path.length || (idx === path.length - 1 && path[idx] === "?");
+  return idx === path.length || (idx === path.length - 1 && !url.search && path[idx] === "?");
 };
 
 const isUrlMatchGlob = (s: string, gs: string[]): boolean => {
@@ -388,7 +388,7 @@ const isUrlMatchGlob = (s: string, gs: string[]): boolean => {
   // 当路径以单独的 "?" 结尾时也算匹配（即空查询字符串）。
   // 用于处理类似 "http://example.com/path?" 这样的 URL，
   // 确保在其余部分匹配时，这类 URL 也会被认为是匹配。
-  return idx === path.length || (idx === path.length - 1 && path[idx] === "?");
+  return idx === path.length || (idx === path.length - 1 && path.indexOf("?") === idx);
 };
 
 const isUrlMatchRegEx = (s: string, ruleContent: [string, string]): boolean => {
