@@ -123,6 +123,38 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
     ]);
   });
 
+  // 写入前会重新读取存储并换掉缓存：排队中的写入先于通知执行时，收到通知后已比较不出哪些 key 被盖掉
+  it("本 SW 的改动被盖掉后又写入了别的 key，再收到通知时页面仍对齐到存储", async () => {
+    vi.spyOn(value.scriptDAO, "get").mockResolvedValue({ uuid: "u", metadata: { storagename: [storageName] } } as any);
+    vi.spyOn(value, "pushValueUpdate").mockImplementation(async (_script, data) => sync.announce(data));
+    const write = (key: string, v: unknown) =>
+      value.setValues({ uuid: "u", keyValuePairs: [[key, encodeRValue(v)]], isReplace: false });
+    const overwritten = { removed: "old", theirs: 1 };
+    await save({ removed: "old" });
+    await write("mine", 1);
+    await write("removed", undefined);
+
+    await chrome.storage.local.set({
+      [`value:${storageName}`]: { uuid: "u", storageName, data: overwritten, createtime: 1, updatetime: 2 },
+    });
+    await write("next", 1);
+    await peerWrite({ ...overwritten, next: 1 }, ["theirs"]);
+
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    expect(new Map(push.mock.calls[0][0].entries.map(([key, current]) => [key, current]))).toEqual(
+      new Map([
+        ["theirs", encodeRValue(1)],
+        ["mine", R_UNDEFINED],
+        ["removed", encodeRValue("old")],
+      ])
+    );
+
+    // 已经对齐过的 key 不再重复推送
+    await peerWrite({ ...overwritten, next: 1, theirs: 2 }, ["theirs"]);
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(2));
+    expect(push.mock.calls[1][0].entries.map(([key]) => key)).toEqual(["theirs"]);
+  });
+
   // 缓存只保留最近用到的 storageName：旧值已被挤出时无从比较，要把写过的 key 都交给页面自行对齐
   it("本 SW 的旧值已不在缓存时，写过的 key 仍会推送", async () => {
     await save({ mine: "mine-new" });

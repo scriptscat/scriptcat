@@ -1037,6 +1037,7 @@ describe("getScriptsForTab 附加边界场景", () => {
       compiledResource,
       mockCompiledResourceDAO,
       mockResourceService,
+      mockValueService,
       mockScriptDAO,
       mockScriptCodeDAO,
       mockSystemConfig,
@@ -1084,6 +1085,30 @@ describe("getScriptsForTab 附加边界场景", () => {
 
     const result = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: undefined });
     expect(result).toBeNull();
+  });
+
+  it("某个脚本的值读取失败时只跳过它，同页的其他脚本照常加载", async () => {
+    const { runtime, script, scriptRes, compiledResource, ...mocks } = createFullContext();
+    const broken = _createMockScript({ ...script, uuid: "broken-uuid", name: "broken" });
+    await runtime.applyScriptMatchInfo(_createScriptRunResource(broken));
+    await runtime.applyScriptMatchInfo(scriptRes);
+    const scripts = [broken, script];
+    (mocks.mockScriptDAO as any).gets = vi.fn(async (uuids: string[]) =>
+      uuids.map((uuid) => scripts.find((item) => item.uuid === uuid))
+    );
+    mocks.mockCompiledResourceDAO.gets.mockImplementation(async (uuids: string[]) =>
+      uuids.map((uuid) => ({ ...compiledResource, uuid }))
+    );
+    mocks.mockValueService.getScriptValue.mockImplementation(async ({ uuid }: Script) => {
+      if (uuid === broken.uuid) throw new Error("value shards missing");
+      return { k: 1 };
+    });
+
+    const result = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: undefined });
+
+    const loaded = [...result!.injectScriptList, ...result!.contentScriptList];
+    expect(loaded.map(({ uuid, value }) => ({ uuid, value }))).toEqual([{ uuid: script.uuid, value: { k: 1 } }]);
+    expect(result!.scriptmenus.map(({ uuid }) => uuid)).toEqual([script.uuid]);
   });
 
   it("匹配结果中的脚本被 DAO 返回为 DISABLE 状态时，shouldSkipPageLoadScript 过滤后返回 null", async () => {
