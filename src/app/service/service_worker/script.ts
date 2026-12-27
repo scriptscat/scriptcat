@@ -980,6 +980,7 @@ export class ScriptService {
       | {
           updateAvailable: true;
           code: string;
+          codeUrl: string;
           metadata: Partial<Record<string, string[]>>;
         }
       | { updateAvailable?: undefined; failure: TCheckUpdateFailure }
@@ -1070,7 +1071,7 @@ export class ScriptService {
     },
     delayFn?: () => Promise<any>,
     signal?: AbortSignal
-  ): Promise<false | { updateAvailable: true; code: string; metadata: SCMetadata }> {
+  ): Promise<false | { updateAvailable: true; code: string; codeUrl: string; metadata: SCMetadata }> {
     const { uuid, name, checkUpdateUrl, downloadUrl } = script;
 
     if (!checkUpdateUrl) {
@@ -1090,7 +1091,7 @@ export class ScriptService {
       const code = await fetchScriptBody(url, signal);
       const metadata = parseMetadata(code);
       if (!metadata) throw new ScriptSourceError("invalid", "parse metadata failed");
-      return { code, metadata };
+      return { code, codeUrl: url, metadata };
     };
     try {
       if (delayFn) {
@@ -1098,21 +1099,22 @@ export class ScriptService {
         await delayFn();
       }
       if (signal?.aborted) return false;
-      let fetched: { code: string; metadata: SCMetadata };
+      let fetched: Awaited<ReturnType<typeof fetchMetadata>>;
       try {
         fetched = await fetchMetadata(checkUpdateUrl);
       } catch (e) {
         if (!fallbackUrl || signal?.aborted) throw e;
         fetched = await fetchMetadata(fallbackUrl);
       }
-      const { code, metadata } = fetched;
+      const { code, codeUrl, metadata } = fetched;
       const newVersion = metadata.version?.[0] || "0.0";
       const oldVersion = script.metadata.version?.[0] || "0.0";
       // 对比版本大小
       if (ltever(newVersion, oldVersion)) {
         return false;
       }
-      return { updateAvailable: true, code, metadata };
+      // codeUrl 是实际取到 code 的地址：回退后它就是下载地址，code 即新版全文，调用方不必再下载
+      return { updateAvailable: true, code, codeUrl, metadata };
     } catch (e) {
       logger.error("check update failed", {
         ...Logger.E(e),
@@ -1266,15 +1268,23 @@ export class ScriptService {
   /**
    * 取待更新脚本的新版代码：同一地址、同一份元数据（含版本号）只下载一次。
    * 用户可能长期不处理更新，而检查结果只在内存里，不落盘就会每轮都重新下载整份代码。
+   * 用户主动检查时不复用：作者可能没改版本号就重新发布了代码，得有办法拿到新的那份。
    */
-  private async getPendingUpdateCode(uuid: string, url: string, metadata: SCMetadata): Promise<string> {
+  private async getPendingUpdateCode(
+    uuid: string,
+    url: string,
+    metadata: SCMetadata,
+    checkType: TCheckScriptUpdateOption["checkType"]
+  ): Promise<string> {
     const logger = this.logger.with({ uuid, url });
     const metadataText = JSON.stringify(metadata);
-    try {
-      const saved = await this.pendingUpdateCodeDAO.get(uuid);
-      if (saved?.url === url && saved.metadata === metadataText) return saved.code;
-    } catch (e) {
-      logger.warn("read pending update code failed", Logger.E(e));
+    if (checkType !== "user") {
+      try {
+        const saved = await this.pendingUpdateCodeDAO.get(uuid);
+        if (saved?.url === url && saved.metadata === metadataText) return saved.code;
+      } catch (e) {
+        logger.warn("read pending update code failed", Logger.E(e));
+      }
     }
     const code = await fetchScriptBody(url);
     // 下载地址可能还没同步到新版，或返回了错误页：这种内容存下来会一直被当成新版复用
@@ -1381,9 +1391,9 @@ export class ScriptService {
         const url = script.downloadUrl || script.checkUpdateUrl;
         try {
           return url
-            ? url === script.checkUpdateUrl
-              ? (entry.result.code as string)
-              : await this.getPendingUpdateCode(script.uuid, url, entry.result.metadata)
+            ? url === entry.result.codeUrl
+              ? entry.result.code
+              : await this.getPendingUpdateCode(script.uuid, url, entry.result.metadata, opts.checkType)
             : "";
         } catch (_e) {
           return "";
@@ -1396,11 +1406,7 @@ export class ScriptService {
         const script = entry.script;
         const url = script.downloadUrl || script.checkUpdateUrl;
         try {
-          return url
-            ? url === script.checkUpdateUrl
-              ? (entry.result.code as string)
-              : await fetchScriptBody(url)
-            : "";
+          return url ? (url === entry.result.codeUrl ? entry.result.code : await fetchScriptBody(url)) : "";
         } catch (_e) {
           return "";
         }
