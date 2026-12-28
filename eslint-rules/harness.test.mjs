@@ -543,35 +543,38 @@ describe("harness lint 规则", () => {
   });
 
   describe("inject.js 的模块只使用干净环境的对象，且不把它们交出去", () => {
-    const RULE = "no-restricted-syntax";
-    const filename = "src/app/service/content/page/page_values.ts";
-    const count = (code, name = filename) => ruleCountAt({ code, filename: name, ruleId: RULE });
+    const runtime = "src/app/service/content/page/page_values.ts";
+    const external = "src/app/service/content/page/expose_external.ts";
+    const cases = {
+      拦截把干净环境的函数当作值传出: [`fn(Reflect.apply); fn([JSON.stringify]);`, 2],
+      拦截使用网页类型的原型与静态方法: [`pageRealm.Promise.prototype; pageRealm.Error.captureStackTrace(e);`, 2],
+      "拦截读取 window 与 document 的成员": [`window.fetch; document.body; hostWindow[key];`, 3],
+      拦截会用到迭代器或列出原型成员的语法: [`[...a]; for (const x of a) x; for (const k in a) k; const [b] = a;`, 4],
+      拦截继承内置类型: [`class A extends Error {}`, 1],
+      "放行以 pageRealm 创建对象、干净环境的静态方法，以及把 window 作为 this": [
+        `new pageRealm.Promise(run); pageRealm.JSON.parse(text); pageRealm.console.error(e);
+        const keys = Object.keys(value); Reflect.apply(dispatchEvent, window, [event]); new Map();`,
+        0,
+      ],
+      "拦截不在 clean_globals.json 里的全局对象，包括网页可替换的 console": [
+        `console.log(1); fetch("/"); new XMLHttpRequest();`,
+        3,
+        { ruleId: "no-restricted-globals" },
+      ],
+      "改写 window.external 的模块可以读取 window 的成员": [`window.external;`, 0, { filename: external }],
+      "改写 window.external 的模块仍不能使用迭代器": [`[...a];`, 1, { filename: external }],
+    };
+    const results = {};
 
-    it.each([
-      ["把干净环境的函数当作值传出", `fn(Reflect.apply); fn([JSON.stringify]);`, 2],
-      ["使用网页类型的原型与静态方法", `pageRealm.Promise.prototype; pageRealm.Error.captureStackTrace(e);`, 2],
-      ["读取 window 与 document 的成员", `window.fetch; document.body; hostWindow[key];`, 3],
-      ["会用到迭代器或列出原型成员的语法", `[...a]; for (const x of a) x; for (const k in a) k; const [b] = a;`, 4],
-      ["继承内置类型", `class A extends Error {}`, 1],
-    ])("拦截%s", (_, code, expected) => {
-      expect(count(code)).toBe(expected);
+    // 每次检查都要重新校验很长的禁用名单，集中在这里进行
+    beforeAll(() => {
+      for (const [name, [code, , target]] of Object.entries(cases)) {
+        results[name] = ruleCountAt({ code, filename: runtime, ruleId: "no-restricted-syntax", ...target });
+      }
     });
 
-    it("放行以 pageRealm 创建对象、干净环境的静态方法，以及把 window 作为 this", () => {
-      const code = `new pageRealm.Promise(run); pageRealm.JSON.parse(text); pageRealm.console.error(e);
-        const keys = Object.keys(value); Reflect.apply(dispatchEvent, window, [event]); new Map();`;
-      expect(count(code)).toBe(0);
-    });
-
-    it("拦截不在 clean_globals.json 里的全局对象，包括网页可替换的 console", () => {
-      const code = `console.log(1); fetch("/"); new XMLHttpRequest();`;
-      expect(ruleCountAt({ code, filename, ruleId: "no-restricted-globals" })).toBe(3);
-    });
-
-    it("只有改写 window.external 的模块可以读取 window 的成员", () => {
-      const external = "src/app/service/content/page/expose_external.ts";
-      expect(count(`window.external;`, external)).toBe(0);
-      expect(count(`[...a];`, external)).toBe(1);
+    it.each(Object.keys(cases))("%s", (name) => {
+      expect(results[name]).toBe(cases[name][1]);
     });
   });
 
