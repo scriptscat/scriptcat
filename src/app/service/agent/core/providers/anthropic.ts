@@ -208,8 +208,8 @@ export function parseAnthropicStream(
   // 标记是否已发出终态事件（message_stop / message_delta 带 usage / error），
   // 避免连接在收到终态帧前就断开时，调用方（LLMClient.callLLM）的外层 Promise 永远不 settle
   let doneSent = false;
-  // stop_reason=max_tokens 表示输出撞到上限，摘要等内容可能不完整
-  let stopReason: string | undefined;
+  // 输出撞到 max_tokens 或写满上下文窗口时内容不完整，必须随 done 传给调用方
+  let truncated = false;
 
   const toolUseByIndex = new Map<number, { id: string }>();
 
@@ -310,7 +310,8 @@ export function parseAnthropicStream(
             break;
           }
           case "message_delta": {
-            if (typeof json.delta?.stop_reason === "string") stopReason = json.delta.stop_reason;
+            const stopReason = json.delta?.stop_reason;
+            if (stopReason === "max_tokens" || stopReason === "model_context_window_exceeded") truncated = true;
             // 消息结束，合并 message_start 的 input usage 和 message_delta 的 output usage
             if (json.usage) {
               doneSent = true;
@@ -322,7 +323,7 @@ export function parseAnthropicStream(
                   cacheCreationInputTokens: cachedUsage?.cacheCreationInputTokens,
                   cacheReadInputTokens: cachedUsage?.cacheReadInputTokens,
                 },
-                ...(stopReason === "max_tokens" ? { truncated: true } : {}),
+                ...(truncated ? { truncated: true } : {}),
               });
               return true;
             }
@@ -334,7 +335,7 @@ export function parseAnthropicStream(
             onEvent({
               type: "done",
               usage: cachedUsage ? { ...cachedUsage, outputTokens: 0 } : undefined,
-              ...(stopReason === "max_tokens" ? { truncated: true } : {}),
+              ...(truncated ? { truncated: true } : {}),
             });
             return true;
           }

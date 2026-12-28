@@ -377,6 +377,20 @@ describe("parseAnthropicStream", () => {
     expect(events.at(-1)).toMatchObject({ type: "done", truncated: true });
   });
 
+  it("上下文窗口写满（stop_reason=model_context_window_exceeded）时也应在 done 事件标记 truncated", async () => {
+    const reader = createMockReader([
+      'event: content_block_delta\ndata: {"delta":{"type":"text_delta","text":"<summary>partial"}}\n\n',
+      'event: message_delta\ndata: {"delta":{"stop_reason":"model_context_window_exceeded"},"usage":{"output_tokens":20}}\n\n',
+    ]);
+
+    const events: ChatStreamEvent[] = [];
+    const controller = new AbortController();
+
+    await parseAnthropicStream(reader, (e) => events.push(e), controller.signal);
+
+    expect(events.at(-1)).toMatchObject({ type: "done", truncated: true });
+  });
+
   it("message_stop 结束时应沿用 message_delta 记录的 stop_reason=max_tokens", async () => {
     const reader = createMockReader([
       'event: message_delta\ndata: {"delta":{"stop_reason":"max_tokens"}}\n\n',

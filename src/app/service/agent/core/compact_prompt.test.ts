@@ -32,6 +32,12 @@ describe("extractCompleteSummary", () => {
     );
   });
 
+  it("reports the output limit when a truncated response has no text at all", () => {
+    expect(() => extractCompleteSummary("", true)).toThrow(
+      "Compact summary was cut off by the output limit; conversation history was kept"
+    );
+  });
+
   it("rejects an empty summary", () => {
     expect(() => extractCompleteSummary("<summary></summary>", false)).toThrow(
       "Compact summary was empty; conversation history was kept"

@@ -62,12 +62,13 @@ export function extractSummary(content: string): string {
 
 /** 压缩摘要必须可用；被输出上限截断且未闭合 <summary> 时不能覆盖原历史。 */
 export function extractCompleteSummary(content: string, truncated: boolean): string {
+  // 先判断截断：额度全用在思考上时正文为空，报“空摘要”会掩盖真正原因
+  if (truncated && !/<summary>[\s\S]*?<\/summary>/.test(content)) {
+    throw new Error("Compact summary was cut off by the output limit; conversation history was kept");
+  }
   const summary = extractSummary(content);
   if (!summary) {
     throw new Error("Compact summary was empty; conversation history was kept");
-  }
-  if (truncated && !/<summary>[\s\S]*?<\/summary>/.test(content)) {
-    throw new Error("Compact summary was cut off by the output limit; conversation history was kept");
   }
   return summary;
 }
