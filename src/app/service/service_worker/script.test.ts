@@ -2110,6 +2110,78 @@ describe("ScriptService.openUpdatePageByUUID —— 打开单条更新详情", (
   });
 });
 
+describe("ScriptService.openBatchUpdatePage —— 批量更新页全局唯一 (#1878)", () => {
+  const originalChrome = globalThis.chrome;
+  let tabs: chrome.tabs.Tab[];
+  const activate = vi.fn(async (_id: number, _props: chrome.tabs.UpdateProperties) => ({}));
+
+  beforeEach(() => {
+    tabs = [];
+    activate.mockClear();
+    h.openInCurrentTab.mockReset();
+    h.openInCurrentTab.mockImplementation(async (url: string) => {
+      // 真实浏览器里标签页要过一会儿才建好，期间 tabs.query 查不到它
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const tab = { id: tabs.length + 1, windowId: 1, url } as chrome.tabs.Tab;
+      tabs.push(tab);
+      return tab;
+    });
+    vi.stubGlobal("chrome", {
+      ...originalChrome,
+      tabs: { ...originalChrome.tabs, query: async () => [...tabs], update: activate },
+      windows: { update: vi.fn(async () => ({})) },
+    });
+  });
+
+  afterEach(() => {
+    vi.stubGlobal("chrome", originalChrome);
+    h.openInCurrentTab.mockReset();
+  });
+
+  it("多个网站同时触发时只打开一个更新页", async () => {
+    const { service } = buildService();
+
+    await Promise.all(
+      ["a.com", "b.com", "c.com"].map((site) => service.openBatchUpdatePage({ q: `site=${site}`, dontCheckNow: true }))
+    );
+
+    expect(tabs.map((tab) => tab.url)).toEqual([chrome.runtime.getURL("/src/batchupdate.html?site=a.com")]);
+  });
+
+  it("更新页关闭后再次触发应重新打开", async () => {
+    const { service } = buildService();
+    await service.openBatchUpdatePage({ q: "", dontCheckNow: true });
+    tabs = [];
+
+    await service.openBatchUpdatePage({ q: "", dontCheckNow: true });
+
+    expect(tabs).toHaveLength(1);
+  });
+
+  it("打开失败后再次触发应重试", async () => {
+    const { service } = buildService();
+    h.openInCurrentTab.mockRejectedValueOnce(new Error("tabs.create failed"));
+    await expect(service.openBatchUpdatePage({ q: "", dontCheckNow: true })).rejects.toThrow("tabs.create failed");
+
+    await service.openBatchUpdatePage({ q: "", dontCheckNow: true });
+
+    expect(tabs).toHaveLength(1);
+  });
+
+  it("与自动弹出同时发生的手动检查仍应执行检查", async () => {
+    const { service } = buildService();
+    const check = vi.spyOn(service, "checkScriptUpdate").mockResolvedValue({ ok: false });
+
+    await Promise.all([
+      service.openBatchUpdatePage({ q: "site=a.com", dontCheckNow: true }),
+      service.openBatchUpdatePage({ q: "", dontCheckNow: false }),
+    ]);
+
+    expect(tabs).toHaveLength(1);
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("ScriptService.batchUpdateListAction —— 忽略更新", () => {
   const saveIgnoreTarget = (scriptDAO: ScriptDAO) =>
     scriptDAO.save(

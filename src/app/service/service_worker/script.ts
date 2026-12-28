@@ -1239,8 +1239,22 @@ export class ScriptService {
     }
   }
 
+  private openingBatchUpdatePage: Promise<void> | null = null;
+
   async openBatchUpdatePage(opts: TOpenBatchUpdatePageOption) {
     const { q, dontCheckNow } = opts;
+    // 标签页建好之前 tabs.query 查不到它，同时进来的调用必须共用这一次打开，否则会各开一个更新页
+    this.openingBatchUpdatePage ??= this.focusOrCreateBatchUpdatePage(q).finally(() => {
+      this.openingBatchUpdatePage = null;
+    });
+    await this.openingBatchUpdatePage;
+    if (!dontCheckNow) {
+      await this.checkScriptUpdate({ checkType: "user", noUpdateCheck: 10 * 60 * 1000 });
+    }
+    return true;
+  }
+
+  private async focusOrCreateBatchUpdatePage(q: string) {
     const p = q ? `?${q}` : "";
     const pageUrl = chrome.runtime.getURL(`/src/batchupdate.html${p}`);
     const pageBaseUrl = chrome.runtime.getURL("/src/batchupdate.html");
@@ -1254,10 +1268,6 @@ export class ScriptService {
     } else {
       await openInCurrentTab(pageUrl);
     }
-    if (!dontCheckNow) {
-      await this.checkScriptUpdate({ checkType: "user", noUpdateCheck: 10 * 60 * 1000 });
-    }
-    return true;
   }
 
   shouldIgnoreUpdate(script: Script, newMeta: Partial<Record<string, string[]>> | null) {
