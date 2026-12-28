@@ -7,7 +7,7 @@ import { SCRIPT_RUN_STATUS_COMPLETE, SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_NORMAL } 
 import { ValueDAO, type Value } from "@App/app/repo/value";
 import { MockMessage } from "@Packages/message/mock_message";
 import { Server } from "@Packages/message/server";
-import EventEmitter from "@Packages/message/event_emitter";
+import EventEmitter from "eventemitter3";
 import { MessageQueue } from "@Packages/message/message_queue";
 import type { ValueUpdateSender } from "../content/types";
 import { getStorageName } from "@App/pkg/utils/utils";
@@ -25,7 +25,7 @@ beforeEach(() => createMockOPFS());
 
 const createService = () => {
   const service = new ValueService(
-    new Server("test", new MockMessage(new EventEmitter())).group("value"),
+    new Server("test", new MockMessage(new EventEmitter<string, any>())).group("value"),
     new MessageQueue()
   );
   service.pushValueUpdate = vi.fn(async () => {});
@@ -337,7 +337,7 @@ describe("ValueService —— 共享 storagename 的回收站感知", () => {
   });
 
   it("彻底删除某脚本时,若共用同一 storagename 的脚本尚在回收站,则不得删除共享 value", async () => {
-    const eventEmitter = new EventEmitter();
+    const eventEmitter = new EventEmitter<string, any>();
     const server = new Server("test", new MockMessage(eventEmitter));
     const mq = new MessageQueue();
     const service = new ValueService(server.group("value"), mq);
@@ -384,7 +384,7 @@ describe("ValueService —— 共享 storagename 的回收站感知", () => {
   });
 
   it("两张表都没有脚本使用该 storagename 时才删除 value", async () => {
-    const eventEmitter = new EventEmitter();
+    const eventEmitter = new EventEmitter<string, any>();
     const server = new Server("test", new MockMessage(eventEmitter));
     const mq = new MessageQueue();
     const service = new ValueService(server.group("value"), mq);
@@ -410,7 +410,7 @@ describe("ValueService —— 共享 storagename 的回收站感知", () => {
 describe("ValueService —— UserConfig 默认值", () => {
   it("读取脚本值后写入其他 key，默认值不落库，脚本更新默认值后立即生效", async () => {
     const service = new ValueService(
-      new Server("test", new MockMessage(new EventEmitter())).group("value"),
+      new Server("test", new MockMessage(new EventEmitter<string, any>())).group("value"),
       new MessageQueue()
     );
     service.pushValueUpdate = vi.fn();

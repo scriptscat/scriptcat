@@ -86,7 +86,6 @@ export class BgExecScriptWarp extends ExecScript {
     super(scriptRes, {
       envPrefix: "offscreen",
       message: message,
-      contentMsg: message,
       code: scriptRes.code,
       envInfo,
       globalInjection: thisContext,

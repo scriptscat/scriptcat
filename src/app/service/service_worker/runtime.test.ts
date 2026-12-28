@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { initTestEnv } from "@Tests/utils";
 import chromeMock from "@Packages/chrome-extension-mock";
 import { RuntimeService } from "./runtime";
@@ -27,6 +28,7 @@ import { encodeRValue } from "@App/pkg/utils/message_value";
 import { trimScriptInfo } from "@App/app/service/content/utils";
 import type { SCMetadata } from "@App/app/repo/metadata";
 import { ensureBridgeKeys, readBridgeKeys } from "@Packages/message/bridge_key";
+import { deliveryEvents } from "../content/utils";
 import { PAGE_SCRIPT_LAUNCHER, SCRIPT_REGISTRAR } from "./runtime.consts";
 import { startRegistrationId } from "./utils";
 
@@ -770,10 +772,23 @@ const _pageScriptOf = (registeredCode: string) => {
   return { key, code };
 };
 
+// 执行直接注册在页面环境的代码（Firefox），返回它交给 content.js 的函数
+const _deliveredFrom = (code: string, notice: string) => {
+  const dispatchEvent = vi.fn();
+  new Function("performance", code)({ addEventListener() {}, dispatchEvent });
+  expect(dispatchEvent).toHaveBeenCalledOnce();
+  const event = dispatchEvent.mock.calls[0][0] as CustomEvent;
+  expect(event.type).toBe(deliveryEvents(notice).deliver);
+  return event.detail;
+};
+
 // 执行注册给浏览器的脚本代码，返回它登记时传入的参数
 const _registrationOf = (code: string) => {
   const registrar = vi.fn();
-  new Function("window", code)({ [SCRIPT_REGISTRAR]: registrar });
+  // 页面脚本的代码求值得到一个函数，由 content.js 以登记函数调用
+  if (code.startsWith("((key") && code.trimEnd().endsWith(")"))
+    new Function("register", `(${code})(register)`)(registrar);
+  else new Function("window", code)({ [SCRIPT_REGISTRAR]: registrar });
   expect(registrar).toHaveBeenCalledOnce();
   const [key, flag, func, earlyScriptInfo] = registrar.mock.calls[0];
   return { key, flag, func, earlyScriptInfo };
@@ -1661,7 +1676,7 @@ describe("MQ 事件处理效果（enableScripts / deleteScripts / sortedScripts�
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe("restoreJSCodeFromCompiledResource 还原代码时的生效 metadata", () => {
-  const bridgeKeys = { main: "main-key", user: "user-key" };
+  const bridgeKeys = { main: "main-key", user: "user-key", notice: "notice" };
 
   // 设置面板改运行时机只写 selfMetadata，脚本自带 metadata 原封不动；
   // 还原路径若只看自带 metadata，重新注册后用户覆写就会静默失效（#1649）。
@@ -2012,14 +2027,19 @@ describe("registerUserscripts 写入消息桥密钥", () => {
   // 注册代码里的脚本体换成探针，执行后得到它上报的内容；inject.js 的代码由 content.js 携带
   const run = (code: string) => {
     const report = vi.fn();
-    new Function("report", code)(report);
+    new Function("report", "createError", code)(report, () => runInNewContext("Error"));
     return { code, seen: report.mock.calls[0][0] };
   };
+  // inject.js 的代码是启动函数，见 compilePageRuntime。它会锁死 Error.prepareStackTrace，因此改用另一个环境的 Error
+  const startIn = `const otherError = createError(); const page = new Proxy(window, {
+    get: (target, name) => (name === "Error" ? otherError : Reflect.get(target, name)),
+  });`;
+  const runPageRuntime = (code: string) => run(`${startIn} (${code})(page, page, "given-key");`);
   const reportedByRuntimes = async () => {
     const [script] = await chrome.userScripts.getScripts({ ids: ["scriptcat-content"] });
     expect(script.world).toBe("USER_SCRIPT");
     const content = run(script.js![0].code!);
-    return { content, inject: run(content.seen.pageRuntime) };
+    return { content, inject: runPageRuntime(content.seen.pageRuntime) };
   };
 
   beforeEach(async () => {
@@ -2028,6 +2048,7 @@ describe("registerUserscripts 写入消息桥密钥", () => {
     const probe = `report({
       main: typeof MainBridgeKey === "undefined" ? undefined : MainBridgeKey,
       user: typeof UserBridgeKey === "undefined" ? undefined : UserBridgeKey,
+      notice: typeof NoticeName === "undefined" ? undefined : NoticeName,
       pageRuntime: typeof PageRuntimeCode === "undefined" ? undefined : PageRuntimeCode,
     });`;
     runtime.injectJsCodePromise = Promise.resolve(probe);
@@ -2049,42 +2070,27 @@ describe("registerUserscripts 写入消息桥密钥", () => {
     chromeMock.extension.inIncognitoContext = false;
   });
 
-  it("inject.js 只拿到 MAIN 密钥，content.js 两把都有，且与存储一致", async () => {
+  it("inject.js 的代码里没有密钥，只有调用者给它的；content.js 都有，且与存储一致", async () => {
     await runtime.registerUserscripts();
 
     const keys = await readBridgeKeys();
     const { inject, content } = await reportedByRuntimes();
     expect(keys).toBeDefined();
-    expect(inject.seen).toEqual({ main: keys!.main, user: undefined, pageRuntime: undefined });
+    expect(inject.seen).toEqual({
+      main: "given-key",
+      user: undefined,
+      notice: undefined,
+      pageRuntime: undefined,
+    });
+    expect(inject.code).not.toContain(keys!.main);
     expect(inject.code).not.toContain(keys!.user);
     expect(content.seen).toMatchObject(keys!);
     expect(await chrome.userScripts.getScripts({ ids: ["scriptcat-inject"] })).toEqual([]);
   });
 
-  it("inject.js 使用内置对象的副本，页面随后的改写影响不到；content.js 使用原生对象", async () => {
-    const probe =
-      "report({ Object, Map, pageRuntime: typeof PageRuntimeCode === 'undefined' ? undefined : PageRuntimeCode });";
-    runtime.injectJsCodePromise = Promise.resolve(probe);
-    runtime.contentJsCodePromise = Promise.resolve(probe);
-    await runtime.registerUserscripts();
-
-    const reported = await reportedByRuntimes();
-    const inject = reported.inject.seen;
-    const content = reported.content.seen;
-    const keys = vi.spyOn(Object, "keys");
-    const set = vi.spyOn(Map.prototype, "set");
-    const ownKeys = inject.Object.keys({ a: 1 });
-    const value = new inject.Map().set("k", "v").get("k");
-    const calls = [...keys.mock.calls, ...set.mock.calls];
-    vi.restoreAllMocks();
-
-    expect(ownKeys).toEqual(["a"]);
-    expect(value).toBe("v");
-    expect(calls).toEqual([]);
-    expect(content).toMatchObject({ Object, Map });
-  });
-
-  it("Firefox 把 inject.js 单独注册在页面环境，content.js 不再携带", async () => {
+  it("Firefox 的 inject.js 单独注册在 content.js 之后，只把启动函数交给 content.js，其中没有密钥", async () => {
+    runtime.injectJsCodePromise = Promise.resolve("report(MainBridgeKey);");
+    runtime.contentJsCodePromise = Promise.resolve("report(PageRuntimeCode);");
     Object.defineProperty(globalThis, "mozInnerScreenX", { value: 0, configurable: true });
     try {
       await runtime.registerUserscripts();
@@ -2092,10 +2098,19 @@ describe("registerUserscripts 写入消息桥密钥", () => {
       Reflect.deleteProperty(globalThis, "mozInnerScreenX");
     }
 
-    const [inject, content] = await chrome.userScripts.getScripts({ ids: ["scriptcat-inject", "scriptcat-content"] });
+    const runtimeIds = ["scriptcat-content", "scriptcat-inject"];
+    const [content, inject] = await chrome.userScripts.getScripts({ ids: runtimeIds });
+    const registered = (await chrome.userScripts.getScripts()).map(({ id }) => id);
+    expect(registered.filter((id) => runtimeIds.includes(id))).toEqual(runtimeIds);
+    expect([...runtimeIds].sort()).toEqual(runtimeIds); // Firefox 重启后按 ID 的字典序执行
+
     expect(inject.world).toBe("MAIN");
-    expect(run(inject.js![0].code!).seen).toMatchObject({ main: (await readBridgeKeys())!.main, user: undefined });
-    expect(run(content.js![0].code!).seen.pageRuntime).toBe("");
+    const code = inject.js![0].code!;
+    const keys = (await readBridgeKeys())!;
+    expect(code).not.toContain(keys.main);
+    expect(code).not.toContain(keys.user);
+    // content.js 据此核对收到的函数
+    expect(String(_deliveredFrom(code, keys.notice))).toBe(run(content.js![0].code!).seen);
   });
 
   it("隐身 Service Worker 在密钥生成前不触碰共用的注册表", async () => {
@@ -2182,6 +2197,32 @@ describe("registerUserscripts 写入消息桥密钥", () => {
       await expectRegisteredWithOwnKey();
     });
 
+    it("Firefox 的页面脚本直接注册在页面环境，交出的函数里没有密钥与脚本代码", async () => {
+      Object.defineProperty(globalThis, "mozInnerScreenX", { value: 0, configurable: true });
+      const { main, notice } = await ensureBridgeKeys().then((keys) => keys!);
+      try {
+        // 依次为首次编译与从 CompiledResource 还原
+        for (let i = 0; i < 2; i++) {
+          await runtime.unregisterUserscripts();
+          await runtime.registerUserscripts();
+          for (const { script, key } of scripts) {
+            const [{ world, js }] = await chrome.userScripts.getScripts({ ids: [script.uuid] });
+            expect(world).toBe(key === "main" ? "MAIN" : "USER_SCRIPT");
+            if (key !== "main") continue;
+            const courier = _deliveredFrom(js![0].code!, notice);
+            const register = vi.fn();
+            courier("guess", register);
+            expect(register).not.toHaveBeenCalled();
+            expect(String(courier)).not.toContain(main);
+            courier(main, register);
+            expect(register.mock.calls[0].slice(0, 3)).toEqual([main, `#-${script.uuid}`, expect.any(Function)]);
+          }
+        }
+      } finally {
+        Reflect.deleteProperty(globalThis, "mozInnerScreenX");
+      }
+    });
+
     describe("页面运行时的启动注册", () => {
       const startOf = async (uuid: string) =>
         (await chrome.userScripts.getScripts({ ids: [startRegistrationId(uuid)] }))[0];
@@ -2212,10 +2253,22 @@ describe("registerUserscripts 写入消息桥密钥", () => {
         expect(_pageScriptOf(start.js![0].code!)).toEqual({ key: (await readBridgeKeys())!.user, code: "" });
       });
 
-      it("@unwrap 脚本的 @require-css 由运行时应用，同样请求启动", async () => {
-        const { uuid } = setMetadata({ unwrap: [""] });
+      it.each([
+        ["@unwrap 脚本由浏览器直接执行", { unwrap: [""] }],
+        ["@run-at document-start 的脚本自己就会启动运行时", { "run-at": ["document-start"] }],
+      ])("%s，不另行请求启动", async (_, metadata) => {
+        const { uuid } = setMetadata(metadata);
         await runtime.registerUserscripts();
 
+        expect(await chrome.userScripts.getScripts({ ids: [uuid] })).toHaveLength(1);
+        expect(await startOf(uuid)).toBeUndefined();
+      });
+
+      it("代码随 pageLoad 下发的脚本没有自己的注册，document-start 的也要请求启动", async () => {
+        const { uuid } = setMetadata({ match: undefined, include: ["/example/"], "run-at": ["document-start"] });
+        await runtime.updateResourceOnScriptChange(scripts[0].script);
+
+        expect(await chrome.userScripts.getScripts({ ids: [uuid] })).toEqual([]);
         expect(await startOf(uuid)).toBeDefined();
       });
 
@@ -2235,7 +2288,8 @@ describe("registerUserscripts 写入消息桥密钥", () => {
         expect(await chrome.userScripts.getScripts()).toEqual([]);
       });
 
-      it("Firefox 的 inject.js 单独注册，不需要请求启动", async () => {
+      it("Firefox 的脚本直接注册在页面环境，document-start 的也要请求启动", async () => {
+        const { uuid } = setMetadata({ "run-at": ["document-start"] });
         Object.defineProperty(globalThis, "mozInnerScreenX", { value: 0, configurable: true });
         try {
           await runtime.registerUserscripts();
@@ -2243,7 +2297,9 @@ describe("registerUserscripts 写入消息桥密钥", () => {
           Reflect.deleteProperty(globalThis, "mozInnerScreenX");
         }
 
-        for (const { script } of scripts) expect(await startOf(script.uuid)).toBeUndefined();
+        const [script] = await chrome.userScripts.getScripts({ ids: [uuid] });
+        expect(script.world).toBe("MAIN");
+        expect(await startOf(uuid)).toMatchObject({ matches: match, runAt: "document_start", world: "USER_SCRIPT" });
       });
     });
 
@@ -2262,7 +2318,7 @@ describe("registerUserscripts 写入消息桥密钥", () => {
       let readKeys!: () => void;
       const reading = new Promise<void>((resolve) => (readKeys = resolve));
       vi.spyOn(chrome.storage.local, "get").mockImplementation(() =>
-        reading.then(() => ({ bridge_keys: { main: "main-key", user: "user-key" } }))
+        reading.then(() => ({ bridge_keys: { main: "main-key", user: "user-key", notice: "notice" } }))
       );
 
       const updated = runtime.updateResourceOnScriptChange(scripts[0].script);

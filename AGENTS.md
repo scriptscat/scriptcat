@@ -224,19 +224,20 @@ adding a subsystem. This section is orientation, not an implementation manual.
 
 ```text
 Service Worker (src/service_worker.ts)
-  ├── ExtensionMessage ──────────────→ Content Script (src/content.ts)
-  │                                        └── CustomEventMessage ──→ Inject Script (src/inject.ts)
+  ├── ExtensionMessage ──────────────→ Scripting relay (src/scripting.ts)
+  │                                        └── CustomEventMessage ──→ Content Script (src/content.ts)
+  │                                                                      └── SyncChannel ──→ Inject Script (src/inject.ts)
   └── ServiceWorkerMessageSend ──────→ Offscreen (src/offscreen.ts)   (Chrome; Firefox uses EventPageOffscreenManager)
                                            └── WindowMessage ──→ Sandbox (src/sandbox.ts)
 ```
 
 > SW → Offscreen uses `ServiceWorkerMessageSend` (`clients.matchAll()` + `postMessage`) on Chrome and
-> `EventPageOffscreenManager` on Firefox MV3; Offscreen replies to SW over `ExtensionMessage`. `WindowMessage`
-> is the Offscreen ↔ Sandbox channel.
+> `EventPageOffscreenManager` on Firefox MV3; Offscreen reaches the SW over
+> `ServiceWorkerClientMessage`. `WindowMessage` is the Offscreen ↔ Sandbox channel.
 
 - **Service Worker** — central hub for script CRUD, Chrome APIs, permission verification, resource caching, and message routing.
-- **Content** — bridges SW and inject script.
-- **Inject** — runs in page context with `unsafeWindow`.
+- **Content** — runs the GM API for page scripts, out of the page's reach; `src/scripting.ts` relays it to the SW.
+- **Inject** — thin layer in the page context that runs page scripts and forwards their GM calls to Content.
 - **Offscreen** — DOM-capable background environment for background/scheduled scripts.
 - **Sandbox** — isolated execution via `with(arguments[0])`; cron scheduling.
 
@@ -245,9 +246,10 @@ Sandbox.
 
 ### Message Passing (`packages/message/`)
 
-`ExtensionMessage` (chrome.runtime — SW ↔ Content / Inject / Offscreen), `WindowMessage` (postMessage — Offscreen ↔
+`ExtensionMessage` (chrome.runtime — SW ↔ Scripting / UI pages), `WindowMessage` (postMessage — Offscreen ↔
 Sandbox), `ServiceWorkerMessageSend` (`clients.matchAll()` + `postMessage` — SW → Offscreen on Chrome),
-`CustomEventMessage` (CustomEvent — Content ↔ Inject), and `MessageQueue` (cross-context broadcast).
+`CustomEventMessage` (CustomEvent — Scripting ↔ Content), `SyncChannel` + `RemotePeer` (CustomEvent — Content ↔
+Inject), and `MessageQueue` (cross-context broadcast).
 
 ### Service & Data Layers
 

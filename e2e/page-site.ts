@@ -8,7 +8,7 @@ export { expect };
 
 type Site = {
   origin: string;
-  /** 设置某路径的页面正文 */
+  /** 设置某路径的页面正文；.json 路径为完整的响应内容 */
   pages: Map<string, string>;
   /** 收到的全部请求 */
   requests: IncomingMessage[];
@@ -32,6 +32,20 @@ export const test = base.extend<{ site: Site }>({
         // 先只发响应头：浏览器会提交新文档，但在收到正文前不建立文档内容，也不运行脚本
         held.push(res);
         res.flushHeaders();
+      } else if (url.pathname === "/echo.json") {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.end(
+            JSON.stringify({
+              context: req.headers.context ?? null,
+              body: Buffer.concat(chunks).toString("utf8"),
+            })
+          );
+        });
+      } else if (url.pathname.endsWith(".json")) {
+        res.end(pages.get(url.pathname));
       } else {
         res.end(html);
       }

@@ -3,18 +3,15 @@ export const DefinedFlags = {
   inboundFlag: ".ib",
   // Client: 发送至 inbound (content / page -> scripting)
   outboundFlag: ".ob",
-  // 环境加载完成事件
-  envLoadComplete: ".elc",
   // 使用CustomEvent来进行通讯
   domEvent: ".dom",
 } as const;
 
-// 正式版与测试版可能同时安装并共用页面，页面上固定的名称须带扩展 ID 以免互相占用。
-// inject.js / content.js 读不到 chrome.runtime.id，由注册代码传入 ExtensionId
-const extensionId = typeof ExtensionId === "string" ? ExtensionId : globalThis.chrome?.runtime?.id;
+// 以下是 USER_SCRIPT 环境的 window 上的入口。网页与其他扩展看不到它们；页面的 window 上不能有名称固定的成员，否则网页
+// 能借此探测脚本猫是否存在
 
-// 页面 window 上的脚本登记入口，注册代码经此把脚本函数交给 inject.js / content.js
-export const SCRIPT_REGISTRAR = `#scriptcat-${extensionId}`;
+// 注册代码经此把本环境的脚本函数交给 content.js
+export const SCRIPT_REGISTRAR = "#scriptcat-script";
 
-// USER_SCRIPT 环境的 window 上的入口，注册代码经此把页面环境的脚本交给 content.js 执行
+// 注册代码经此把页面环境的脚本交给 content.js 执行
 export const PAGE_SCRIPT_LAUNCHER = "#scriptcat-page";

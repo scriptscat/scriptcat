@@ -1,6 +1,9 @@
 import { describe, expect, it, beforeEach, vi, afterEach } from "vitest";
 import { GetSenderType, SenderConnect, SenderRuntime, Server, type IGetSender } from "./server";
 import { CustomEventMessage } from "./custom_event_message";
+import EventEmitter from "eventemitter3";
+import { ExtensionMessageConnect } from "./extension_message";
+import { WindowMessageConnect } from "./window_message";
 import type { MessageConnect, RuntimeMessageSender } from "./types";
 import { uuidv4 } from "@App/pkg/utils/uuid";
 
@@ -583,6 +586,29 @@ describe("Server", () => {
 
       expect(mockHandler).toHaveBeenCalledWith({ param: "value-connect" }, expect.any(SenderConnect));
       expect(capturedConnection!).toBeDefined();
+    });
+
+    it("只有扩展连接能取得来源标签页", () => {
+      const senders: IGetSender[] = [];
+      server.on("on-port", (_params, sender) => {
+        senders.push(sender);
+      });
+      const event = { addListener: vi.fn(), removeListener: vi.fn() };
+      const port = {
+        onMessage: event,
+        onDisconnect: event,
+        sender: { tab: { id: 7, windowId: 3 }, frameId: 2, documentId: "doc" },
+      } as unknown as chrome.runtime.Port;
+      const windowConnect = new WindowMessageConnect("id", new EventEmitter<string, any>(), { postMessage: vi.fn() });
+
+      (server as any).connectHandle("on-port", undefined, new ExtensionMessageConnect(port));
+      (server as any).connectHandle("on-port", undefined, windowConnect);
+
+      expect(senders[0].isType(GetSenderType.EXTCONNECT)).toBe(true);
+      expect(senders[0].getSender()).toBe(port.sender);
+      expect(senders[0].getExtMessageSender()).toEqual({ windowId: 3, tabId: 7, frameId: 2, documentId: "doc" });
+      expect(senders[1].isType(GetSenderType.EXTCONNECT)).toBe(false);
+      expect(senders[1].getExtMessageSender().tabId).toBe(-1);
     });
 
     it("应该能够通过连接发送消息", async () => {

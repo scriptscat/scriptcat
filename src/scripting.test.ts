@@ -28,29 +28,26 @@ describe("scripting.js 启动", () => {
     vi.restoreAllMocks();
   });
 
-  it("以存储中的两把密钥分别与 inject 和 content 建立通道", async () => {
+  it("只以 USER_SCRIPT 密钥建立两个环境的通道，持有 MAIN 密钥的一方无法直接与它通信", async () => {
     const keys = await ensureBridgeKeys();
     const { CustomEventMessage } = await startScripting();
 
-    await vi.waitFor(() => expect(new CustomEventMessage(keys!.main, false, "it").readyWrap.isReady).toBe(true));
+    await vi.waitFor(() => expect(new CustomEventMessage(keys!.user, false, "it").readyWrap.isReady).toBe(true));
     expect(new CustomEventMessage(keys!.user, false, "ct").readyWrap.isReady).toBe(true);
+    expect(new CustomEventMessage(keys!.main, false, "it").readyWrap.isReady).toBe(false);
     expect(new CustomEventMessage(keys!.main, false, "ct").readyWrap.isReady).toBe(false);
-    expect(new CustomEventMessage(keys!.user, false, "it").readyWrap.isReady).toBe(false);
   });
 
-  it.each([
-    [true, [true, true]],
-    [false, [false, false]],
-  ])(
-    "inIncognitoContext 为 %s 时，读取密钥之前即可应答是否隐身，每个环境只应答一次",
-    async (inIncognitoContext, expected) => {
+  it.each([true, false])(
+    "inIncognitoContext 为 %s 时，读取密钥之前即可应答是否隐身，且只应答一次",
+    async (inIncognitoContext) => {
       vi.spyOn(chrome.storage.local, "get").mockImplementation(() => new Promise(() => {}));
       vi.spyOn(chrome.extension, "inIncognitoContext", "get").mockReturnValue(inIncognitoContext);
       await startScripting();
 
       const { queryIncognito } = await import("@Packages/message/incognito_query.js");
-      expect([queryIncognito("it"), queryIncognito("ct")]).toEqual(expected);
-      expect([queryIncognito("it"), queryIncognito("ct")]).toEqual([false, false]);
+      expect(queryIncognito()).toBe(inIncognitoContext);
+      expect(queryIncognito()).toBe(false);
     }
   );
 

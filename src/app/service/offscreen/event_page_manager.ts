@@ -8,15 +8,15 @@ import type {
   TMessage,
 } from "@Packages/message/types";
 import { WindowMessage } from "@Packages/message/window_message";
-import EventEmitter from "@Packages/message/event_emitter";
+import EventEmitter from "eventemitter3";
 import { type IMessageQueue } from "@Packages/message/message_queue";
 import { ServiceWorkerClient } from "../service_worker/client";
 import { BackgroundEnvManagerBase } from "./base";
 
 class InProcessMessageConnect implements MessageConnect {
-  private messages = new EventEmitter();
+  private messages = new EventEmitter<string, any>();
 
-  private disconnects = new EventEmitter();
+  private disconnects = new EventEmitter<string, any>();
 
   private disconnected = false;
 
@@ -54,7 +54,7 @@ class InProcessMessageConnect implements MessageConnect {
 // EventEmitter 实现进程内的 Message / MessageSend。service_worker.ts 用它承载 offscreen → SW；
 // EventPageOffscreenManager 内部的实例承载 SW → offscreen。
 export class InProcessMessage implements Message, MessageSend {
-  private events = new EventEmitter();
+  private events = new EventEmitter<string, any>();
 
   connect(data: TMessage): Promise<MessageConnect> {
     const client = new InProcessMessageConnect();

@@ -4,6 +4,7 @@ import { SELF_METADATA_ONLY_RUN_ON_URL } from "@App/app/repo/metadata";
 import { getMetadataStr, getTab, getUserConfigStr, isFirefox } from "@App/pkg/utils/utils";
 import type { ScriptMatchInfo } from "./types";
 import {
+  type ScriptRegistration,
   compileInjectScript,
   compilePageScript,
   compilePreInjectScript,
@@ -196,10 +197,11 @@ export function compileInjectionCode(
   scriptRes: ScriptRunResource,
   scriptCode: string,
   scriptUrlPatterns: URLRuleEntry[],
-  bridgeKey: string
+  keys: BridgeKeys
 ): string {
   // 注意！ restoreJSCodeFromCompiledResource 跟 compileInjectionCode 的处理是不同的！
   let scriptInjectCode;
+  const registration = getScriptRegistration(scriptRes.metadata, keys);
   if (isScriptletUnwrap(scriptRes.metadata)) {
     scriptInjectCode = compileScriptletCode(scriptRes, scriptCode, scriptUrlPatterns);
   } else {
@@ -208,40 +210,52 @@ export function compileInjectionCode(
       scriptInjectCode = compilePreInjectScript(
         parseScriptLoadInfo(scriptRes, scriptUrlPatterns),
         scriptCode,
-        bridgeKey
+        registration
       );
     } else {
-      scriptInjectCode = compileInjectScript(scriptRes, scriptCode, bridgeKey);
+      scriptInjectCode = compileInjectScript(scriptRes, scriptCode, registration);
     }
   }
   return scriptInjectCode;
 }
 
-// 页面环境的脚本是否由 content.js 放进页面（见 compilePageScript）。例外直接注册在页面环境：unwrap 脚本不经运行时；
-// Firefox 的 USER_SCRIPT world 插入的 <script> 仍受页面 CSP 限制
-const isLaunchedByContent = (metadata: SCMetadata) =>
-  !isInjectIntoContent(metadata) && !isScriptletUnwrap(metadata) && !isFirefox();
+// 由 inject.js 运行的脚本。unwrap 脚本由浏览器直接执行，不经运行时
+const usesPageRuntime = (metadata: SCMetadata) => !isInjectIntoContent(metadata) && !isScriptletUnwrap(metadata);
+
+// 页面环境的脚本由 content.js 放进页面（见 compilePageScript）
+const isLaunchedByContent = (metadata: SCMetadata) => usesPageRuntime(metadata) && !isFirefox();
+
+/** 页面环境的代码不得出现 USER_SCRIPT 的密钥 */
+export const getScriptRegistration = (metadata: SCMetadata, keys: BridgeKeys): ScriptRegistration => ({
+  via: !usesPageRuntime(metadata) ? "entry" : isFirefox() ? "delivery" : "launch",
+  key: isInjectIntoContent(metadata) ? keys.user : keys.main,
+  notice: keys.notice,
+});
 
 // 把在脚本目标环境执行的代码转为注册代码
 export const toRegisteredCode = (metadata: SCMetadata, code: string, keys: BridgeKeys): string =>
-  isLaunchedByContent(metadata) ? compilePageScript(code, keys.user) : code;
+  isLaunchedByContent(metadata) ? compilePageScript(code, keys) : code;
 
 export const startRegistrationId = (uuid: string) => `scriptcat-start-${uuid}`;
 
 /**
  * 页面环境的脚本附带的注册：在脚本自己的范围内，于 document_start 通知 content.js 启动页面运行时（见 PageLauncher）。
- * 随 pageLoad 下发代码的脚本也需要；unwrap 脚本的 @require-css 由运行时应用，同样需要
+ * 自己就在 document_start 交给 content.js 的脚本不需要；代码随 pageLoad 下发的脚本没有自己的注册，总是需要；
+ * Firefox 的脚本直接注册在页面环境，要等 content.js 开始接收（见 PageReceiver），也总是需要
  */
 export const getStartRegistration = (
   metadata: SCMetadata,
   registerScript: chrome.userScripts.RegisteredUserScript,
+  deliverOnPageLoad: boolean | undefined,
   keys: BridgeKeys
 ): chrome.userScripts.RegisteredUserScript | undefined => {
-  if (isInjectIntoContent(metadata) || isFirefox()) return undefined;
+  if (!usesPageRuntime(metadata)) return undefined;
+  const startsByItself = isLaunchedByContent(metadata) && !deliverOnPageLoad;
+  if (startsByItself && registerScript.runAt === "document_start") return undefined;
   return {
     ...registerScript,
     id: startRegistrationId(registerScript.id),
-    js: [{ code: compilePageScript("", keys.user) }],
+    js: [{ code: compilePageScript("", keys) }],
     runAt: "document_start",
     world: "USER_SCRIPT",
   };

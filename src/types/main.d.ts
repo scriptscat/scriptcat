@@ -48,13 +48,16 @@ interface Window {
 
 declare const UserAgentData: typeof GM_info.userAgentData | undefined;
 
-// 注册 inject.js / content.js 时写入的扩展 ID，其他环境没有
-declare const ExtensionId: string | undefined;
 // 注册 inject.js / content.js 时写入的消息桥密钥；UserBridgeKey 只提供给 content.js
 declare const MainBridgeKey: string;
 declare const UserBridgeKey: string;
-// inject.js 的完整代码，由 content.js 放进页面执行；Firefox 单独注册 inject.js，此处为空
+// 注册 content.js 时写入的公开事件的名称，见 BridgeKeys
+declare const NoticeName: string;
+// inject.js 的启动函数的源码，由 content.js 放进页面执行；Firefox 单独注册 inject.js，content.js 据此核对
 declare const PageRuntimeCode: string;
+
+// Firefox 专有，只用来判断浏览器
+declare const exportFunction: unknown;
 
 // 可以让content与inject环境交换携带dom的对象
 declare let cloneInto: ((obj: object, targetScope: object, options?: object) => object) | undefined;
@@ -95,7 +98,8 @@ declare namespace GMSend {
   interface XHRFormDataFile {
     type: "file";
     key: string;
-    val: string;
+    /** blob 地址，或 Blob 本身（Firefox），见 toBlobRef */
+    val: string | Blob;
     mimeType: string;
     filename: string;
     lastModified: number;

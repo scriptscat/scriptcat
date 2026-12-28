@@ -46,6 +46,7 @@
     "dexie": "^4.0.10",
     "dompurify": "^3.4.16",
     "eslint-linter-browserify": "9.26.0",
+    "eventemitter3": "^5.0.1",
     "fast-xml-parser": "^5.11.1",
     "highlight.js": "^11.11.1",
     "i18next": "^26.0.3",

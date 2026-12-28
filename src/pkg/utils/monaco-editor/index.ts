@@ -1,5 +1,5 @@
 import { systemConfig } from "@App/pages/store/global";
-import EventEmitter from "@Packages/message/event_emitter";
+import EventEmitter from "eventemitter3";
 import { editor, languages, MarkerSeverity } from "monaco-editor";
 import { findGlobalInsertionInfo, updateGlobalCommentLine } from "./utils";
 import type { EditorLangCode, EditorLangEntry } from "./langs";
@@ -23,7 +23,7 @@ import {
 import { resolveMetadataTagBase, SUPPORTED_METADATA_TAGS } from "@App/pkg/utils/script_compat";
 
 interface ILinterWorker extends Worker {
-  myLinterHook: EventEmitter;
+  myLinterHook: EventEmitter<string, any>;
 }
 
 type MetadataLineParts = {
@@ -786,7 +786,7 @@ export function registerEditor() {
     linterWorkerDeferred.resolve(existingEnvironment.myLinterWorker);
   } else {
     const linterWorker = new Worker("/src/linter.worker.js") as ILinterWorker;
-    linterWorker.myLinterHook = new EventEmitter();
+    linterWorker.myLinterHook = new EventEmitter<string, any>();
 
     linterWorker.onmessage = (event) => {
       LinterWorkerController.hookEmit("message", event.data);

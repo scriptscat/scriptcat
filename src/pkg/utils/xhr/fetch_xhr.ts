@@ -267,8 +267,9 @@ export class FetchXHR {
                 pushBuffer(value);
               }
               controller.close();
-            } catch {
+            } catch (e) {
               controller.error("XHR failed");
+              throw e; // 数据不完整，不能按成功结束
             }
           };
           responseOverrided = new ReadableStream<Uint8Array<ArrayBufferLike>>({

@@ -47,6 +47,55 @@ afterEach(() => {
 });
 
 describe("ServiceWorkerMessageSend", () => {
+  describe("offscreen 文档还没建好时", () => {
+    const setup = () => {
+      let resolve!: () => void;
+      let reject!: (error: Error) => void;
+      const ready = new Promise<void>((ok, fail) => ((resolve = ok), (reject = fail)));
+      const offscreen = { url: chrome.runtime.getURL("src/offscreen.html"), postMessage: vi.fn() };
+      const matchAll = vi.fn().mockResolvedValue([]);
+      (self as any).clients = { matchAll };
+      const send = new ServiceWorkerMessageSend(ready);
+      const created = () => {
+        matchAll.mockResolvedValue([offscreen]);
+        resolve();
+      };
+      return { send, created, reject, posted: () => offscreen.postMessage.mock.calls.map(([body]) => body) };
+    };
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it("消息等文档建好后按发送次序送出，并取得应答", async () => {
+      const { send, created, posted } = setup();
+      const first = send.sendMessage({ action: "first" });
+      const second = send.sendMessage({ action: "second" });
+      await flush();
+      expect(posted()).toEqual([]);
+
+      created();
+      await vi.waitFor(() => expect(posted().map((body) => body.data.action)).toEqual(["first", "second"]));
+      posted().forEach(({ messageId, data }) => send.messageHandle({ messageId, type: "respMessage", data }));
+      expect(await Promise.all([first, second])).toEqual([{ action: "first" }, { action: "second" }]);
+    });
+
+    it("连接也等文档建好后再建立", async () => {
+      const { send, created, posted } = setup();
+      const connection = send.connect({ action: "open" });
+      await flush();
+      expect(posted()).toEqual([]);
+
+      created();
+      await connection;
+      expect(posted()).toEqual([expect.objectContaining({ type: "connect", data: { action: "open" } })]);
+    });
+
+    it("文档创建失败时，以创建失败的原因拒绝", async () => {
+      const { send, reject } = setup();
+      const message = send.sendMessage({ action: "first" });
+      reject(new Error("cannot create"));
+      await expect(message).rejects.toThrow("cannot create");
+    });
+  });
+
   describe("messageHandle 处理来自 Offscreen 的请求", () => {
     it("处理 sendMessage 类型，调用 onMessage 回调并发送响应", () => {
       const swSend = new ServiceWorkerMessageSend();

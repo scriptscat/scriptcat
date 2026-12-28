@@ -177,6 +177,28 @@ describe("listenScriptInstallNavigation —— 抢到原标签页就地显示安
       expect(browser.calls.remove).toEqual([]);
     });
 
+    // 清单对安装页启用了 use_dynamic_url：浏览器给出的重定向地址是动态的，标签页提交的地址是固定的
+    it("重定向到动态地址时，仍认得就地打开的安装页", async () => {
+      const dynamicPage = "chrome-extension://3f1d5c1e-dynamic/src/install.html";
+      const { getURL } = chrome.runtime;
+      chrome.runtime.getURL = (path) => (path === "/" ? `chrome-extension://${chrome.runtime.id}/` : dynamicPage);
+      browser.restore();
+      browser = installFakeBrowser();
+      watcher = listen(true);
+      chrome.runtime.getURL = getURL;
+      expect(registered()[0].action.redirect!.regexSubstitution).toBe(`${dynamicPage}?url=\\1`);
+
+      browser.navigate(1, SCRIPT);
+      browser.redirect(1, SCRIPT, `${dynamicPage}?url=${SCRIPT}`, false);
+      browser.commit(1, IN_PLACE);
+      await flush();
+      expect(open).not.toHaveBeenCalled();
+
+      browser.commit(1, VM_PAGE);
+      await flush();
+      expect(open).toHaveBeenCalledExactlyOnceWith(SCRIPT, 1);
+    });
+
     it("就地打开的安装页随即被其他扩展的页面换走（Violentmonkey）时，在新标签页补开安装页（#1841）", async () => {
       browser.navigate(1, SCRIPT);
       browser.redirect(1, SCRIPT, IN_PLACE, true);

@@ -189,7 +189,8 @@ export default class ScriptingRuntime {
     if (!keys) throw new Error("bridge keys not found");
     const page = {
       [ScriptEnvTag.content]: new CustomEventMessage(keys.user, true, ScriptEnvTag.content),
-      [ScriptEnvTag.inject]: new CustomEventMessage(keys.main, true, ScriptEnvTag.inject),
+      // 页面脚本的请求由 content.js 代为发出，MAIN 环境的密钥只用于它与 inject.js 之间
+      [ScriptEnvTag.inject]: new CustomEventMessage(keys.user, true, ScriptEnvTag.inject),
     };
     this.page = page;
     this.servePage(ScriptEnvTag.content, page[ScriptEnvTag.content]);

@@ -521,7 +521,7 @@ declare namespace CATType {
     path: string;
     filename: any;
     file: FileStorageFileInfo;
-    data?: string;
+    data?: string | Blob;
   };
 }
 

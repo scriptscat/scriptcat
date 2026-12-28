@@ -1,5 +1,3 @@
-import { Native, optionsView, resolveURL } from "../global";
-import { promiseThen, toLowerCase, toUpperCase } from "../native_methods";
 import type { CustomEventMessage } from "@Packages/message/custom_event_message";
 import type GMApi from "./gm_api";
 import { dataEncode } from "@App/pkg/utils/xhr/xhr_data";
@@ -7,6 +5,7 @@ import type { MessageConnect, TMessage } from "@Packages/message/types";
 import { base64ToUint8, concatUint8 } from "@App/pkg/utils/datatype";
 import { stackAsyncTask } from "@App/pkg/utils/async_queue";
 import LoggerCore from "@App/app/logger/core";
+import { createResponseStream, type ResponseStream } from "./response_stream";
 
 const ChunkResponseCode = {
   NONE: 0,
@@ -75,7 +74,7 @@ type TXhrCallBackArg = {
 export type GMXHRResponseTypeWithError = GMXHRResponseType & Required<Pick<GMXHRResponseType, "error">>;
 
 export const toBlobURL = (a: GMApi, blob: Blob): Promise<string> | string => {
-  // content_GMAPI 都应该在前台的内容脚本或真实页面执行。如果没有 typeof URL.createObjectURL 才使用信息传递交给后台
+  // GMApi 在 content.js 或沙盒里执行。如果没有 typeof URL.createObjectURL 才使用信息传递交给后台
   if (typeof URL.createObjectURL === "function") {
     return URL.createObjectURL(blob);
   } else {
@@ -113,9 +112,9 @@ export const convObjectToURL = async (object: string | URL | Blob | File | undef
   return url;
 };
 
-export const urlToDocumentInContentPage = async (a: GMApi, url: string, isContent: boolean) => {
+export const urlToDocumentInContentPage = async (a: GMApi, url: string) => {
   // url (e.g. blob url) -> XMLHttpRequest (CONTENT) -> Document (CONTENT)
-  const nodeId = await a.sendMessage("CAT_fetchDocument", [`${url}`, isContent]);
+  const nodeId = await a.sendMessage("CAT_fetchDocument", [`${url}`]);
   return (<CustomEventMessage>a.message).getAndDelRelatedTarget(nodeId) as Document;
 };
 
@@ -166,6 +165,16 @@ const xhrResponseGetters = {
   },
 };
 
+// https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest/abort
+// When a request is aborted, its readyState is changed to XMLHttpRequest.UNSENT (0) and the request's status code is set to 0.
+const abortedResponse = {
+  error: "aborted",
+  responseHeaders: "",
+  readyState: 0,
+  status: 0,
+  statusText: "",
+} as TXhrCallBackArg;
+
 export function GM_xmlhttpRequest(
   a: GMApi,
   details: GMTypes.XHRDetails,
@@ -187,23 +196,20 @@ export function GM_xmlhttpRequest(
         retPromiseReject = reject;
       })
     : null;
-  details = optionsView(details);
   const urlPromiseLike = typeof details.url === "object" ? convObjectToURL(details.url) : details.url;
   const dataPromise = dataEncode(details.data);
   const headers = details.headers;
   let cookie = details.cookie;
   if (headers) {
-    const headerNames = Object.keys(headers);
-    for (let i = 0; i < headerNames.length; i++) {
-      const key = headerNames[i];
-      if (toLowerCase(key) === "cookie") {
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === "cookie") {
         cookie = headers[key];
         delete headers[key];
       }
     }
   }
   const contentContext = details.context;
-  const method = details.method && (toUpperCase(`${details.method}`) as typeof details.method);
+  const method = details.method && (`${details.method}`.toUpperCase() as typeof details.method);
 
   let param: GMSend.XHRDetails | null = {
     method,
@@ -218,7 +224,6 @@ export function GM_xmlhttpRequest(
     password: details.password,
     redirect: details.redirect,
     fetch: details.fetch,
-    data: undefined, // 写明该键，否则赋值会触发页面在 Object.prototype 上设的访问器
   };
   if (!param.headers) {
     param.headers = Object.create(null) as NonNullable<typeof param.headers>;
@@ -227,25 +232,21 @@ export function GM_xmlhttpRequest(
     param.headers["Cache-Control"] = "no-cache";
   }
   let connect: MessageConnect | null;
-  const responseTypeOriginal = toLowerCase(`${details.responseType || ""}`);
+  const responseTypeOriginal = `${details.responseType || ""}`.toLowerCase();
   let doAbort: ((o: TXhrCallBackArg) => void) | null = null;
+  let abortRequested = false;
   (async () => {
-    const url = typeof urlPromiseLike === "string" ? urlPromiseLike : await urlPromiseLike;
-    param.data = await dataPromise;
-    param.url = resolveURL(url, window.location.href);
+    const [url, data] = await Promise.all([urlPromiseLike, dataPromise]);
+    param.data = data;
+    param.url = new URL(url, window.location.href).href;
 
     // 处理返回数据
     const isStreamResponse = responseTypeOriginal === "stream";
-    let readerStream: ReadableStream<Uint8Array<ArrayBufferLike>> | undefined;
-    let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let responseStream: ResponseStream | undefined;
     // 如果返回类型是arraybuffer或者blob的情况下,需要将返回的数据转化为blob
     // 在background通过URL.createObjectURL转化为url,然后在content页读取url获取blob对象
     if (isStreamResponse) {
-      readerStream = new ReadableStream<Uint8Array<ArrayBufferLike>>({
-        start(ctrl) {
-          controller = ctrl;
-        },
-      });
+      responseStream = (a.openStream ?? createResponseStream)();
     } else {
       // document类型读取blob,然后在content页转化为document对象
       switch (responseTypeOriginal) {
@@ -263,19 +264,19 @@ export function GM_xmlhttpRequest(
       }
     }
     // 发送信息
-    let connectMessage: Promise<MessageConnect>;
-    if (isDownload) {
+    if (abortRequested) {
+      connect = null;
+    } else if (isDownload) {
       // 如果是下载，带上 downloadMode 参数，呼叫 SW 的 GM_download
       // 在 SW 中处理，实际使用 GM_xmlhttpRequest 进行下载
       const method = param.method === "POST" ? "POST" : "GET";
       const downloadParam: GMTypes.DownloadDetails<string> = { ...param, method, downloadMode: "native", name: "" };
-      connectMessage = a.connect("GM_download", [downloadParam]);
+      connect = await a.connect("GM_download", [downloadParam]);
     } else {
       // 一般 GM_xmlhttpRequest，呼叫 SW 的 GM_xmlhttpRequest
-      connectMessage = a.connect("GM_xmlhttpRequest", [param]);
+      connect = await a.connect("GM_xmlhttpRequest", [param]);
     }
     param = null; // GC
-    connect = await connectMessage;
 
     const resultTexts = [] as string[]; // 函数参考清掉后，变数会被GC
     const resultBuffers = [] as Uint8Array<ArrayBuffer>[]; // 函数参考清掉后，变数会被GC
@@ -291,12 +292,11 @@ export function GM_xmlhttpRequest(
     let responseText: string | undefined | false = "";
     let responseXML: unknown = null;
     let resultType: ChunkResponseCode = ChunkResponseCode.NONE;
-    if (readerStream) {
+    if (responseStream) {
       allowResponse = true; // TM 特殊处理。 fetchXhr stream 无视 readyState
-      response = readerStream;
+      response = responseStream.stream;
       responseText = undefined; // TM兼容
       responseXML = undefined; // TM兼容
-      readerStream = undefined;
     }
 
     let refCleanup: (() => void) | null = () => {
@@ -333,7 +333,7 @@ export function GM_xmlhttpRequest(
                 let o = undefined;
                 if (text) {
                   try {
-                    o = Native.jsonParse(text);
+                    o = JSON.parse(text);
                   } catch {
                     // ignored
                   }
@@ -420,15 +420,15 @@ export function GM_xmlhttpRequest(
 
     const makeResponseRet = (retParam: GMXHRResponseType, addGetters: boolean, contentType: string) => {
       let descriptors: ReturnType<typeof Object.getOwnPropertyDescriptors<GMXHRResponseType>> = {
-        ...Native.objectGetOwnPropertyDescriptors(retParam),
+        ...Object.getOwnPropertyDescriptors(retParam),
       };
-      if (!addGetters) return Native.objectCreate(null, descriptors);
+      if (!addGetters) return Object.create(null, descriptors);
       descriptors = {
         ...descriptors,
         ...xhrResponseGetters,
       };
       // 对齐 TM, res.constructor = undefined, res.__proto__ = undefined
-      const retParamObject: GMXHRResponseType = Native.objectCreate(null, descriptors);
+      const retParamObject: GMXHRResponseType = Object.create(null, descriptors);
       // 外部没引用 retParamObject 时，retTemp 会被自动GC
       const retTemp = makeRetTemp(contentType);
       retStateFnMap.set(retParamObject, retTemp);
@@ -510,11 +510,19 @@ export function GM_xmlhttpRequest(
         responseText = false;
         finalResultBuffers = null;
         finalResultText = null;
+        if (errorOccur === null) responseStream?.send("close");
+        else
+          responseStream?.send(
+            "error",
+            errorOccur === "AbortError" ? new DOMException("Aborted", errorOccur) : new Error(errorOccur)
+          );
+        responseStream = undefined; // GC用
         const xhrResponse = makeXHRCallbackParam?.(data) ?? {};
         details.onloadend?.(xhrResponse);
         if (errorOccur === null) {
           retPromiseResolve?.(xhrResponse);
-        } else {
+        } else if (!abortRequested || details.onabort) {
+          // 脚本自己取消且没有设置 onabort 时，Promise 保持不结束，否则没有 catch 的脚本会多出未处理的异常（TM、VM 也不结束）
           retPromiseReject?.(errorOccur);
         }
         refCleanup?.();
@@ -527,7 +535,7 @@ export function GM_xmlhttpRequest(
         reqDone = true;
         // 不要进行 refCleanup ！要等待最后的 onloadend
         // doAbort 不是由通讯管控 onloadend. 需要手动处理. 排程在下一个 microTask 避免影响 Abort 流程
-        promiseThen(Promise.resolve({ ...data, type: "loadend" }), doLoadEnd);
+        Promise.resolve({ ...data, type: "loadend" }).then(doLoadEnd);
       }
       doAbort = null;
     };
@@ -566,16 +574,13 @@ export function GM_xmlhttpRequest(
             // 不要进行 refCleanup ！要等待最后的 onloadend
 
             // 此错误多为 API 非正常执行，估计不会有 loadend 触发。见 Aborted 处理
-            promiseThen(
-              Promise.resolve({
-                error: "loadend",
-                responseHeaders: "",
-                readyState: 0,
-                status: 0,
-                statusText: "",
-              } as TXhrCallBackArg),
-              doLoadEnd
-            );
+            Promise.resolve({
+              error: "loadend",
+              responseHeaders: "",
+              readyState: 0,
+              status: 0,
+              statusText: "",
+            } as TXhrCallBackArg).then(doLoadEnd);
           }
           return;
         }
@@ -613,7 +618,7 @@ export function GM_xmlhttpRequest(
             const u8 = base64ToUint8(d);
             resultBuffers.push(u8);
             isEmptyResult = false;
-            controller?.enqueue(base64ToUint8(d));
+            responseStream?.send("enqueue", base64ToUint8(d));
             resultType = ChunkResponseCode.READABLE_STREAM;
             break;
           }
@@ -677,10 +682,6 @@ export function GM_xmlhttpRequest(
             const curStateAndCode = `${data.readyState}:${data.status}`;
             if (curStateAndCode === lastStateAndCode) return;
             lastStateAndCode = curStateAndCode;
-            if (isStreamResponse && data.readyState === ReadyStateCode.DONE) {
-              // readable stream 的 controller 可以释放
-              controller = undefined; // GC用
-            }
             details.onreadystatechange?.(makeXHRCallbackParam?.(data) ?? {});
             break;
           }
@@ -713,28 +714,24 @@ export function GM_xmlhttpRequest(
       });
     };
 
+    if (abortRequested) {
+      // 建立连接前或期间已取消
+      connect?.disconnect(true);
+      connect = null;
+      doAbort(abortedResponse);
+      return;
+    }
     connect?.onMessage((msgData) => onMessageHandler?.(msgData));
   })();
   // 由于需要同步返回一个abort，但是一些操作是异步的，所以需要在这里处理
   return {
     retPromise,
     abort: () => {
-      if (connect) {
-        connect.disconnect(true); // 断开连结(容忍已断开)
-        connect = null;
-      }
-      if (doAbort && details.onabort && !reqDone) {
-        // https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest/abort
-        // When a request is aborted, its readyState is changed to XMLHttpRequest.UNSENT (0) and the request's status code is set to 0.
-        doAbort?.({
-          error: "aborted",
-          responseHeaders: "",
-          readyState: 0,
-          status: 0,
-          statusText: "",
-        } as TXhrCallBackArg);
-        reqDone = true;
-      }
+      if (reqDone || abortRequested) return;
+      abortRequested = true;
+      connect?.disconnect(true); // 断开连结(容忍已断开)
+      connect = null;
+      doAbort?.(abortedResponse);
     },
   };
 }

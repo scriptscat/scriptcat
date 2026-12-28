@@ -1,8 +1,8 @@
-import EventEmitter from "./event_emitter";
+import EventEmitter from "eventemitter3";
 import type { Message, MessageConnect, MessageSend, RuntimeMessageSender, TMessage, TMessageCommAction } from "./types";
 import { uuidv4 } from "@App/pkg/utils/uuid";
 
-const listenerMgr = new EventEmitter(); // 单一管理器
+const listenerMgr = new EventEmitter<string, any>(); // 单一管理器
 
 export class ExtensionMessage implements Message {
   connect(data: TMessage): Promise<MessageConnect> {

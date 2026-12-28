@@ -118,12 +118,15 @@ export async function openInstallPageInNewTab(
 ): Promise<Page> {
   let [sw] = context.serviceWorkers();
   if (!sw) sw = await context.waitForEvent("serviceworker", { timeout: 14_000 });
-  const opened = context.waitForEvent("page");
+  const existing = new Set(context.pages());
   await sw.evaluate(
     (url) => chrome.tabs.create({ url }),
     `chrome-extension://${extensionId}/src/install.html?url=${targetUrl}`
   );
-  const page = await opened;
+  // 按地址认出安装页:扩展首次安装后也会自己打开欢迎页,下一个新开的标签页未必是它
+  const find = () => context.pages().find((page) => !existing.has(page) && page.url().includes("/src/install.html"));
+  await expect.poll(() => find() !== undefined, { timeout: 15_000 }).toBe(true);
+  const page = find()!;
   await page.waitForLoadState("domcontentloaded");
   return page;
 }

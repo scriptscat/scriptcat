@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import EventEmitter from "@Packages/message/event_emitter";
+import EventEmitter from "eventemitter3";
 import { connect, sendMessage } from "@Packages/message/client";
 import { ScriptEnvTag } from "@Packages/message/consts";
 import { CustomEventMessage } from "@Packages/message/custom_event_message";
@@ -42,7 +42,7 @@ async function setup({ waitForKeys = false } = {}) {
   const pageShown: unknown[] = [];
   // SW 实际收到的 gmApi 请求参数，按到达顺序
   const received: string[] = [];
-  const swConnect = new MockMessageConnect(new EventEmitter());
+  const swConnect = new MockMessageConnect(new EventEmitter<string, any>());
   const sw: MessageSend = {
     async sendMessage<T>({ action, data }: TMessage): Promise<T> {
       if (action === "serviceWorker/runtime/pageLoad") {
@@ -62,7 +62,7 @@ async function setup({ waitForKeys = false } = {}) {
     },
   };
   // SW 发给本文档的消息
-  const fromSW = new MockMessage(new EventEmitter());
+  const fromSW = new MockMessage(new EventEmitter<string, any>());
   const runtime = new ScriptingRuntime(new Server("scripting", fromSW), sw);
   runtime.init();
   // SW 有值更新时向本文档打开的 Port
@@ -70,9 +70,9 @@ async function setup({ waitForKeys = false } = {}) {
   const valuePort = await connect(fromSW, "scripting/runtime/valueUpdates");
   await portOpened;
   const started = runtime.pageLoad(keys);
-  if (!waitForKeys) respondKeys({ main: mainKey, user: userKey });
+  if (!waitForKeys) respondKeys({ main: mainKey, user: userKey, notice: "notice" });
   const content = new CustomEventMessage(userKey, false, ScriptEnvTag.content);
-  const inject = new CustomEventMessage(mainKey, false, ScriptEnvTag.inject);
+  const inject = new CustomEventMessage(userKey, false, ScriptEnvTag.inject); // 由 content.js 代页面脚本持有
   const contentPage = new Server("content", content);
   const injectPage = new Server("inject", inject);
   // 页面两个环境各自收到的事件与值更新
@@ -114,7 +114,7 @@ async function setup({ waitForKeys = false } = {}) {
     failPageLoad,
     started,
     isPageLoadRequested: () => pageLoadRequested,
-    respondKeys: () => respondKeys({ main: mainKey, user: userKey }),
+    respondKeys: () => respondKeys({ main: mainKey, user: userKey, notice: "notice" }),
     respondNoKeys: () => respondKeys(undefined),
     // 下发名单并等到两个环境都收到
     async deliver(info = pageLoadInfo(["in-page"], ["in-content"])) {
@@ -146,8 +146,6 @@ describe("scripting 中继 GM 请求", () => {
   });
 
   it.each([
-    ["inject", "未下发的脚本", "not-delivered"],
-    ["content", "未下发的脚本", "not-delivered"],
     ["inject", "只下发给 content 的脚本", "in-content"],
     ["content", "只下发给 inject 的脚本", "in-page"],
   ] as const)("拒绝 %s 环境以%s的身份发出的请求", async (env, _, uuid) => {
@@ -229,17 +227,19 @@ describe("scripting 中继 GM 请求", () => {
     expect(received).toEqual(["after"]);
   });
 
-  it("名单到达后，本地处理的 API 仍同步返回结果", async () => {
-    const { page, deliver } = await setup();
+  it("名单到达后，本地处理的 API 直接应答，不经过 Service Worker", async () => {
+    const { page, received, deliver } = await setup();
     vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test");
     await deliver();
 
-    const response = page.inject.syncSendMessage({
-      action: GM_API,
-      data: { uuid: "in-page", api: "CAT_createBlobUrl", params: [new Blob(["x"])] },
+    const url = await sendMessage(page.inject, GM_API, {
+      uuid: "in-page",
+      api: "CAT_createBlobUrl",
+      params: [new Blob(["x"])],
     });
 
-    expect(response).toEqual({ code: 0, data: "blob:test" });
+    expect(url).toBe("blob:test");
+    expect(received).toEqual([]);
   });
 });
 

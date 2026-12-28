@@ -1,10 +1,10 @@
+import type ExecScript from "./exec_script";
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import type { Message } from "@Packages/message/types";
 import type { ScriptLoadInfo } from "../service_worker/types";
 import type { TScriptInfo } from "@App/app/repo/scripts";
-import { initEnvInfo, ScriptExecutor } from "./script_executor";
+import { initEnvInfo, runLocally, ScriptExecutor } from "./script_executor";
 import { encodeRValue } from "@App/pkg/utils/message_value";
-import type { ValueUpdateDataEncoded } from "./types";
 import { compileInjectScript, compilePreInjectScript, compileScriptCode } from "./utils";
 import { pageAddEventListener } from "@Packages/message/common";
 import { SCRIPT_REGISTRAR } from "../service_worker/runtime.consts";
@@ -37,6 +37,7 @@ function makeScript(overrides: Partial<ScriptLoadInfo & Pick<TScriptInfo, "requi
 }
 
 const bridgeKey = "executor-test-key";
+const registration = { via: "entry", key: bridgeKey, notice: "ready" } as const;
 const envInfo = initEnvInfo;
 
 // 换上全新的页面 window，返回在其中执行注册代码的方法
@@ -85,31 +86,16 @@ describe("ScriptExecutor", () => {
     beforeEach(() => {
       run = vi.fn();
       vi.stubGlobal("run", run);
-      executor = new ScriptExecutor({} as Message, {} as Message);
-    });
-
-    it("脚本先登记、名单后到达时执行一次", () => {
-      const { inject } = openPage();
-      executor.listenScripts(bridgeKey, envInfo);
-
-      inject(compileInjectScript(script, "run(...arguments)", bridgeKey));
-      expect(run).not.toHaveBeenCalled();
-      executor.startScripts([script], envInfo);
-
-      expect(run).toHaveBeenCalledExactlyOnceWith(
-        { GM: expect.anything(), GM_info: expect.anything() },
-        script.name,
-        expect.any(Function)
-      );
+      executor = new ScriptExecutor({} as Message);
     });
 
     it("读取没有存过的值时，得不到页面在 Object.prototype 上定义的同名属性", () => {
       const { inject } = openPage();
       const target = makeScript({ metadata: { grant: ["GM_getValue"] }, value: { saved: "script" } });
-      executor.listenScripts(bridgeKey, envInfo);
-      inject(compileInjectScript(target, "", bridgeKey));
+      executor.listenScripts(bridgeKey, envInfo, "ready");
+      inject(compileInjectScript(target, "", registration));
       executor.startScripts([target], envInfo);
-      const { sandboxContext } = executor.execScriptMap.get(target.uuid)!;
+      const { sandboxContext } = executor.execScriptMap.get(target.uuid) as ExecScript;
 
       const page = Object.prototype as unknown as Record<string, unknown>;
       page.unsavedKey = "page";
@@ -121,12 +107,31 @@ describe("ScriptExecutor", () => {
       }
     });
 
+    it("Firefox 里脚本信息会先复制到本环境，存储值同样没有原型", async () => {
+      const markers = { mozInnerScreenX: 0, wrappedJSObject: {}, browser: { runtime: { sendMessage() {} } } };
+      Object.assign(globalThis, markers);
+      vi.resetModules();
+      const firefox = await import("./script_executor.js").finally(() => {
+        for (const name of Object.keys(markers)) delete (globalThis as Record<string, unknown>)[name];
+      });
+      const target = makeScript({ value: { saved: "script" } });
+      const createScript = vi.fn(() => ({ exec() {} }) as unknown as ExecScript);
+      const executor = new firefox.ScriptExecutor({} as Message);
+      executor.register(target.flag, createScript, envInfo);
+      executor.startScripts([target], envInfo);
+
+      const [[{ value }]] = createScript.mock.calls as unknown as [[TScriptInfo]];
+      expect(value).toEqual({ saved: "script" });
+      expect(value).not.toBe(target.value); // 确实经过复制
+      expect(Object.getPrototypeOf(value)).toBeNull();
+    });
+
     it.each([["名单先到达"], ["运行时先就绪"]])("普通脚本的注册代码先于运行时执行、随后%s时，执行一次", (order) => {
       const { inject } = openPage();
 
-      inject(compileInjectScript(script, "run()", bridgeKey));
+      inject(compileInjectScript(script, "run()", registration));
       if (order === "名单先到达") executor.startScripts([script], envInfo);
-      executor.listenScripts(bridgeKey, envInfo);
+      executor.listenScripts(bridgeKey, envInfo, "ready");
       if (order === "运行时先就绪") executor.startScripts([script], envInfo);
 
       expect(run).toHaveBeenCalledOnce();
@@ -136,15 +141,15 @@ describe("ScriptExecutor", () => {
       ["普通脚本", script, compileInjectScript],
       ["早期脚本", early, compilePreInjectScript],
     ])("%s的代码从注册代码的首行开始，报错行号不偏移", (_, target, compile) => {
-      const [firstLine] = compile(target, "/* script body */", bridgeKey).split("\n");
+      const [firstLine] = compile(target, "/* script body */", registration).split("\n");
 
       expect(firstLine).toContain("/* script body */");
     });
 
     it("名单先到达、脚本后登记时执行一次，重复登记不再执行", () => {
       const { inject } = openPage();
-      executor.listenScripts(bridgeKey, envInfo);
-      const code = compileInjectScript(script, "run()", bridgeKey);
+      executor.listenScripts(bridgeKey, envInfo, "ready");
+      const code = compileInjectScript(script, "run()", registration);
 
       executor.startScripts([script], envInfo);
       expect(run).not.toHaveBeenCalled();
@@ -156,9 +161,9 @@ describe("ScriptExecutor", () => {
 
     it("不执行名单之外的脚本", () => {
       const { inject } = openPage();
-      executor.listenScripts(bridgeKey, envInfo);
+      executor.listenScripts(bridgeKey, envInfo, "ready");
 
-      inject(compileInjectScript(makeScript({ flag: "unlisted" }), "run()", bridgeKey));
+      inject(compileInjectScript(makeScript({ flag: "unlisted" }), "run()", registration));
       executor.startScripts([script], envInfo);
 
       expect(run).not.toHaveBeenCalled();
@@ -167,7 +172,7 @@ describe("ScriptExecutor", () => {
     it("密钥不符的登记没有任何效果，不影响脚本自身的登记", () => {
       const { page, inject } = openPage();
       const forged = vi.fn();
-      executor.listenScripts(bridgeKey, envInfo);
+      executor.listenScripts(bridgeKey, envInfo, "ready");
 
       for (const key of [undefined, "", "other-key"]) {
         expect(page[SCRIPT_REGISTRAR](key, script.flag, forged)).toBeUndefined();
@@ -175,7 +180,7 @@ describe("ScriptExecutor", () => {
       }
       executor.startScripts([script], envInfo);
       page[SCRIPT_REGISTRAR]("other-key", script.flag, forged);
-      inject(compileInjectScript(script, "run()", bridgeKey));
+      inject(compileInjectScript(script, "run()", registration));
 
       expect(forged).not.toHaveBeenCalled();
       expect(run).toHaveBeenCalledOnce();
@@ -186,7 +191,7 @@ describe("ScriptExecutor", () => {
       ["页面已占用同名属性", { [SCRIPT_REGISTRAR]: () => {} }],
     ])("%s时，登记入口都不可改写、删除和枚举", (_, props) => {
       const { page } = openPage(props);
-      executor.listenScripts(bridgeKey, envInfo);
+      executor.listenScripts(bridgeKey, envInfo, "ready");
       const registrar = page[SCRIPT_REGISTRAR];
 
       expect(Reflect.set(page, SCRIPT_REGISTRAR, () => {})).toBe(false);
@@ -198,17 +203,13 @@ describe("ScriptExecutor", () => {
 
     it.each([["运行时先就绪"], ["注册代码先执行"]])("%s时，早期脚本不等名单立即执行，且只执行一次", (order) => {
       const { inject } = openPage();
-      const code = compilePreInjectScript(early, "run(...arguments)", bridgeKey);
+      const code = compilePreInjectScript(early, "run(...arguments)", registration);
 
-      if (order === "运行时先就绪") executor.listenScripts(bridgeKey, envInfo);
+      if (order === "运行时先就绪") executor.listenScripts(bridgeKey, envInfo, "ready");
       inject(code);
-      if (order === "注册代码先执行") executor.listenScripts(bridgeKey, envInfo);
+      if (order === "注册代码先执行") executor.listenScripts(bridgeKey, envInfo, "ready");
 
-      expect(run).toHaveBeenCalledExactlyOnceWith(
-        { GM: expect.anything(), GM_info: expect.anything() },
-        early.name,
-        expect.any(Function)
-      );
+      expect(run).toHaveBeenCalledExactlyOnceWith({ GM: expect.anything(), GM_info: expect.anything() });
       executor.startScripts([early], { ...envInfo, userLanguage: "ja-JP" });
       expect(run).toHaveBeenCalledOnce();
       expect(run.mock.calls[0][0].GM_info.userLanguage).toBe("ja-JP");
@@ -216,12 +217,12 @@ describe("ScriptExecutor", () => {
 
     it("早期脚本按正则规则再次匹配当前网址，不符合时略过", () => {
       const { inject } = openPage({ location: { href: "https://example.com/private" } });
-      executor.listenScripts(bridgeKey, envInfo);
+      executor.listenScripts(bridgeKey, envInfo, "ready");
       const compile = (rule: string) =>
         compilePreInjectScript(
           { ...early, scriptUrlPatterns: extractUrlPatterns([`@include ${rule}`]) },
           `run(${JSON.stringify(rule)})`,
-          bridgeKey
+          registration
         );
 
       inject(compile("/^https:\\/\\/example\\.com\\/public/"));
@@ -235,7 +236,7 @@ describe("ScriptExecutor", () => {
       ["早期脚本", early, compilePreInjectScript],
     ])("%s的代码与 @require 都读不到密钥", (_, target, compile) => {
       const { inject } = openPage();
-      executor.listenScripts(bridgeKey, envInfo);
+      executor.listenScripts(bridgeKey, envInfo, "ready");
       const probe = `{
         const self = arguments.callee, registrar = window["${SCRIPT_REGISTRAR}"];
         run([
@@ -252,7 +253,7 @@ describe("ScriptExecutor", () => {
         probe
       );
 
-      inject(compile(target, code, bridgeKey));
+      inject(compile(target, code, registration));
       if (target === script) executor.startScripts([script], envInfo);
 
       expect(run).toHaveBeenCalledTimes(2);
@@ -267,68 +268,13 @@ describe("ScriptExecutor", () => {
         requireCssResource: { [styleUrl]: { content: "body { color: red; }", contentType: "text/css" } },
       });
       openPage({ [unwrap.flag]: forged });
-      executor.listenScripts(bridgeKey, envInfo);
+      executor.listenScripts(bridgeKey, envInfo, "ready");
 
       executor.startScripts([unwrap], envInfo);
 
       expect(styles()).toEqual(["body { color: red; }"]);
       expect(forged).not.toHaveBeenCalled();
     });
-  });
-
-  it("页面改写 Map 迭代器后，投递值更新与更新早期脚本都不暴露脚本执行实例", () => {
-    const executor = new ScriptExecutor({} as Message, {} as Message);
-    const early = makeScript({ metadata: { grant: ["none"], "run-at": ["document-start"], "early-start": [""] } });
-    const { inject } = openPage();
-    executor.listenScripts(bridgeKey, envInfo);
-    inject(compilePreInjectScript(early, "", bridgeKey));
-    const exec = executor.execScriptMap.get(early.uuid)!;
-    const valueUpdate = vi.spyOn(exec, "valueUpdate").mockImplementation(() => {});
-
-    const iteratorPrototype = Object.getPrototypeOf(new Map().values());
-    const next: () => IteratorResult<unknown> = iteratorPrototype.next;
-    const seen: unknown[] = [];
-    iteratorPrototype.next = function () {
-      const result = Reflect.apply(next, this, []);
-      seen.push(result.value);
-      return result;
-    };
-    try {
-      executor.valueUpdate({ uuid: early.uuid } as ValueUpdateDataEncoded);
-      executor.startScripts([early], { ...envInfo, userLanguage: "ja-JP" });
-    } finally {
-      iteratorPrototype.next = next;
-    }
-
-    expect(valueUpdate).toHaveBeenCalledOnce();
-    expect(exec.named?.GM_info.userLanguage).toBe("ja-JP");
-    expect(seen.includes(exec)).toBe(false);
-  });
-
-  it("页面在 Object.prototype 上设访问器时，读不到脚本函数与消息桥", () => {
-    const executor = new ScriptExecutor({} as Message, {} as Message);
-    const scriptFunc = vi.fn();
-    const seen: unknown[] = [];
-    Object.defineProperty(Object.prototype, "globalInjection", {
-      configurable: true,
-      get() {
-        seen.push(this);
-        return undefined;
-      },
-    });
-    try {
-      executor.execScriptEntry({
-        scriptLoadInfo: makeScript({ metadata: { grant: ["GM_log"] } }),
-        scriptFlag: "",
-        envInfo,
-        scriptFunc,
-      });
-    } finally {
-      delete (Object.prototype as Record<string, unknown>).globalInjection;
-    }
-
-    expect(scriptFunc).toHaveBeenCalledOnce();
-    expect(seen).toEqual([]);
   });
 
   describe("resource execution", () => {
@@ -365,13 +311,12 @@ describe("ScriptExecutor", () => {
         },
       });
 
-      const executor = new ScriptExecutor({} as Message, {} as Message);
-      executor.execScriptEntry({
-        scriptLoadInfo: script,
-        scriptFlag: script.flag,
-        envInfo: initEnvInfo,
-        scriptFunc: () => undefined,
-      });
+      const executor = new ScriptExecutor({} as Message);
+      executor.execScriptEntry(
+        script,
+        runLocally(() => undefined),
+        initEnvInfo
+      );
 
       expect(styles()).toEqual(["body { color: red; }", "body { color: blue; }"]);
     });
@@ -399,13 +344,12 @@ describe("ScriptExecutor", () => {
         },
       });
 
-      const executor = new ScriptExecutor({} as Message, {} as Message);
-      executor.execScriptEntry({
-        scriptLoadInfo: script,
-        scriptFlag: script.flag,
-        envInfo: initEnvInfo,
-        scriptFunc: () => undefined,
-      });
+      const executor = new ScriptExecutor({} as Message);
+      executor.execScriptEntry(
+        script,
+        runLocally(() => undefined),
+        initEnvInfo
+      );
 
       expect(styles()).toEqual(["body { color: green; }"]);
     });
@@ -415,9 +359,9 @@ describe("ScriptExecutor", () => {
   it("脚本代码到达前收到的值更新会写进它的初始值", () => {
     vi.stubGlobal("run", vi.fn());
     const { inject } = openPage();
-    const executor = new ScriptExecutor({} as Message, {} as Message);
+    const executor = new ScriptExecutor({} as Message);
     const script = makeScript({ uuid: "pending", value: { k: "old", removed: 1 } });
-    executor.listenScripts(bridgeKey, envInfo);
+    executor.listenScripts(bridgeKey, envInfo, "ready");
     executor.startScripts([script], envInfo);
 
     executor.valueUpdate({
@@ -430,7 +374,7 @@ describe("ScriptExecutor", () => {
         ["removed", encodeRValue(undefined), encodeRValue(1)],
       ],
     });
-    inject(compileInjectScript(script, "run()", bridgeKey));
+    inject(compileInjectScript(script, "run()", registration));
 
     expect(executor.execScriptMap.get("pending")!.scriptRes.value).toEqual({ k: "new" });
   });

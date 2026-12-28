@@ -1,4 +1,4 @@
-import EventEmitter from "@Packages/message/event_emitter";
+import EventEmitter from "eventemitter3";
 
 export default class WebRequest {
   sendHeader?: (details: chrome.webRequest.OnSendHeadersDetails) => chrome.webRequest.BlockingResponse | void;
@@ -36,7 +36,7 @@ export default class WebRequest {
 
   onBeforeRequest = {
     counter: 0,
-    EE: new EventEmitter(),
+    EE: new EventEmitter<string, any>(),
     listeners: [] as {
       callback: (...args: any[]) => any;
       filter?: chrome.webRequest.RequestFilter;

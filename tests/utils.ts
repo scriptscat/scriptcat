@@ -5,7 +5,7 @@ import type { Message } from "@Packages/message/types";
 import { ValueService } from "@App/app/service/service_worker/value";
 import GMApi, { MockGMExternalDependencies } from "@App/app/service/service_worker/gm_api/gm_api";
 import OffscreenGMApi from "@App/app/service/offscreen/gm_api";
-import EventEmitter from "@Packages/message/event_emitter";
+import EventEmitter from "eventemitter3";
 import "@Packages/chrome-extension-mock";
 import { MessageQueue } from "@Packages/message/message_queue";
 import { SystemConfig } from "@App/pkg/config/config";
@@ -21,9 +21,9 @@ export const addTestPermission = (uuid: string) => {
 };
 
 export function initTestGMApi(): Message {
-  const wsEE = new EventEmitter();
+  const wsEE = new EventEmitter<string, any>();
   const wsMessage = new MockMessage(wsEE);
-  const osEE = new EventEmitter();
+  const osEE = new EventEmitter<string, any>();
   const osMessage = new MockMessage(osEE);
   const messageQueue = new MessageQueue();
   const systemConfig = new SystemConfig(messageQueue);
