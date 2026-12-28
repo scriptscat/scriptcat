@@ -2,16 +2,19 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   compileScriptCode,
   compileScript,
-  compileInjectScript,
   compileScriptletCode,
   isScriptletUnwrap,
   addStyle,
   addStyleSheet,
   trimScriptInfo,
   scheduleScriptExec,
+  compileInjectScriptByFlag,
+  compilePageScript,
 } from "./utils";
+import { PAGE_SCRIPT_LAUNCHER } from "../service_worker/runtime.consts";
 import type { SCMetadata, ScriptLoadInfo, ScriptRunResource } from "@App/app/repo/scripts";
 import type { ScriptFunc } from "./types";
+import { startScript } from "./page/script_scope";
 import { RuleType, type URLRuleEntry } from "@App/pkg/utils/url_matcher";
 
 // 设置 console mock 来避免测试输出污染
@@ -58,10 +61,107 @@ describe("utils", () => {
       expect(result).toContain("console.log('hello world');");
       expect(result).toContain("//# sourceURL=");
       expect(result).toContain("Basic%20Script.user.js");
-      expect(result).toContain("try {");
-      expect(result).toContain("} catch (e) {");
-      expect(result).toContain("with(arguments[0]||this.$)");
-      expect(result).toContain("return(async function(){");
+    });
+
+    it.concurrent("脚本可用 return 与顶层 await，this 为传入的上下文，读不到包装函数的参数", async () => {
+      const scriptRes = createMockScriptRes({
+        metadata: { require: ["lib"] },
+        resource: { lib: { url: "lib", content: "var fromLib = this;" } } as unknown as ScriptRunResource["resource"],
+        code: "return [this, fromLib, value, await Promise.resolve('awaited'), arguments.length]; // 行尾注释",
+      });
+      const context = {};
+      const func = compileScript(compileScriptCode(scriptRes));
+
+      const result = await startScript(func, { context, named: { value: "named" } });
+
+      expect(result).toEqual([context, context, "named", "awaited", 0]);
+      expect(result[0]).toBe(context);
+      expect(result[1]).toBe(context);
+    });
+
+    it("脚本与 @require 直接调用页面函数时，调用栈上没有以上下文为 this 的栈帧", async () => {
+      const context = {};
+      // 相当于被页面改写过的内置方法，返回能否从调用栈取得上下文。
+      // 须为非严格函数且不用 map：V8 遇到严格函数后会隐藏其外层栈帧的 this
+      const pageHook = new Function(
+        "context",
+        `return function () {
+          const { prepareStackTrace } = Error;
+          Error.prepareStackTrace = (_, sites) => sites;
+          const sites = new Error().stack;
+          Error.prepareStackTrace = prepareStackTrace;
+          for (const site of sites) if (site.getThis() === context) return true;
+          return false;
+        }`
+      )(context);
+      const scriptRes = createMockScriptRes({
+        metadata: { require: ["lib"] },
+        resource: {
+          lib: { url: "lib", content: "var fromLib = pageHook();" },
+        } as unknown as ScriptRunResource["resource"],
+        code: `const direct = pageHook();
+          const nested = (function () { return pageHook(); })();
+          await null;
+          const resumed = pageHook();
+          const control = (function () { return pageHook(); }).call(this);
+          return { fromLib, direct, nested, resumed, control };`,
+      });
+      const func = compileScript(compileScriptCode(scriptRes));
+
+      const result = await startScript(func, { context, named: { pageHook } });
+
+      // control：脚本自己以上下文为 this 调用的函数仍能被看到，说明检测有效
+      expect(result).toEqual({ fromLib: false, direct: false, nested: false, resumed: false, control: true });
+    });
+
+    it.concurrent("@require 以 var 声明同名变量时，仍读写上下文中的值", async () => {
+      const scriptRes = createMockScriptRes({
+        metadata: { require: ["lib"] },
+        resource: {
+          lib: { url: "lib", content: "var provided = provided || 'polyfill'; var own = 'lib';" },
+        } as unknown as ScriptRunResource["resource"],
+        code: "return [provided, own];",
+      });
+      const func = compileScript(compileScriptCode(scriptRes));
+
+      const result = await startScript(func, { context: {}, named: { provided: "context" } });
+
+      expect(result).toEqual(["context", "lib"]);
+    });
+
+    // 沙盒的成员抄自 window，网页能在其中放任何名称
+    it.concurrent("上下文里的同名成员不能遮蔽包装代码用到的变量，取得上下文", async () => {
+      const received: unknown[] = [];
+      const looked = new Set<PropertyKey>();
+      const context: Record<PropertyKey, unknown> = new Proxy(
+        {
+          fromScript: 1,
+          arguments: [1, 2, 3].map(
+            () =>
+              (...args: unknown[]) =>
+                received.push(args)
+          ),
+        },
+        {
+          has(target, name) {
+            looked.add(name);
+            return Reflect.has(target, name);
+          },
+        }
+      );
+      const code = "return [fromScript, fromLib, this === context, arguments.length];";
+      const scriptRes = createMockScriptRes({
+        metadata: { require: ["lib"] },
+        resource: { lib: { url: "lib", content: "var fromLib = 2;" } } as unknown as ScriptRunResource["resource"],
+        code: code.replace("context", "self()"),
+      });
+      context.self = () => context;
+
+      const result = await startScript(compileScript(compileScriptCode(scriptRes)), { context: {}, named: context });
+
+      expect(result).toEqual([1, 2, false, 0]);
+      expect(received).toEqual([]);
+      expect([...looked].sort()).toEqual(["fromLib", "fromScript", "self"]);
     });
 
     it.concurrent("应该处理自定义脚本代码参数", () => {
@@ -219,19 +319,6 @@ describe("utils", () => {
       );
     });
 
-    it.concurrent("应该包含错误处理逻辑", () => {
-      const scriptRes = createMockScriptRes({
-        name: "Error Test Script",
-      });
-
-      const result = compileScriptCode(scriptRes);
-
-      expect(result).toContain("catch (e)");
-      expect(result).toContain("console.error");
-      expect(result).toContain("arguments[1]");
-      expect(result).toContain("e.message && e.stack");
-    });
-
     it.concurrent("应该处理空的 metadata", () => {
       const scriptRes = createMockScriptRes({
         metadata: {},
@@ -239,8 +326,7 @@ describe("utils", () => {
 
       const result = compileScriptCode(scriptRes);
 
-      expect(result).toBeDefined();
-      expect(result).toContain("try {");
+      expect(() => compileScript(result)).not.toThrow();
     });
 
     it.concurrent("应该处理 undefined require", () => {
@@ -252,8 +338,7 @@ describe("utils", () => {
 
       const result = compileScriptCode(scriptRes);
 
-      expect(result).toBeDefined();
-      expect(result).toContain("try {");
+      expect(() => compileScript(result)).not.toThrow();
     });
 
     it.concurrent("应该处理 @run-at context-menu", () => {
@@ -502,30 +587,9 @@ describe("utils", () => {
     });
 
     it.concurrent("应该编译并执行简单代码", () => {
-      const code = "return arguments[0].value + arguments[1];";
-      const func: ScriptFunc = compileScript(code);
+      const func: ScriptFunc = compileScript("return arguments[0].value;");
 
-      const result = func({ value: 10 }, "test-script");
-
-      expect(result).toBe("10test-script");
-    });
-
-    it.concurrent("应该处理复杂的脚本逻辑", () => {
-      const code = `
-        const named = arguments[0];
-        const scriptName = arguments[1];
-        if (named && named.multiply) {
-          return named.value * named.multiply;
-        }
-        return scriptName;
-      `;
-      const func: ScriptFunc = compileScript(code);
-
-      const result1 = func({ value: 5, multiply: 3 }, "test");
-      const result2 = func({ value: 5 }, "fallback");
-
-      expect(result1).toBe(15);
-      expect(result2).toBe("fallback");
+      expect(func({ value: 10 })).toBe(10);
     });
 
     it.concurrent("应该处理异步代码", async () => {
@@ -536,7 +600,7 @@ describe("utils", () => {
       `;
       const func: ScriptFunc = compileScript(code);
 
-      const result = await func({ value: 5 }, "async-test");
+      const result = await func({ value: 5 });
 
       expect(result).toBe(10);
     });
@@ -545,85 +609,7 @@ describe("utils", () => {
       const code = "throw new Error('Test error');";
       const func: ScriptFunc = compileScript(code);
 
-      expect(() => func({}, "error-test")).toThrow("Test error");
-    });
-  });
-
-  describe("compileInjectScript", () => {
-    const createMockScript = (overrides: Partial<ScriptRunResource> = {}): ScriptRunResource => ({
-      uuid: "inject-test-uuid",
-      name: "Inject Test Script",
-      namespace: "inject.test",
-      type: 1,
-      status: 1,
-      sort: 0,
-      runStatus: "complete",
-      createtime: Date.now(),
-      checktime: Date.now(),
-      code: "",
-      value: {},
-      flag: "inject-test-flag",
-      resource: {},
-      metadata: {},
-      originalMetadata: {},
-      ...overrides,
-    });
-
-    it.concurrent("应该生成基本的注入脚本代码", () => {
-      const script = createMockScript();
-      const scriptCode = "console.log('injected');";
-
-      const result = compileInjectScript(script, scriptCode);
-
-      expect(result).toBe(`window['inject-test-flag'] = function(){console.log('injected');}`);
-    });
-
-    it.concurrent("应该包含自动删除挂载函数的代码", () => {
-      const script = createMockScript();
-      const scriptCode = "console.log('with auto delete');";
-
-      const result = compileInjectScript(script, scriptCode, true);
-
-      expect(result).toContain(`try{delete window['inject-test-flag']}catch(e){}`);
-      expect(result).toContain("console.log('with auto delete');");
-      expect(result).toBe(
-        `window['inject-test-flag'] = function(){try{delete window['inject-test-flag']}catch(e){}console.log('with auto delete');}`
-      );
-    });
-
-    it.concurrent("默认情况下不应该包含自动删除代码", () => {
-      const script = createMockScript();
-      const scriptCode = "console.log('without auto delete');";
-
-      const result = compileInjectScript(script, scriptCode);
-
-      expect(result).not.toContain("try{delete window");
-      expect(result).toBe(`window['inject-test-flag'] = function(){console.log('without auto delete');}`);
-    });
-
-    it.concurrent("应该处理复杂的脚本代码", () => {
-      const script = createMockScript({ flag: "complex-flag" });
-      const scriptCode = `
-        var x = 1;
-        function test() { return x + 1; }
-        console.log(test());
-      `;
-
-      const result = compileInjectScript(script, scriptCode, true);
-
-      expect(result).toContain("window['complex-flag']");
-      expect(result).toContain("var x = 1;");
-      expect(result).toContain("function test()");
-      expect(result).toContain("try{delete window['complex-flag']}catch(e){}");
-    });
-
-    it.concurrent("应该正确转义脚本标志名称", () => {
-      const script = createMockScript({ flag: "flag-with-special-chars_123" });
-      const scriptCode = "console.log('test');";
-
-      const result = compileInjectScript(script, scriptCode);
-
-      expect(result).toContain(`window['flag-with-special-chars_123']`);
+      expect(() => func({})).toThrow("Test error");
     });
   });
 
@@ -967,13 +953,14 @@ describe("utils", () => {
       // 包含 sourceURL
       expect(result).toContain("sourceURL=");
       expect(chrome.runtime.getURL).toHaveBeenCalledWith("/Unwrap%20Script.user.js");
-      // 包含 flag 注册
-      expect(result).toContain("window['test-flag']=function(){};");
       // 包含 URL 条件包裹 (if(...){...})
       expect(result).toMatch(/^if\(/);
-      // 不包含沙箱封装
-      expect(result).not.toContain("with(arguments[0]||this.$)");
-      expect(result).not.toContain("return(async function(){");
+      // 直接在页面执行，不留下全局属性
+      const page = {};
+      const log = vi.fn();
+      new Function("window", "location", "console", result)(page, { href: "https://example.com/" }, { log });
+      expect(log).toHaveBeenCalledExactlyOnceWith("unwrap");
+      expect(page).toEqual({});
     });
 
     it.concurrent("应该包含 require 资源", () => {
@@ -1037,5 +1024,56 @@ describe("utils", () => {
       // if 条件包裹
       expect(result).toMatch(/^if\(/);
     });
+  });
+});
+
+describe("由 content.js 放进页面的脚本代码", () => {
+  it("求值得到只凭登记函数登记脚本的函数，自身不接触 window", () => {
+    const code = compileInjectScriptByFlag("flag", "return arguments.length", {
+      via: "launch",
+      key: "key",
+      notice: "n",
+    });
+    const start = new Function("window", "performance", `return (${code})`)(undefined, undefined);
+    const register = vi.fn();
+    start(register);
+
+    expect(register).toHaveBeenCalledExactlyOnceWith("key", "flag", expect.any(Function), undefined);
+    expect(String(start)).not.toContain('"key"');
+  });
+});
+
+describe("compilePageScript", () => {
+  const code = 'run("</script>", `\\n${1}`);\n// "quoted"';
+  const inject = (page: object, addEventListener = vi.fn()) => {
+    new Function("window", "performance", compilePageScript(code, { user: "user-key", notice: "ready" }))(page, {
+      addEventListener,
+    });
+    return addEventListener;
+  };
+
+  it("content.js 已就绪时，立即把原样的代码与密钥交给它", () => {
+    const launch = vi.fn();
+    inject({ [PAGE_SCRIPT_LAUNCHER]: launch });
+
+    expect(launch).toHaveBeenCalledExactlyOnceWith("user-key", code);
+  });
+
+  it("先于 content.js 执行时，等到入口就绪后交出一次；网页提前或重复发出通知没有影响", () => {
+    const page: Record<string, unknown> = {};
+    const [[eventName, onNotified]] = inject(page).mock.calls;
+    onNotified();
+    const launch = vi.fn();
+    page[PAGE_SCRIPT_LAUNCHER] = launch;
+    onNotified();
+    onNotified();
+
+    expect(eventName).toBe("ready");
+    expect(launch).toHaveBeenCalledExactlyOnceWith("user-key", code);
+  });
+
+  it("等待时交给网页可改写的方法的内容里没有密钥与脚本代码", () => {
+    const [[eventName, onNotified]] = inject({}).mock.calls;
+    expect(`${eventName}${onNotified}`).not.toMatch(/user-key|quoted/);
   });
 });

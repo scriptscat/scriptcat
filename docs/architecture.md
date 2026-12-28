@@ -59,19 +59,27 @@ Three ideas explain almost everything in the codebase:
                 (chrome.runtime)        │                               │   / EventPageOffscreenManager (Firefox)
                                         ▼                               ▼
                           ┌──────────────────────┐         ┌──────────────────────────┐
-                          │     CONTENT SCRIPT    │         │     OFFSCREEN DOCUMENT    │
-                          │  bridges SW ↔ inject  │         │  DOM-capable background   │
-                          │  Server("content")    │         │  Server("offscreen")      │
+                          │     SCRIPTING.JS      │         │     OFFSCREEN DOCUMENT    │
+                          │  relay SW ↔ content   │         │  DOM-capable background   │
+                          │  Server("scripting")  │         │  Server("offscreen")      │
                           └──────────┬───────────┘         └─────────────┬────────────┘
                        CustomEventMessage                        WindowMessage
                        (DOM CustomEvent)                         (window.postMessage)
                                      ▼                                   ▼
                           ┌──────────────────────┐         ┌──────────────────────────┐
-                          │     INJECT SCRIPT     │         │       SANDBOX (iframe)    │
-                          │  page realm,          │         │  with(){} script eval,    │
-                          │  unsafeWindow access  │         │  cron scheduling          │
-                          │  Server("inject")     │         │  Server("sandbox")        │
-                          └──────────────────────┘         └──────────────────────────┘
+                          │     CONTENT SCRIPT    │         │       SANDBOX (iframe)    │
+                          │  GM API for page      │         │  with(){} script eval,    │
+                          │  scripts, scheduling  │         │  cron scheduling          │
+                          │  USER_SCRIPT world    │         │  Server("sandbox")        │
+                          └──────────┬───────────┘         └──────────────────────────┘
+                       SyncChannel + RemotePeer
+                       (DOM CustomEvent, synchronous)
+                                     ▼
+                          ┌──────────────────────┐
+                          │     INJECT SCRIPT     │
+                          │  page realm (MAIN),   │
+                          │  runs page scripts    │
+                          └──────────────────────┘
 
          MessageQueue (pub/sub) broadcasts state changes among the contexts that instantiate it — currently
          Service Worker, Offscreen, and UI pages (see architecture-services.md for the exact list); content,
@@ -86,31 +94,35 @@ Each context is a separate bundle (see [Build pipeline & manifest](./references/
 
 | Context | Entry | Realm / capabilities | Bootstraps |
 |---|---|---|---|
-| **Service Worker** | [`src/service_worker.ts`](../src/service_worker.ts) | No DOM. Owns `chrome.*` privileged APIs, storage, permissions, routing. | `ExtensionMessage(true)` → `Server("serviceWorker")` + `MessageQueue` → `ServiceWorkerManager` |
-| **Content** | [`src/content.ts`](../src/content.ts) | Isolated content-script world. Bridges SW and the page. | `CustomEventMessage` channel to inject + `Server("content")` → `ScriptRuntime` |
-| **Inject** | [`src/inject.ts`](../src/inject.ts) | Page (`MAIN`) world. Has `unsafeWindow`; runs page userscripts. | `CustomEventMessage` to content + `Server("inject")` |
-| **Offscreen** | [`src/offscreen.ts`](../src/offscreen.ts) | DOM-capable background page (Blobs, clipboard, DOM scraping, local storage). | `ExtensionMessage()` + `WindowMessage(window, sandbox)` → `OffscreenManager` |
+| **Service Worker** | [`src/service_worker.ts`](../src/service_worker.ts) | No DOM. Owns `chrome.*` privileged APIs, storage, permissions, routing. | `ExtensionMessage()` → `Server("serviceWorker")` + `MessageQueue` → `ServiceWorkerManager` |
+| **Content** | [`src/content.ts`](../src/content.ts) | `USER_SCRIPT` world. Holds the GM API for all page scripts, starts `inject.js`, and runs `@inject-into content` userscripts. | `CustomEventMessage` to scripting, one per world, with `Server("content")` → `ScriptExecutor` and `Server("inject")` → `PageHost` |
+| **Inject** | [`src/inject.ts`](../src/inject.ts) | Page (`MAIN`) world. A thin layer that builds the sandbox, runs page userscripts, and forwards their GM calls to content. | `SyncChannel` + `RemotePeer` to content → `PageRuntime` |
+| **Offscreen** | [`src/offscreen.ts`](../src/offscreen.ts) | DOM-capable background page (Blobs, clipboard, DOM scraping, local storage). | `ServiceWorkerClientMessage()` + `WindowMessage(window, sandbox)` → `OffscreenManager` |
 | **Sandbox** | [`src/sandbox.ts`](../src/sandbox.ts) | `sandbox`ed iframe inside offscreen. Evaluates background/scheduled scripts; runs cron. | `WindowMessage(window, parent)` + `Server("sandbox")` → `SandboxManager` |
 
-There is also a sixth bundle, [`src/scripting.ts`](../src/scripting.ts), injected via `chrome.userScripts` /
-`chrome.scripting` to carry the compiled page-script payload (see [Script execution](./references/architecture-execution.md)).
+There is also a sixth bundle, [`src/scripting.ts`](../src/scripting.ts), registered with
+`chrome.scripting.registerContentScripts`. It is the page-side bundle that talks to the SW over `chrome.runtime`:
+content reaches the SW through it, and inject only talks to content (see [Script execution](./references/architecture-execution.md)).
 
 ### Service-worker bootstrap
 
 [`src/service_worker.ts`](../src/service_worker.ts) is the canonical example of how a context wires itself up:
 
 ```ts
-const message = new ExtensionMessage(true);          // backgroundPrimary = true
-const server = new Server("serviceWorker", message); // RPC listener, action prefix "serviceWorker/"
-const messageQueue = new MessageQueue();             // pub/sub broadcast bus
+const message = new ExtensionMessage();            // chrome.runtime transport
+const swMessage = new ServiceWorkerMessageSend();  // postMessage transport to/from the offscreen document
+const messageQueue = new MessageQueue();           // pub/sub broadcast bus
 
-const hasOffscreenDocument = typeof chrome.offscreen?.createDocument === "function";
-if (hasOffscreenDocument) {
-  const offscreen = new ServiceWorkerMessageSend();  // Chrome: talk to the real offscreen document
-  new ServiceWorkerManager(server, messageQueue, offscreen).initManager();
-  setupOffscreenDocument();                          // chrome.offscreen.createDocument(...)
+if (typeof chrome.offscreen?.createDocument === "function") {
+  // Chrome: a real offscreen document
+  const server = new Server("serviceWorker", [message, swMessage]);
+  const offscreenReady = setupOffscreenDocument();   // messages to the document wait for this
+  new ServiceWorkerManager(server, messageQueue, new ServiceWorkerMessageSend(offscreenReady)).initManager();
 } else {
-  const offscreen = new EventPageOffscreenManager(message, messageQueue); // Firefox MV3: event page IS the DOM env
+  // Firefox MV3: the event page IS the DOM environment, so offscreen → SW stays in-process
+  const offscreenToSw = new InProcessMessage();
+  const server = new Server("serviceWorker", [message, swMessage, offscreenToSw]);
+  const offscreen = new EventPageOffscreenManager(offscreenToSw, messageQueue);
   new ServiceWorkerManager(server, messageQueue, offscreen).initManager();
 }
 ```
@@ -123,8 +135,8 @@ ScriptCat needs DOM for things like `DOMParser`, Blobs, and clipboard. Chrome so
 already has DOM and plays the offscreen role directly.
 
 - **Chrome:** SW → Offscreen uses [`ServiceWorkerMessageSend`](../packages/message/window_message.ts) (it
-  finds the offscreen client via `clients.matchAll()` and `postMessage`s it); Offscreen → SW replies over
-  `ExtensionMessage` (`chrome.runtime`).
+  finds the offscreen client via `clients.matchAll()` and `postMessage`s it), and messages sent before the document
+  has loaded wait for it. Offscreen → SW uses `ServiceWorkerClientMessage`, which also goes through `postMessage`.
 - **Firefox:** [`EventPageOffscreenManager`](../src/app/service/offscreen/event_page_manager.ts) substitutes
   for the offscreen document; its sandbox iframe is a `sandbox` manifest page, which Firefox 154+ loads as a
   cross-origin frame (`contentDocument` is `null`, `contentWindow.location` is unreadable). Only the sandbox
@@ -168,12 +180,14 @@ communication styles** over **several transports**.
 
 | Class | File | Connects | Underlying API |
 |---|---|---|---|
-| `ExtensionMessage` | [`extension_message.ts`](../packages/message/extension_message.ts) | SW ↔ Content / Inject / Offscreen | `chrome.runtime.sendMessage` / `onConnect` (+ `onUserScript*` on Firefox) |
-| `CustomEventMessage` | [`custom_event_message.ts`](../packages/message/custom_event_message.ts) | Content ↔ Inject | DOM `CustomEvent` dispatch (bypasses page tampering) |
+| `ExtensionMessage` | [`extension_message.ts`](../packages/message/extension_message.ts) | SW ↔ Scripting / UI pages | `chrome.runtime.sendMessage` / `onConnect`; messages from user scripts are not listened to |
+| `CustomEventMessage` | [`custom_event_message.ts`](../packages/message/custom_event_message.ts) | Scripting ↔ Content | DOM `CustomEvent` on `performance`, on a channel named by a secret key ([page isolation](./references/architecture-execution.md#page-isolation)) |
+| `SyncChannel` + `RemotePeer` | [`sync_channel.ts`](../packages/message/sync_channel.ts), [`remote_peer.ts`](../packages/message/remote_peer.ts) | Content ↔ Inject | The same kind of event with its own key; calls return synchronously, and functions, Promises and nodes can be passed |
 | `WindowMessage` | [`window_message.ts`](../packages/message/window_message.ts) | Offscreen ↔ Sandbox | `window.postMessage` |
 | `ServiceWorkerMessageSend` | [`window_message.ts`](../packages/message/window_message.ts) | SW → Offscreen (Chrome) | `clients.matchAll()` + `postMessage` |
-| `MessageQueue` | [`message_queue.ts`](../packages/message/message_queue.ts) | Broadcast among the contexts that instantiate it — SW, Offscreen, UI pages | `chrome.runtime.sendMessage` + local `EventEmitter3` |
-| `MockMessage` | [`mock_message.ts`](../packages/message/mock_message.ts) | Tests | in-memory `EventEmitter3` |
+| `ServiceWorkerClientMessage` | [`window_message.ts`](../packages/message/window_message.ts) | Offscreen → SW (Chrome) | `ServiceWorker.postMessage` |
+| `MessageQueue` | [`message_queue.ts`](../packages/message/message_queue.ts) | Broadcast among the contexts that instantiate it — SW, Offscreen, UI pages | `chrome.runtime.sendMessage` + local `EventEmitter` |
+| `MockMessage` | [`mock_message.ts`](../packages/message/mock_message.ts) | Tests | in-memory `EventEmitter` |
 
 All transports implement the small `Message` / `MessageSend` / `MessageConnect` interfaces in
 [`types.ts`](../packages/message/types.ts), so higher layers don't care which one they got.
@@ -230,7 +244,7 @@ changed.
 ### Testing the bus
 
 [`MockMessage`](../packages/message/mock_message.ts) implements the full `Message` interface with an in-memory
-`EventEmitter3` and no browser APIs, so message-driven services can be unit-tested. Tests wire it up directly —
+`EventEmitter` and no browser APIs, so message-driven services can be unit-tested. Tests wire it up directly —
 e.g. [`tests/utils.ts`](../tests/utils.ts) builds the SW/offscreen mock buses from it. The separate `chrome.*`
 mock ([`@Packages/chrome-extension-mock`](../packages/chrome-extension-mock)) is what
 [`tests/vitest.setup.ts`](../tests/vitest.setup.ts) registers globally.

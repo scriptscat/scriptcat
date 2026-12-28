@@ -1,7 +1,7 @@
 import ExecScript from "./exec_script";
 import { compileScript, compileScriptCode } from "./utils";
 import { ExtVersion } from "@App/app/const";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { GMInfoEnv, ScriptFunc } from "./types";
 import type { ScriptLoadInfo } from "../service_worker/types";
 import type { Message } from "@Packages/message/types";
@@ -38,11 +38,9 @@ function setExecCode(exec: ExecScript, script: ScriptLoadInfo, code: string): vo
 
 function makeExec(code: string, grant?: string[]): { exec: ExecScript; script: ScriptLoadInfo } {
   const script = makeScript({ code, metadata: { grant, version: ["1.0.0"] } });
-  const message = {} as Message;
   const exec = new ExecScript(script, {
     envPrefix: "scripting",
-    message,
-    contentMsg: message,
+    message: {} as Message,
     code: nilFn,
     envInfo,
   });
@@ -50,7 +48,77 @@ function makeExec(code: string, grant?: string[]): { exec: ExecScript; script: S
   return { exec, script };
 }
 
+describe("脚本同步抛出的错误", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(["none", "GM_getValue"])("@grant %s 的 @require 抛错时，在包装函数退出后输出，不向外抛出", (grant) => {
+    const { exec, script } = makeExec("return 1", [grant]);
+    script.metadata.require = ["lib"];
+    script.resource = { lib: { content: "(function lib() { throw new Error('boom') })()" } } as never;
+    setExecCode(exec, script, "return 1");
+    let stack = "";
+    const error = vi.spyOn(console, "error").mockImplementation(() => void (stack = new Error().stack!));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    expect(exec.exec()).toBeUndefined();
+
+    expect(error).toHaveBeenCalledExactlyOnceWith("ERROR: Execution of script 'test' failed! boom");
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Error: boom"));
+    expect(stack).not.toContain("test.user.js");
+  });
+
+  it("抛出的不是错误对象时原样输出", () => {
+    const { exec, script } = makeExec("return 1");
+    script.metadata.require = ["lib"];
+    script.resource = { lib: { content: "throw null" } } as never;
+    setExecCode(exec, script, "return 1");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(exec.exec()).toBeUndefined();
+    expect(error).toHaveBeenCalledExactlyOnceWith(null);
+  });
+});
+
 describe.concurrent("GM_info", () => {
+  it.each(["none", "GM_getValue"])("@grant %s 的脚本改写 GM_info 时，不影响脚本信息与其他脚本", async (grant) => {
+    const env: GMInfoEnv = { ...envInfo, userAgentData: { brands: [], mobile: false, platform: "mac" } };
+    const script = makeScript({
+      metadata: { grant: [grant], match: ["https://a.test/*"], include: ["*"], connect: ["a.test"], "run-in": ["tab"] },
+      userConfig: { group: { key: { title: "title" } } } as unknown as ScriptLoadInfo["userConfig"],
+    });
+    const { metadata, userConfig } = script;
+    const original = structuredClone({ env, metadata, userConfig });
+    const create = (code: string) => {
+      const exec = new ExecScript(script, {
+        envPrefix: "scripting",
+        message: {} as Message,
+        code: nilFn,
+        envInfo: env,
+      });
+      setExecCode(exec, script, code);
+      return exec;
+    };
+
+    const exec = create(`const tamper = () => {
+      GM_info.userAgentData.platform = "changed";
+      GM_info.userConfig.group.key.title = "changed";
+      const { grant, matches, includes, connects, "run-in": runIn } = GM_info.script;
+      for (const list of [GM_info.userAgentData.brands, grant, matches, includes, connects, runIn]) list.push("changed");
+    };
+    tamper();
+    return tamper;`);
+    const tamper = await exec.exec();
+    exec.updateEarlyScriptGMInfo(env);
+    tamper();
+
+    expect({ env, metadata, userConfig }).toEqual(original);
+    const info = await create("return GM_info;").exec();
+    expect(info.userAgentData).toEqual(original.env.userAgentData);
+    expect(info.script).toMatchObject({ grant: [grant], matches: ["https://a.test/*"], connects: ["a.test"] });
+  });
+
   it.concurrent("none", async () => {
     const { exec } = makeExec("return {_this:this,GM_info};", ["none"]);
     expect(exec.sandboxContext).toBeUndefined();
@@ -59,6 +127,18 @@ describe.concurrent("GM_info", () => {
     expect(ret.GM_info.version).toEqual(ExtVersion);
     expect(ret.GM_info.script.version).toEqual("1.0.0");
     expect(ret._this).toEqual(global);
+  });
+  it("@grant none 脚本直接调用 Object.prototype 的方法时可以取得结果，且不受页面改写影响", async () => {
+    const native = Object.prototype.hasOwnProperty;
+    Object.prototype.hasOwnProperty = () => true;
+    try {
+      const { exec } = makeExec("return [toString(), hasOwnProperty('foo'), typeof valueOf(), typeof constructor];", [
+        "none",
+      ]);
+      expect(await exec.exec()).toEqual(["[object Object]", false, "object", "function"]);
+    } finally {
+      Object.prototype.hasOwnProperty = native;
+    }
   });
   it.concurrent("sandbox", async () => {
     const { exec } = makeExec("return {_this:this,GM_info};");
@@ -353,7 +433,6 @@ describe("沙盒环境测试", () => {
     // -----
     //@ts-ignore
     expect(global.setTimeoutForTest1.name).toEqual("setTimeoutForTest1");
-    expect(_this.setTimeoutForTest1.name).toEqual("bound setTimeoutForTest1");
     //@ts-ignore
     expect(() => global.setTimeout.call(global, () => {}, 1)).not.toThrow();
     //@ts-ignore
@@ -363,7 +442,6 @@ describe("沙盒环境测试", () => {
     // -----
     //@ts-ignore
     expect(global.setTimeoutForTest2.name).toEqual("setTimeoutForTest2");
-    expect(_this.setTimeoutForTest2.name).toEqual("bound setTimeoutForTest2");
     //@ts-ignore
     expect(() => global.setTimeout.call(global, () => {}, 1)).not.toThrow();
     //@ts-ignore
@@ -548,5 +626,113 @@ return [str.match(reg), RegExp.$1];`);
     expect(ret2.onfocus).toEqual(expect.any(Function));
     expect(ret2.onresize).toBeNull();
     expect(ret2.onblur).toBeNull();
+  });
+});
+
+describe("页面改写内置方法后创建并执行脚本", () => {
+  const { apply } = Reflect;
+  const sourceOf = Function.prototype.toString;
+  const marker = "/* 脚本函数标记 */";
+
+  // 页面脚本能做到的改写：保持原行为，同时记下经手的 this 与参数
+  function watchMethods(owner: object, keys: PropertyKey[]) {
+    const seen: unknown[] = [];
+    const originals = keys.map((key) => [key, Object.getOwnPropertyDescriptor(owner, key)!] as const);
+    originals.forEach(([key, descriptor]) => {
+      const original = descriptor.value;
+      Object.defineProperty(owner, key, {
+        ...descriptor,
+        value(this: unknown, ...args: unknown[]) {
+          seen[seen.length] = this;
+          for (let i = 0; i < args.length; i++) seen[seen.length] = args[i];
+          return apply(original, this, args);
+        },
+      });
+    });
+    return {
+      seen,
+      restore: () => originals.forEach(([key, descriptor]) => Object.defineProperty(owner, key, descriptor)),
+    };
+  }
+
+  // 在 Object.prototype 上设访问器，记下读写时经手的对象与值
+  function trapPrototype(keys: string[]) {
+    const seen: unknown[] = [];
+    keys.forEach((key) =>
+      Object.defineProperty(Object.prototype, key, {
+        configurable: true,
+        get() {
+          if (this !== global) seen.push(this);
+          return undefined;
+        },
+        set(value) {
+          seen.push(this, value);
+          Object.defineProperty(this, key, { value, writable: true, configurable: true, enumerable: true });
+        },
+      })
+    );
+    return { seen, restore: () => keys.forEach((key) => delete (Object.prototype as Record<string, unknown>)[key]) };
+  }
+
+  function createExec(code: string, grant: string[]) {
+    const script = makeScript({ code: `${marker}${code}`, metadata: { grant, version: ["1.0.0"] } });
+    return new ExecScript(script, {
+      envPrefix: "scripting",
+      message: {} as Message,
+      code: compileScriptCode(script),
+      envInfo,
+    });
+  }
+
+  const isScriptFunction = (value: unknown) =>
+    typeof value === "function" && apply(sourceOf, value, []).includes(marker);
+
+  it.each([
+    ["沙盒脚本", ["GM_log", "GM_getValue"], "return typeof GM_log;", "function"],
+    ["@grant none 脚本", ["none"], "return typeof GM_log;", "undefined"],
+  ])("%s的脚本函数与上下文不经过页面改写的 call / bind / apply", async (_, grant, code, expected) => {
+    const { seen, restore } = watchMethods(Function.prototype, ["call", "bind", "apply"]);
+    let exec: ExecScript;
+    let result: unknown;
+    try {
+      exec = createExec(code, grant);
+      result = await exec.exec();
+    } finally {
+      restore();
+    }
+
+    expect(result).toBe(expected);
+    expect(seen.filter(isScriptFunction)).toEqual([]);
+    for (const context of [exec.named, exec.execContext]) {
+      if (context && context !== global) expect(seen.includes(context)).toBe(false);
+    }
+  });
+
+  it("window.onxxx 回调不经过页面改写的 call，this 仍为沙盒 window", async () => {
+    const exec = createExec("let self; onresize = function () { self = this; }; return () => self === window;", []);
+    const isSandbox = await exec.exec();
+    const { seen, restore } = watchMethods(Function.prototype, ["call", "apply"]);
+    try {
+      window.dispatchEvent(new Event("resize"));
+    } finally {
+      restore();
+    }
+
+    expect(isSandbox()).toBe(true);
+    expect(seen.includes(exec.execContext)).toBe(false);
+    expect(seen.filter(isScriptFunction)).toEqual([]);
+  });
+
+  it("@grant none 脚本查找变量时不向 Object.prototype 上的访问器暴露 GM 对象", async () => {
+    const trap = trapPrototype(["arguments", "pageVariable"]);
+    let result: unknown;
+    try {
+      result = await createExec("return [typeof pageVariable, GM_info.scriptHandler].join();", ["none"]).exec();
+    } finally {
+      trap.restore();
+    }
+
+    expect(result).toBe("undefined,ScriptCat");
+    expect(trap.seen).toEqual([]);
   });
 });

@@ -153,7 +153,8 @@ export class WindowMessage implements Message {
 
 export class WindowMessageConnect implements MessageConnect {
   private readonly listenerId = `${uuidv4()}`; // 使用 uuidv4 确保唯一
-  private target: PostMessage | null;
+  // 私有字段：连接对象会交给脚本，不能借 target 发送任意消息
+  #target: PostMessage | null;
   private isSelfDisconnected = false;
 
   constructor(
@@ -161,13 +162,13 @@ export class WindowMessageConnect implements MessageConnect {
     EE: EventEmitter<string, any>,
     target: PostMessage
   ) {
-    this.target = target; // 强引用
+    this.#target = target; // 强引用
     const handler = (msg: TMessage) => {
       listenerMgr.emit(`onMessage:${this.listenerId}`, msg);
     };
     const cleanup = () => {
-      if (this.target) {
-        this.target = null;
+      if (this.#target) {
+        this.#target = null;
         listenerMgr.removeAllListeners(`cleanup:${this.listenerId}`);
         EE.removeAllListeners("connectMessage:" + this.messageId); // 模拟 con.onMessage.removeListener
         EE.removeAllListeners("disconnect:" + this.messageId); // 模拟 con.onDisconnect.removeListener
@@ -182,7 +183,7 @@ export class WindowMessageConnect implements MessageConnect {
   }
 
   sendMessage(data: TMessage) {
-    if (!this.target) {
+    if (!this.#target) {
       console.error("Attempted to sendMessage on a disconnected Target.");
       // 無法 sendMessage 不应该屏蔽错误
       throw new Error("Attempted to sendMessage on a disconnected Target.");
@@ -192,11 +193,11 @@ export class WindowMessageConnect implements MessageConnect {
       type: "connectMessage",
       data,
     };
-    this.target.postMessage(body);
+    this.#target.postMessage(body);
   }
 
   onMessage(callback: (data: TMessage) => void) {
-    if (!this.target) {
+    if (!this.#target) {
       console.error("onMessage Invalid Target");
       // 無法監聽的話不应该屏蔽错误
       throw new Error("onMessage Invalid Target");
@@ -205,7 +206,7 @@ export class WindowMessageConnect implements MessageConnect {
   }
 
   disconnect(ignoreAlreadyDisconnected: boolean) {
-    if (!this.target) {
+    if (!this.#target) {
       if (ignoreAlreadyDisconnected) return;
       console.warn("Attempted to disconnect on a disconnected Target.");
       // 重复 disconnect() 不应该屏蔽错误
@@ -217,13 +218,13 @@ export class WindowMessageConnect implements MessageConnect {
       type: "disconnect",
       data: null,
     };
-    this.target.postMessage(body);
+    this.#target.postMessage(body);
     // Note: .disconnect() will NOT automatically trigger the 'cleanup' listener
     listenerMgr.emit(`cleanup:${this.listenerId}`);
   }
 
   onDisconnect(callback: (isSelfDisconnected: boolean) => void) {
-    if (!this.target) {
+    if (!this.#target) {
       console.error("onDisconnect Invalid Target");
       // 無法監聽的話不应该屏蔽错误
       throw new Error("onDisconnect Invalid Target");
@@ -241,7 +242,8 @@ export class ServiceWorkerMessageSend implements Message {
 
   private target: PostMessage | undefined = undefined;
 
-  constructor() {
+  /** @param offscreenReady offscreen 文档加载完成时兑现；此前没有接收方，发出的消息要等到那时 */
+  constructor(private readonly offscreenReady: Promise<void> = Promise.resolve()) {
     // 在构造函数中设置监听,确保能接收来自offscreen的请求
     self.addEventListener("message", (e: MessageEvent) => {
       this.messageHandle(e.data, e.source as PostMessage);
@@ -300,6 +302,7 @@ export class ServiceWorkerMessageSend implements Message {
   }
 
   async connect(data: TMessage): Promise<MessageConnect> {
+    await this.offscreenReady;
     await this.init();
     const body: WindowMessageBody<TMessage> = {
       messageId: uuidv4(),
@@ -312,6 +315,7 @@ export class ServiceWorkerMessageSend implements Message {
 
   // 发送消息 注意不进行回调的内存泄漏
   async sendMessage<T = any>(data: TMessage): Promise<T> {
+    await this.offscreenReady;
     await this.init();
     return new Promise((resolve: ((value: T) => void) | null) => {
       const messageId = uuidv4();

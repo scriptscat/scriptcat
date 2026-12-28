@@ -42,6 +42,24 @@ async function openTarget(context: BrowserContext, origin: string, suffix: strin
   return page;
 }
 
+/** 订阅的脚本在安装页关闭之后才装好，因此刷新页面直到运行的脚本符合预期 */
+async function expectScripts(page: Page, expected: Record<"a" | "b" | "c", "true" | null>): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        await page.reload({ waitUntil: "domcontentloaded" });
+        const root = page.locator("html");
+        return {
+          a: await root.getAttribute("data-subscribe-a"),
+          b: await root.getAttribute("data-subscribe-b"),
+          c: await root.getAttribute("data-subscribe-c"),
+        };
+      },
+      { timeout: 30_000, intervals: [250, 500, 1_000] }
+    )
+    .toEqual(expected);
+}
+
 test.describe("订阅真实生命周期", () => {
   test("订阅更新应增删关联脚本，删除订阅后脚本不再执行", async ({ context, extensionId }) => {
     let subscribeVersion: "1.0.0" | "2.0.0" | "3.0.0" = "1.0.0";
@@ -83,47 +101,17 @@ test.describe("订阅真实生命周期", () => {
 
     try {
       await installSubscription(context, extensionId, subscribeUrl);
-      const initial = await openTarget(context, origin, "initial");
-      await expect(initial.locator("html")).toHaveAttribute("data-subscribe-a", "true", { timeout: 20_000 });
-      await expect(initial.locator("html")).toHaveAttribute("data-subscribe-b", "true", { timeout: 20_000 });
-      await expect(initial.locator("html")).not.toHaveAttribute("data-subscribe-c", "true");
-      await initial.close();
+      const target = await openTarget(context, origin, "target");
+      await expectScripts(target, { a: "true", b: "true", c: null });
 
       subscribeVersion = "2.0.0";
       await installSubscription(context, extensionId, subscribeUrl);
-      const updated = await openTarget(context, origin, "updated");
-      await expect
-        .poll(
-          async () => {
-            await updated.reload({ waitUntil: "domcontentloaded" });
-            const root = updated.locator("html");
-            return {
-              a: await root.getAttribute("data-subscribe-a"),
-              b: await root.getAttribute("data-subscribe-b"),
-              c: await root.getAttribute("data-subscribe-c"),
-            };
-          },
-          { timeout: 30_000, intervals: [250, 500, 1_000] }
-        )
-        .toEqual({ a: "true", b: "true", c: "true" });
+      await expectScripts(target, { a: "true", b: "true", c: "true" });
 
       subscribeVersion = "3.0.0";
       await installSubscription(context, extensionId, subscribeUrl);
-      await expect
-        .poll(
-          async () => {
-            await updated.reload({ waitUntil: "domcontentloaded" });
-            const root = updated.locator("html");
-            return {
-              a: await root.getAttribute("data-subscribe-a"),
-              b: await root.getAttribute("data-subscribe-b"),
-              c: await root.getAttribute("data-subscribe-c"),
-            };
-          },
-          { timeout: 30_000, intervals: [250, 500, 1_000] }
-        )
-        .toEqual({ a: "true", b: null, c: "true" });
-      await updated.close();
+      await expectScripts(target, { a: "true", b: null, c: "true" });
+      await target.close();
 
       const optionsPage = await context.newPage();
       await optionsPage.goto(`chrome-extension://${extensionId}/src/options.html#/subscribe`, {

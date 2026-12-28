@@ -6,6 +6,8 @@ import reactJsx from "eslint-plugin-react/configs/jsx-runtime.js";
 import react from "eslint-plugin-react/configs/recommended.js";
 import ts from "typescript-eslint";
 import globals from "globals";
+import { readFileSync } from "node:fs";
+import cleanRealmOnly from "./eslint-rules/clean-realm-only.mjs";
 import requireLastErrorCheck from "./eslint-rules/require-last-error-check.mjs";
 import noI18nDefaultValue from "./eslint-rules/no-i18n-default-value.mjs";
 import noRawColorClassname from "./eslint-rules/no-raw-color-classname.mjs";
@@ -13,6 +15,51 @@ import noTestWaitForInteraction from "./eslint-rules/no-test-waitfor-interaction
 import noTestWaitForQuery from "./eslint-rules/no-test-waitfor-query.mjs";
 import noTestFixedSleep from "./eslint-rules/no-test-fixed-sleep.mjs";
 import noTestLargeBoundaryFixture from "./eslint-rules/no-test-large-boundary-fixture.mjs";
+
+// 打包进 inject.js 的模块与网页同环境，网页可以改写字面量与各种值的原型。清单与构建检查共用
+
+const readJSON = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
+const injectBundle = readJSON("./rspack-plugins/inject-modules.json");
+const cleanGlobals = readJSON("./src/app/service/content/page/clean_globals.json");
+const pageRuntimeGlobals = new Set([...cleanGlobals, "window", "document", "performance"]);
+const unavailableGlobals = Object.keys({ ...globals.browser, ...globals.builtin })
+  .filter((name) => !pageRuntimeGlobals.has(name) && !["undefined", "globalThis", "NaN", "Infinity"].includes(name))
+  .map((name) => ({
+    name,
+    message: "该全局对象不来自干净环境，网页或同源窗口可能已替换它。请加入 clean_globals.json，或改用 pageRealm。",
+  }));
+
+const pageRuntimeSyntax = [
+  ["AwaitExpression", "await 会读取 Promise 上可被网页改写的成员，请用 promiseThen。"],
+  ["ForOfStatement", "for...of 使用可被网页改写的迭代器，请按下标循环。"],
+  ["ArrayPattern", "数组解构使用可被网页改写的迭代器，请按下标读取。"],
+  [":matches(ArrayExpression, CallExpression, NewExpression) > SpreadElement", "展开使用可被网页改写的迭代器。"],
+  [
+    "BinaryExpression[operator='instanceof']",
+    "instanceof 会执行可被网页改写的 Symbol.hasInstance，请用 nativeInstanceOf。",
+  ],
+  ["Literal[regex]", "正则的匹配过程会调用可被网页改写的方法。"],
+  ["ForInStatement", "for...in 会列出网页加在原型上的名称，请用 Object.keys。"],
+  ["YieldExpression[delegate=true]", "yield* 使用可被网页改写的迭代器。"],
+  [
+    ":matches(ClassDeclaration, ClassExpression)[superClass]",
+    "继承内置类型得到的原型属于干净环境，请直接用 pageRealm。",
+  ],
+  // 干净环境的对象不能到网页或脚本手里，否则对方能经 constructor 进入干净环境
+  [
+    ":matches(CallExpression, NewExpression) > MemberExpression.arguments[object.name=/^(Object|Reflect|JSON)$/], ArrayExpression > MemberExpression[object.name=/^(Object|Reflect|JSON)$/]",
+    "不要把干净环境的函数当作值传出去，请改传箭头函数。",
+  ],
+  // 网页的对象只有构造函数与列出的方法经过确认
+  [
+    "MemberExpression > MemberExpression.object[object.name='pageRealm']:not([property.name=/^(JSON|console|Object|ReadableStreamDefaultController)$/])",
+    "pageRealm 的类型只可用来构造，其原型与静态方法网页能改写。",
+  ],
+  [
+    "MemberExpression[object.name=/^(window|document|pageWindow|hostWindow|realmGlobal)$/]",
+    "window 与 document 的成员可被网页替换。请以干净环境的方法操作它们，或读取属性描述符。",
+  ],
+].map(([selector, message]) => ({ selector, message }));
 
 export default [
   {
@@ -46,6 +93,7 @@ export default [
       },
       scriptcat: {
         rules: {
+          "clean-realm-only": cleanRealmOnly,
           "no-i18n-default-value": noI18nDefaultValue,
           "no-raw-color-classname": noRawColorClassname,
           "no-test-waitfor-interaction": noTestWaitForInteraction,
@@ -164,6 +212,35 @@ export default [
             },
           ],
         },
+      ],
+    },
+  },
+  {
+    // 漏网的（如读取不存在的属性）由 e2e/page-tripwire.spec.ts 在真实浏览器里发现
+    files: injectBundle.modules,
+    linterOptions: { noInlineConfig: true },
+    rules: {
+      "no-restricted-syntax": ["error", ...pageRuntimeSyntax],
+      "no-restricted-globals": ["error", ...unavailableGlobals],
+    },
+  },
+  {
+    // 需要类型信息，因此单独一块，见 harness.test.mjs
+    files: injectBundle.modules,
+    ignores: [
+      // 只在白名单网站上改写 window.external，操作的就是网页自己的对象
+      "src/app/service/content/page/expose_external.ts",
+    ],
+    languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
+    rules: { "scriptcat/clean-realm-only": ["error", { globals: cleanGlobals }] },
+  },
+  {
+    // 只在白名单网站上改写 window.external，操作的就是网页自己的对象
+    files: ["src/app/service/content/page/expose_external.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...pageRuntimeSyntax.filter(({ selector }) => !selector.startsWith("MemberExpression[object.name=/^(window|")),
       ],
     },
   },

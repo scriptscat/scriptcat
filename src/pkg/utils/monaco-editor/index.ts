@@ -98,7 +98,7 @@ export class LinterWorkerController {
   }
   static hookRemoveListener(event: string, fn: (...args: any[]) => void) {
     linterWorkerDeferred.promise.then((linterWorker) => {
-      linterWorker.myLinterHook.removeListener(event, fn);
+      linterWorker.myLinterHook.off(event, fn);
     });
   }
   static hookEmit(event: string, data: any) {

@@ -44,8 +44,10 @@ export function listenScriptInstallNavigation(
   open: (scriptUrl: string, openerTabId: number) => Promise<boolean>,
   options: { skill: boolean; responseStage: boolean }
 ) {
-  const installPageUrl = chrome.runtime.getURL("/src/install.html");
+  // 网页能导航到的只有动态地址（清单的 use_dynamic_url），重定向须用它；页面打开后，标签页的地址仍是固定的
+  const redirectTarget = chrome.runtime.getURL("/src/install.html");
   const ownPrefix = chrome.runtime.getURL("/");
+  const installPageUrl = `${ownPrefix}src/install.html`;
   const pending = new Map<number, PendingInstall>();
   // 就地显示着安装页的标签页 → 脚本地址：这个标签页的下一次提交若是其他扩展的页面，说明安装页被换走了
   const inPlace = new Map<number, string>();
@@ -69,7 +71,7 @@ export function listenScriptInstallNavigation(
       priority: INTERNAL_DNR_PRIORITY,
       action: {
         type: "redirect" as chrome.declarativeNetRequest.RuleActionType,
-        redirect: { regexSubstitution: `${installPageUrl}?url=\\1` },
+        redirect: { regexSubstitution: `${redirectTarget}?url=\\1` },
       },
       condition: options.responseStage
         ? { ...condition, responseHeaders: [{ header: "Content-Type", values: SCRIPT_CONTENT_TYPES }] }
@@ -144,7 +146,7 @@ export function listenScriptInstallNavigation(
       }
       const entry = pending.get(details.tabId);
       if (!entry || entry.loadingUrl !== details.url) return;
-      if (details.redirectUrl.startsWith(installPageUrl)) {
+      if (details.redirectUrl.startsWith(redirectTarget)) {
         // 自己的规则拿到了原标签页，安装页就地显示
         entry.loadingUrl = undefined;
         return;

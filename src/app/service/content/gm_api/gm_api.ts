@@ -1,6 +1,5 @@
-import { customClone, Native } from "../global";
+import { customClone } from "../global";
 import type { Message, MessageConnect } from "@Packages/message/types";
-import type { CustomEventMessage } from "@Packages/message/custom_event_message";
 import type {
   GMRegisterMenuCommandParam,
   GMUnRegisterMenuCommandParam,
@@ -20,12 +19,13 @@ import type { ValueUpdateDataEncoded } from "../types";
 import type { MenuClickData } from "../../service_worker/types";
 import { createMenuEvent } from "@App/pkg/utils/menu_event";
 import { connect, sendMessage } from "@Packages/message/client";
-import { ScriptEnvTag } from "@Packages/message/consts";
 import { getStorageName } from "@App/pkg/utils/utils";
 import { ListenerManager } from "../listener_manager";
-import { decodeRValue, encodeRValue, type REncoded } from "@App/pkg/utils/message_value";
+import { toBlobRef } from "@App/pkg/utils/blob_url";
+import { decodeRValue, encodeRValue, type TKeyValuePair } from "@App/pkg/utils/message_value";
 import { type TGMKeyValue } from "@App/app/repo/value";
 import type { ContextType } from "./gm_xhr";
+import type { ResponseStream } from "./response_stream";
 import { convObjectToURL, GM_xmlhttpRequest, toBlobURL, urlToDocumentInContentPage } from "./gm_xhr";
 // 导入 CAT Agent API 以触发装饰器注册
 // 注意：不能使用 import "./cat_agent"，sideEffects 配置会导致 tree-shaking 移除纯副作用导入
@@ -49,6 +49,14 @@ export interface IGM_Base {
   valueUpdate(data: ValueUpdateDataEncoded): void;
   valueSnapshot(value: Record<string, unknown>): void;
   emitEvent(event: string, eventId: string, data: any): void;
+}
+
+/** 存储值的副本在另一个环境时，把写入告知对方 */
+export interface ValueObserver {
+  /** 已写入一项，undefined 表示删除。可以攒到 flush 时一并送出 */
+  onWrite(key: string, value: unknown): void;
+  /** 即将执行值变更监听函数，监听函数须能读到此前写入的值 */
+  flush(): void;
 }
 
 export interface GMRequestHandle {
@@ -81,6 +89,25 @@ const execEnvInit = (execEnv: GMApi) => {
   }
 };
 
+/**
+ * 创建元素并插入页面。
+ *
+ * GM_addElement 须在 USER_SCRIPT 环境执行：页面的 CSP 与 TrustedTypes 会限制页面环境插入元素，不限制该环境
+ */
+const appendElement = (
+  parent: Node | null | undefined,
+  tagName: string,
+  attributes: Record<string, string | number>
+): Element => {
+  const element = document.createElement(tagName);
+  const { textContent, ...rest } = attributes;
+  for (const [name, value] of Object.entries(rest)) element.setAttribute(name, `${value}`);
+  if (textContent) element.textContent = `${textContent}`;
+  // 优先挂到 parent，否则挂到 head/body/任意节点
+  (parent || document.head || document.body || document.querySelector("*")).appendChild(element);
+  return element;
+};
+
 // GM_Base 定义内部用变量和函数。均使用@protected
 // 暂不考虑 Object.getOwnPropertyNames(GM_Base.prototype) 和 ts-morph 脚本生成
 class GM_Base implements IGM_Base {
@@ -94,9 +121,6 @@ class GM_Base implements IGM_Base {
   @GMContext.protected()
   protected message?: Message | null;
 
-  @GMContext.protected()
-  protected contentMsg!: Message;
-
   // Extension Context 无效时释放 scriptRes
   @GMContext.protected()
   protected scriptRes?: ScriptRunResource | null;
@@ -108,6 +132,17 @@ class GM_Base implements IGM_Base {
   // Extension Context 无效时释放 EE
   @GMContext.protected()
   protected EE?: EventEmitter | null;
+
+  @GMContext.protected()
+  protected valueObserver?: ValueObserver;
+
+  /** 脚本在页面环境运行时，由页面创建响应流 */
+  @GMContext.protected()
+  public openStream?: () => ResponseStream;
+
+  /** 按 @grant 开放的全部函数，键为函数名 */
+  @GMContext.protected()
+  public grantedAPIs!: { [name: string]: (...args: any[]) => any };
 
   @GMContext.protected()
   public context!: any;
@@ -178,6 +213,23 @@ class GM_Base implements IGM_Base {
     } as MessageRequest);
   }
 
+  /** 存储值的唯一写入处 */
+  @GMContext.protected()
+  protected writeValue(key: string, value: unknown) {
+    if (!this.scriptRes) return;
+    const valueStore = this.scriptRes.value;
+    if (value === undefined) delete valueStore[key];
+    else valueStore[key] = value;
+    this.valueObserver?.onWrite(key, value);
+  }
+
+  @GMContext.protected()
+  protected notifyValueChange(...args: Parameters<GMTypes.ValueChangeListener>) {
+    if (!this.valueChangeListener?.has(args[0])) return;
+    this.valueObserver?.flush();
+    this.valueChangeListener.execute(...args);
+  }
+
   @GMContext.protected()
   public valueUpdate(data: ValueUpdateDataEncoded) {
     if (!this.scriptRes || !this.valueChangeListener) return;
@@ -190,20 +242,15 @@ class GM_Base implements IGM_Base {
         settleValueWrite(id);
       }
       if (valueUpdated) {
-        const valueChanges = entries;
-        for (const [key, rTyped1, rTyped2] of valueChanges) {
-          const value = decodeRValue(rTyped1);
-          const oldValue = resync ? valueStore[key] : decodeRValue(rTyped2);
-          if (resync && Native.jsonStringify(oldValue) === Native.jsonStringify(value)) continue;
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          const key = entry[0];
+          const value = decodeRValue(entry[1]);
+          const oldValue = resync ? valueStore[key] : decodeRValue(entry[2]);
+          if (resync && JSON.stringify(oldValue) === JSON.stringify(value)) continue;
           // 触发,并更新值
-          if (value === undefined) {
-            if (valueStore[key] !== undefined) {
-              delete valueStore[key];
-            }
-          } else {
-            valueStore[key] = value;
-          }
-          this.valueChangeListener.execute(key, oldValue, value, remote, sender.tabId);
+          this.writeValue(key, value);
+          this.notifyValueChange(key, oldValue, value, remote, sender.tabId);
         }
       }
     }
@@ -217,18 +264,18 @@ class GM_Base implements IGM_Base {
   public valueSnapshot(value: Record<string, unknown>) {
     if (!this.scriptRes || !this.valueChangeListener) return;
     const valueStore = this.scriptRes.value;
-    for (const key of new Set([...Object.keys(valueStore), ...Object.keys(value)])) {
+    const keys = new Set([...Object.keys(valueStore), ...Object.keys(value)]);
+    for (const key of keys) {
       const oldValue = valueStore[key];
       const newValue = value[key];
-      if (oldValue === newValue || Native.jsonStringify(oldValue) === Native.jsonStringify(newValue)) continue;
-      if (newValue === undefined) delete valueStore[key];
-      else valueStore[key] = newValue;
-      this.valueChangeListener.execute(key, oldValue, newValue, true);
+      if (oldValue === newValue || JSON.stringify(oldValue) === JSON.stringify(newValue)) continue;
+      this.writeValue(key, newValue);
+      this.notifyValueChange(key, oldValue, newValue, true);
     }
     // 进入 bfcache 时消息通道关闭，此前写入的应答与回执都不会再来
-    for (const [id, { runFlag }] of pendingValueWrites) {
+    pendingValueWrites.forEach(({ runFlag }, id) => {
       if (runFlag === this.runFlag) settleValueWrite(id);
-    }
+    });
   }
 
   @GMContext.protected()
@@ -248,7 +295,6 @@ export default class GMApi extends GM_Base {
   constructor(
     public prefix: string,
     public message: Message,
-    public contentMsg: Message,
     public scriptRes: ScriptRunResource
   ) {
     // testing only 仅供测试用
@@ -322,16 +368,9 @@ export default class GMApi extends GM_Base {
     if (promise) {
       pendingValueWrites.set(id, { runFlag: a.runFlag, resolve: promise });
     }
-    if (value === undefined) {
-      delete a.scriptRes.value[key];
-    } else {
-      // 对object的value进行一次转化
-      if (value && typeof value === "object") {
-        value = customClone(value);
-      }
-      // customClone 可能返回 undefined
-      a.scriptRes.value[key] = value;
-    }
+    // 对object的value进行一次转化，customClone 可能返回 undefined
+    if (value && typeof value === "object") value = customClone(value);
+    a.writeValue(key, value);
     // 不属于任何标签页的 frame（如扩展页面里内嵌的网页）SW 无法连过去投递，SW 会把本次更新随应答带回；
     // 其他 frame 的应答为空，回执由投递的值更新完成
     a.sendMessage("GM_setValue", value === undefined ? [id, key] : [id, key, value]).then(
@@ -351,23 +390,13 @@ export default class GMApi extends GM_Base {
     if (promise) {
       pendingValueWrites.set(id, { runFlag: a.runFlag, resolve: promise });
     }
-    const valueStore = a.scriptRes.value;
-    const keyValuePairs = [] as [string, REncoded<unknown>][];
-    for (const [key, value] of Object.entries(values)) {
-      let value_ = value;
-      if (value_ === undefined) {
-        if (valueStore[key]) delete valueStore[key];
-      } else {
-        // 对object的value进行一次转化
-        if (value_ && typeof value_ === "object") {
-          value_ = customClone(value_);
-        }
-        // customClone 可能返回 undefined
-        valueStore[key] = value_;
-      }
+    const keyValuePairs = Object.entries(values).map(([key, value]): TKeyValuePair => {
+      // 对object的value进行一次转化，customClone 可能返回 undefined
+      if (value && typeof value === "object") value = customClone(value);
+      a.writeValue(key, value);
       // 避免undefined 等空值流失，先进行映射处理
-      keyValuePairs.push([key, encodeRValue(value_)]);
-    }
+      return [key, encodeRValue(value)];
+    });
     // 应答何时带回更新见 _GM_setValue
     a.sendMessage("GM_setValues", [id, keyValuePairs]).then((update) => update && a.valueUpdate(update));
     return id;
@@ -485,10 +514,8 @@ export default class GMApi extends GM_Base {
       console.warn("GM_deleteValues: keys must be string[]");
       return;
     }
-    const req = {} as Record<string, undefined>;
-    for (const key of keys) {
-      req[key] = undefined;
-    }
+    const req = Object.create(null) as Record<string, undefined>;
+    for (const key of keys) req[key] = undefined;
     _GM_setValues(this, null, req);
   }
 
@@ -500,10 +527,8 @@ export default class GMApi extends GM_Base {
       if (!Array.isArray(keys)) {
         throw new Error("GM.deleteValues: keys must be string[]");
       } else {
-        const req = {} as Record<string, undefined>;
-        for (const key of keys) {
-          req[key] = undefined;
-        }
+        const req = Object.create(null) as Record<string, undefined>;
+        for (const key of keys) req[key] = undefined;
         _GM_setValues(this, resolve, req);
       }
     });
@@ -541,7 +566,7 @@ export default class GMApi extends GM_Base {
   public GM_log(message: string, level: GMTypes.LoggerLevel = "info", ...labels: GMTypes.LoggerLabel[]): void {
     if (this.isInvalidContext()) return;
     if (typeof message !== "string") {
-      message = Native.jsonStringify(message);
+      message = JSON.stringify(message);
     }
     this.sendMessage("GM_log", [`${message}`, `${level}`, labels]);
   }
@@ -574,9 +599,7 @@ export default class GMApi extends GM_Base {
     // 上下文已失效时直接返回，避免访问已释放的 message 造成异常
     if (this.isInvalidContext()) return undefined;
 
-    const message = this.message as CustomEventMessage | null;
-    const isContentEnv = !!message && message.envTag === ScriptEnvTag.content;
-    return urlToDocumentInContentPage(this, url, isContentEnv);
+    return urlToDocumentInContentPage(this, url);
   }
 
   static _GM_cookie(
@@ -714,15 +737,15 @@ export default class GMApi extends GM_Base {
       listener = undefined;
     }
     // 浅拷贝避免修改/共用参数
-    const options: SWScriptMenuItemOption = (
+    const options: SWScriptMenuItemOption = Object.assign(
+      Object.create(null),
       typeof options_or_accessKey === "string"
         ? { accessKey: options_or_accessKey }
-        : options_or_accessKey
-          ? { ...options_or_accessKey, id: undefined, individual: undefined } // id不直接储存在options (id 影响 groupKey 操作)
-          : {}
-    ) as ScriptMenuItemOption;
+        : options_or_accessKey && { ...options_or_accessKey, id: undefined, individual: undefined } // id不直接储存在options (id 影响 groupKey 操作)
+    );
     const isSeparator = !listener && !name;
-    let isIndividual = typeof options_or_accessKey === "object" ? options_or_accessKey.individual : undefined;
+    const given = typeof options_or_accessKey === "object" ? options_or_accessKey : undefined;
+    let isIndividual = given?.individual;
     if (isIndividual === undefined && isSeparator) {
       isIndividual = true;
     }
@@ -741,8 +764,7 @@ export default class GMApi extends GM_Base {
     } else {
       options.mSeparator = false;
     }
-    let providedId: string | number | undefined =
-      typeof options_or_accessKey === "object" ? options_or_accessKey.id : undefined;
+    let providedId: string | number | undefined = given?.id;
     if (providedId === undefined) providedId = this.menuIdCounter! += 1; // 如无指定，使用累计器id
     const ret = providedId! as TScriptMenuItemID;
     providedId = `t${providedId!}`; // 见 TScriptMenuItemID 注释
@@ -791,24 +813,7 @@ export default class GMApi extends GM_Base {
   public GM_addStyle(css: string): Element | undefined {
     if (!this.message || !this.scriptRes) return;
     if (typeof css !== "string") throw new Error("The parameter 'css' of GM_addStyle shall be a string.");
-    // 与content页的消息通讯实际是同步,此方法不需要经过background
-    // 这里直接使用同步的方式去处理, 不要有promise
-    const resp = (<CustomEventMessage>this.contentMsg).syncSendMessage({
-      action: `content/runtime/addElement`,
-      data: {
-        params: [
-          null,
-          "style",
-          {
-            textContent: css,
-          },
-        ],
-      },
-    });
-    if (resp.code) {
-      throw new Error(resp.message);
-    }
-    return (<CustomEventMessage>this.contentMsg).getAndDelRelatedTarget(resp.data) as Element;
+    return appendElement(null, "style", { textContent: css });
   }
 
   @GMContext.API({ depend: ["GM_addStyle"] })
@@ -826,21 +831,12 @@ export default class GMApi extends GM_Base {
     attrs: Record<string, string | number | boolean> | null = {}
   ): Element | undefined {
     if (!this.message || !this.scriptRes) return;
-    // 与content页的消息通讯实际是同步, 此方法不需要经过background
-    // 这里直接使用同步的方式去处理, 不要有promise
-    // 在content脚本执行的话，与直接 DOM 无异
-    // TrustedTypes 限制了对 DOM 的 innerHTML/outerHTML 的操作 (TrustedHTML)
-    // TrustedTypes 限制了对 script 的 innerHTML/outerHTML/textContent/innerText 的操作 (TrustedScript)
-    // CSP 限制了对 appendChild/insertChild/replaceChild/insertAdjacentElement ... 等DOM插入移除操作
-
-    let parentNodeId: number | null;
+    let parent: Node | null = null;
     if (typeof parentNode !== "string") {
-      const id = (<CustomEventMessage>this.contentMsg).sendRelatedTarget(parentNode);
-      parentNodeId = id;
+      parent = parentNode;
     } else {
-      parentNodeId = null;
       attrs = (tagName || {}) as Record<string, string | number | boolean>;
-      tagName = parentNode as string;
+      tagName = parentNode;
     }
 
     if (typeof tagName !== "string") throw new Error("The parameter 'tagName' of GM_addElement shall be a string.");
@@ -848,37 +844,21 @@ export default class GMApi extends GM_Base {
       throw new Error("The parameter 'attrs' of GM_addElement shall be an object.");
     }
 
-    // 控制传送参数，避免参数出现 non-json-selizable
-    const attrsCT = {} as Record<string, string | number>;
-    const setAttr = {} as Record<string, any>;
-    for (const [key, value] of Object.entries(attrs as Record<string, any>)) {
+    const attrsCT = Object.create(null) as Record<string, string | number>;
+    const setAttr = Object.create(null) as Record<string, any>;
+    for (const [key, value] of Object.entries(attrs || {})) {
       if (typeof value === "string" || typeof value === "number") {
         // 数字不是标准的 attribute value type, 但常见于实际使用
         attrsCT[key] = value;
       } else {
         // property setter for non attribute (e.g. Function, Symbol, boolean, etc)
-        // Function, Symbol 无法跨环境传递
         setAttr[key] = value;
       }
     }
 
-    // 使用contentMsg同步发送消息到content脚本，由content脚本创建元素并返回
-    // 不使用message，因为message是在scripting环境处理的，会因为扩展的 CSP 而无法操作 DOM
-    const resp = (<CustomEventMessage>this.contentMsg).syncSendMessage({
-      action: `content/runtime/addElement`,
-      data: {
-        params: [parentNodeId, tagName, attrsCT],
-      },
-    });
-    if (resp.code) {
-      throw new Error(resp.message);
-    }
-
-    const el = (<CustomEventMessage>this.contentMsg).getAndDelRelatedTarget(resp.data) as Element;
+    const el = appendElement(parent, tagName, attrsCT);
     // 设置属性
-    for (const [key, value] of Object.entries(setAttr)) {
-      (el as any)[key] = value;
-    }
+    Object.assign(el, setAttr);
 
     // 回传元素
     return el;
@@ -945,16 +925,15 @@ export default class GMApi extends GM_Base {
       file: details.file,
     };
     if (action === "upload") {
-      const url = await toBlobURL(this, details.data);
-      sendDetails.data = url;
+      sendDetails.data = toBlobRef(details.data);
     }
     this.sendMessage("CAT_fileStorage", [`${action}`, sendDetails]).then(
       async (resp: { action: string; data: any }) => {
         switch (resp.action) {
           case "onload": {
             if (action === "download") {
-              // 读取blob
-              const blob = await this.CAT_fetchBlob(resp.data);
+              // blob 地址，或 Blob 本身（Firefox）
+              const blob = typeof resp.data === "string" ? await this.CAT_fetchBlob(resp.data) : resp.data;
               details.onload && details.onload(blob);
             } else {
               details.onload && details.onload(resp.data);
@@ -984,8 +963,7 @@ export default class GMApi extends GM_Base {
   public "GM.xmlHttpRequest"(details: GMTypes.XHRDetails): Promise<GMTypes.XHRResponse> & GMRequestHandle {
     const { retPromise, abort } = GM_xmlhttpRequest(this, details, true);
     const ret = retPromise as Promise<GMTypes.XHRResponse> & GMRequestHandle;
-    ret.abort = abort;
-    return ret;
+    return Object.assign(ret, { abort });
   }
 
   /**
@@ -1267,8 +1245,7 @@ export default class GMApi extends GM_Base {
     const details = typeof arg1 === "string" ? { url: arg1, name: arg2 } : { ...arg1 };
     const { retPromise, abort } = _GM_download(this, details as GMTypes.DownloadDetails<string | Blob | File>, true);
     const ret = retPromise as Promise<GMTypes.XHRResponse> & GMRequestHandle;
-    ret.abort = abort;
-    return ret;
+    return Object.assign(ret, { abort });
   }
 
   static _GM_notification(
@@ -1283,7 +1260,7 @@ export default class GMApi extends GM_Base {
     gmApi.eventId += 1;
     let data: GMTypes.NotificationDetails;
     if (typeof detail === "string") {
-      data = {};
+      data = Object.create(null) as GMTypes.NotificationDetails;
       data.text = detail;
       switch (arguments.length) {
         case 4:
@@ -1299,7 +1276,7 @@ export default class GMApi extends GM_Base {
           break;
       }
     } else {
-      data = Object.assign({}, detail);
+      data = Object.assign(Object.create(null), detail);
       data.ondone = data.ondone || <GMTypes.NotificationOnDone>ondone;
     }
     let click: GMTypes.NotificationOnClick;
@@ -1324,7 +1301,7 @@ export default class GMApi extends GM_Base {
     gmApi.sendMessage("GM_notification", [customClone(data), notificationId]).then((id) => {
       if (!gmApi.EE) return;
       if (create) {
-        create.apply({ id }, [id]);
+        create.call({ id }, id);
       }
       if (typeof data.tag === "string") {
         notificationTagMap.set(data.tag, id);
@@ -1361,8 +1338,8 @@ export default class GMApi extends GM_Base {
               title: data.title,
               url: data.url,
             };
-            click && click.apply({ id }, [clickEvent]);
-            done && done.apply({ id }, []);
+            click?.call({ id }, clickEvent);
+            done?.call({ id });
 
             if (!isPreventDefault) {
               if (typeof data.url === "string") {
@@ -1375,7 +1352,7 @@ export default class GMApi extends GM_Base {
             break;
           }
           case "close": {
-            done && done.apply({ id }, [resp.params.byUser]);
+            done?.call({ id }, resp.params.byUser);
             clearNotificationIdMap();
             gmApi.EE.removeAllListeners("GM_notification:" + gmApi.eventId);
             break;
@@ -1426,11 +1403,11 @@ export default class GMApi extends GM_Base {
   @GMContext.API({ depend: ["GM_closeInTab"] })
   public GM_openInTab(url: string, param?: GMTypes.OpenTabOptions | boolean): GMTypes.Tab | undefined {
     if (this.isInvalidContext()) return undefined;
-    let option = {} as GMTypes.OpenTabOptions;
+    const option = Object.create(null) as GMTypes.OpenTabOptions;
     if (typeof param === "boolean") {
       option.active = !param; // Greasemonkey 3.x loadInBackground
     } else if (param) {
-      option = { ...param } as GMTypes.OpenTabOptions;
+      Object.assign(option, param);
     }
     if (typeof option.active !== "boolean" && typeof option.loadInBackground === "boolean") {
       // TM 同时兼容 active 和 loadInBackground ( active 优先 )
@@ -1446,14 +1423,28 @@ export default class GMApi extends GM_Base {
       // SC 预设 setParent: true 以避免不可预计的问题
     }
     let tabid: any;
+    let closeRequested = false;
 
+    let closed = false;
+    let onclose: GMTypes.Tab["onclose"] = () => {};
+    // 写成访问器：句柄可能交给另一个环境的脚本，它随时会改 onclose、读 closed
     const ret: GMTypes.Tab = {
       close: () => {
-        tabid && this.GM_closeInTab(tabid);
+        if (tabid) this.GM_closeInTab(tabid);
+        else closeRequested = true; // 标签页还没建好，建好后再关闭
       },
-      closed: false,
-      // 占位
-      onclose() {},
+      get closed() {
+        return closed;
+      },
+      set closed(value) {
+        closed = value;
+      },
+      get onclose() {
+        return onclose;
+      },
+      set onclose(value) {
+        onclose = value;
+      },
     };
 
     this.sendMessage("GM_openInTab", [url, option as GMTypes.SWOpenTabOptions]).then((id) => {
@@ -1478,6 +1469,7 @@ export default class GMApi extends GM_Base {
               break;
           }
         });
+        if (closeRequested) this.GM_closeInTab(id);
       } else {
         ret.onclose && ret.onclose();
         ret.closed = true;

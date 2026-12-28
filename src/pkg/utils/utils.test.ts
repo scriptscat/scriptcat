@@ -704,7 +704,7 @@ describe("openInCurrentTab", () => {
     try {
       await openInCurrentTab("/src/options.html");
     } finally {
-      (chrome.tabs as any).hook.removeListener("create", onCreate);
+      (chrome.tabs as any).hook.off("create", onCreate);
     }
     expect(created?.url).toBe("/src/options.html");
     // getCurrentTab 返回 index:0 的标签，新标签应排在其后

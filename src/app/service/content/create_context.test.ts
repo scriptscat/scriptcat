@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ScriptLoadInfo, TScriptInfo } from "@App/app/repo/scripts";
 import { encodeRValue } from "@App/pkg/utils/message_value";
-import { createContext, createProxyContext, shouldFnBind, type RealmRoots } from "./create_context";
+import { createContext } from "./create_context";
+import { captureGlobals, createProxyContext, type RealmRoots } from "./page/sandbox_window";
 import { trimScriptInfo } from "./utils";
 
 type AnyRecord = Record<PropertyKey, any>;
@@ -67,7 +68,7 @@ const createSplitRealmRoots = () => {
 
   // PseudoWindow 的 identity/brand 證據。
   hostWindow[Symbol.toStringTag] = "Window";
-  hostWindow.constructor = function HostWindow() {};
+  hostWindow.constructor = class HostWindow {};
   Object.defineProperty(hostWindow, "__proto__", {
     configurable: true,
     enumerable: false,
@@ -283,27 +284,231 @@ const createTestContext = (grants: string[], metadata: Record<string, string[]> 
     { script: { name: "create-context-test" }, scriptMetaStr: "" },
     "vitest",
     undefined as any,
-    undefined as any,
     new Set(grants)
   );
 
-describe("shouldFnBind", () => {
-  it("只把 native-like callable 視為需要 receiver binding", () => {
-    expect(shouldFnBind(Object.prototype.valueOf)).toBe(true);
-    expect(shouldFnBind(() => undefined)).toBe(false);
-    expect(shouldFnBind(function userFunction() {})).toBe(false);
-    expect(shouldFnBind(function Constructor() {})).toBe(false);
-    expect(shouldFnBind(new Proxy(Object.prototype.valueOf, {}))).toBe(true);
+describe("window 上非原生的函数", () => {
+  const callVia = {
+    自有属性: (host: AnyRecord, fn: unknown) => (host.fetch = fn),
+    原型的成员: (_: AnyRecord, fn: unknown, prototype: AnyRecord) => (prototype.fetch = fn),
+    访问器返回的函数: (host: AnyRecord, fn: unknown) =>
+      Object.defineProperty(host, "fetch", { configurable: true, get: () => fn }),
+    "自有属性，且用 Proxy 封装": (host: AnyRecord, fn: any) => (host.fetch = new Proxy(fn, {})),
+    伪造自身的源码: (host: AnyRecord, fn: any) =>
+      (host.fetch = Object.assign(fn, { toString: () => "function Fetch() { [native code] }" })),
+  };
 
-    const userArrow = () => undefined;
-    const userFunction = function userFunction() {};
-    // A Proxy hides the original source and presents a native-like string, so the heuristic binds it.
-    expect(shouldFnBind(new Proxy(userArrow, {}))).toBe(true);
-    expect(shouldFnBind(new Proxy(userFunction, {}))).toBe(false);
+  it.each(Object.entries(callVia))("%s被脚本直接调用时，this 是真正的 window 而不是沙盒", (_, install) => {
+    const { roots, hostWindow, hostWindowPrototype } = createSharedRealmRoots();
+    const seen: unknown[] = [];
+    install(
+      hostWindow,
+      function received(this: unknown, ...args: unknown[]) {
+        seen.push(this, ...args);
+        return "result";
+      },
+      hostWindowPrototype
+    );
+    const sandbox = createProxyContext({ GM_test: "granted" }, roots) as AnyRecord;
+
+    expect(sandbox.fetch("arg")).toBe("result");
+    expect(new Function("with (arguments[0]) return fetch('arg')")(sandbox)).toBe("result");
+    expect(seen).toEqual([hostWindow, "arg", hostWindow, "arg"]);
+    expect(seen).not.toContain(sandbox);
+  });
+
+  it("原生函数不经沙盒也能调用，this 为真正的 window", () => {
+    const { roots, hostWindow } = createSharedRealmRoots();
+    hostWindow.valueOf = Object.prototype.valueOf;
+    const { valueOf } = createProxyContext({}, roots) as AnyRecord;
+
+    expect(valueOf()).toBe(hostWindow);
+  });
+
+  it("以 Proxy 封装的原生函数，脚本放到其他对象上调用时 this 仍为 window", () => {
+    const { roots, hostWindow } = createSharedRealmRoots();
+    hostWindow.valueOf = new Proxy(Object.prototype.valueOf, {});
+    const { valueOf } = createProxyContext({}, roots) as AnyRecord;
+
+    expect({ valueOf }.valueOf()).toBe(hostWindow);
+  });
+
+  it("创建沙盒时不执行网页放在 window 上的 Proxy 与访问器", () => {
+    const { roots, hostWindow } = createSharedRealmRoots();
+    const executed: string[] = [];
+    const traps = new Proxy({}, { get: (_, trap) => void executed.push(String(trap)) });
+    for (const name of ["fetch", "Library"]) hostWindow[name] = new Proxy(function () {}, traps);
+    for (const name of ["accessor", "constructor"]) {
+      Object.defineProperty(hostWindow, name, { configurable: true, get: () => void executed.push(name) });
+    }
+
+    createProxyContext({}, roots);
+
+    expect(executed).toEqual([]);
+  });
+
+  it("其他扩展放在 window 上的库，仍可带静态成员、作构造函数，也可指定 this", () => {
+    const { roots, hostWindow } = createSharedRealmRoots();
+    const library: AnyRecord = function library(this: AnyRecord) {
+      if (new.target) this.created = true;
+      return this;
+    };
+    library.version = "1.0";
+    library.prototype.method = () => "method";
+    hostWindow.library = library;
+    const sandbox = createProxyContext({}, roots) as AnyRecord;
+
+    expect(sandbox.library.version).toBe("1.0");
+    const instance = new sandbox.library();
+    expect(instance.created).toBe(true);
+    expect(instance.method()).toBe("method");
+    expect(instance).toBeInstanceOf(library as any);
+    expect(instance).toBeInstanceOf(sandbox.library);
+    const receiver = {};
+    expect(sandbox.library.call(receiver)).toBe(receiver);
+    expect(sandbox.library).toBe(sandbox.library);
+  });
+
+  it("原生构造函数与 class 保持原样，与页面共用同一个对象", () => {
+    const { roots, hostWindow } = createSharedRealmRoots();
+    hostWindow.Proxy = Proxy; // 与 NodeFilter 一样没有 prototype
+    const sandbox = createProxyContext({}, roots) as AnyRecord;
+
+    for (const key of ["Object", "Array", "Date", "Promise", "Proxy", "Event", "XMLHttpRequestLike"]) {
+      expect(sandbox[key]).toBe(hostWindow[key]);
+    }
+  });
+
+  it("名为 class 的简写方法不能取得沙盒", () => {
+    const { roots, hostWindow } = createSharedRealmRoots();
+    const seen: unknown[] = [];
+    const holder = {
+      class(this: unknown, tag: string) {
+        seen.push(this, tag);
+        return "ok";
+      },
+      classFoo(this: unknown, tag: string) {
+        seen.push(this, tag);
+        return "ok";
+      },
+    };
+    hostWindow.fetch = holder.class;
+    hostWindow.atob = new Function("seen", "return ({ class (tag) { seen.push(this, tag); return 'ok'; } }).class")(
+      seen
+    );
+    hostWindow.btoa = new Function(
+      "seen",
+      "return ({ class /*c*/ (tag) { seen.push(this, tag); return 'ok'; } }).class"
+    )(seen);
+    hostWindow.classFoo = holder.classFoo;
+    const sandbox = createProxyContext({ GM_test: "granted" }, roots) as AnyRecord;
+
+    expect(sandbox.fetch("tight")).toBe("ok");
+    expect(sandbox.atob("spaced")).toBe("ok");
+    expect(sandbox.btoa("comment")).toBe("ok");
+    expect(sandbox.classFoo("prefix")).toBe("ok");
+    expect(seen).toEqual([hostWindow, "tight", hostWindow, "spaced", hostWindow, "comment", hostWindow, "prefix"]);
+    expect(seen).not.toContain(sandbox);
+  });
+
+  it("访问器返回的原生函数，this 是真正的 window 而不是沙盒", () => {
+    const { roots, hostWindow } = createSharedRealmRoots();
+    Object.defineProperty(hostWindow, "valueGetter", {
+      configurable: true,
+      get: () => Object.prototype.valueOf,
+    });
+    const sandbox = createProxyContext({ GM_test: "granted" }, roots) as AnyRecord;
+
+    expect(sandbox.valueGetter()).toBe(hostWindow);
+  });
+
+  it("原生方法带有自有的 prototype 时，仍以真正的 window 为 this", () => {
+    const { roots, hostWindow } = createSharedRealmRoots();
+    const { valueOf } = Object.prototype;
+    hostWindow.fetch = valueOf;
+    Object.defineProperty(valueOf, "prototype", { configurable: true, value: { marker: 1 } });
+    try {
+      const sandbox = createProxyContext({ GM_test: "granted" }, roots) as AnyRecord;
+      expect(sandbox.fetch()).toBe(hostWindow);
+      expect(sandbox.fetch.prototype.marker).toBe(1);
+    } finally {
+      Reflect.deleteProperty(valueOf, "prototype");
+    }
+  });
+
+  it("沙盒没有 __defineGetter__ 等旧方法，脚本不会误把访问器定义到页面上", () => {
+    const sandbox = createProxyContext({}, { realmGlobal: window, hostWindow: window }) as AnyRecord;
+    for (const key of ["__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"]) {
+      expect(sandbox[key]).toBeUndefined();
+    }
+  });
+
+  it("eval 保持直接调用语义，但被替换成其他函数时仍不能取得沙盒", () => {
+    const { roots, hostWindow } = createSharedRealmRoots();
+    hostWindow.eval = eval;
+    const sandbox = createProxyContext({ GM_test: "granted" }, roots) as AnyRecord;
+    expect(sandbox.eval).toBe(eval);
+    expect(
+      new Function("with (arguments[0]) { const local = 1; return [eval('GM_test'), eval('local')]; }")(sandbox)
+    ).toEqual(["granted", 1]);
+
+    const { roots: tamperedRoots, hostWindow: tamperedHost } = createSharedRealmRoots();
+    tamperedHost.eval = Object.prototype.valueOf;
+    const tamperedSandbox = createProxyContext({ GM_test: "granted" }, tamperedRoots) as AnyRecord;
+    expect(tamperedSandbox.eval()).toBe(tamperedHost);
+  });
+
+  it("frames / parent 在创建沙盒时不触发访问器，被替换为函数时也不传入沙盒", () => {
+    const { roots, hostWindow } = createSharedRealmRoots();
+    const seen: unknown[] = [];
+    let getterCalls = 0;
+    Object.defineProperty(hostWindow, "frames", {
+      configurable: true,
+      enumerable: true,
+      get() {
+        getterCalls++;
+        return function (this: unknown) {
+          seen.push(this);
+          return "frames-fn";
+        };
+      },
+    });
+
+    const sandbox = createProxyContext({ GM_test: "granted" }, roots) as AnyRecord;
+    expect(getterCalls).toBe(0);
+    expect(sandbox.frames()).toBe("frames-fn");
+    expect(seen).toEqual([hostWindow]);
   });
 });
 
 describe("createContext: capability and lifecycle contract", () => {
+  it("挂载 GM_cookie.set 等下级函数时，不触发页面在 Object.prototype 上设的访问器", () => {
+    const names = ["set", "list", "delete"];
+    const received: unknown[] = [];
+    for (const name of names) {
+      Object.defineProperty(Object.prototype, name, {
+        configurable: true,
+        get: () => undefined,
+        set: (value) => received.push(value),
+      });
+    }
+    let context: ReturnType<typeof createContext>;
+    try {
+      context = createContext(
+        createScriptInfo({ grant: ["GM_cookie"] }),
+        { script: { name: "create-context-test" }, scriptMetaStr: "" },
+        "vitest",
+        undefined as any,
+        new Set(["GM_cookie"])
+      );
+    } finally {
+      for (const name of names) delete (Object.prototype as unknown as Record<string, unknown>)[name];
+    }
+
+    expect(received).toEqual([]);
+    for (const name of names) expect(context.GM_cookie[name]).toBeTypeOf("function");
+  });
+
   const resourceGrantChecks: Array<{
     grant: string;
     read: (context: ReturnType<typeof createContext>) => unknown;
@@ -330,7 +535,6 @@ describe("createContext: capability and lifecycle contract", () => {
       trimmed,
       { script: { name: "create-context-test" }, scriptMetaStr: "" },
       "vitest",
-      undefined as any,
       undefined as any,
       new Set([grant])
     );
@@ -415,14 +619,7 @@ describe("createContext: capability and lifecycle contract", () => {
 
   it("失效清理是 idempotent，且舊 value listener 不再收到更新", () => {
     const script = createScriptInfo();
-    const context = createContext(
-      script,
-      {},
-      "vitest",
-      undefined as any,
-      undefined as any,
-      new Set(["GM_addValueChangeListener"])
-    );
+    const context = createContext(script, {}, "vitest", undefined as any, new Set(["GM_addValueChangeListener"]));
     const listener = vi.fn();
     context.GM_addValueChangeListener("foo", listener);
 
@@ -455,6 +652,60 @@ describe("createContext: capability and lifecycle contract", () => {
   });
 });
 
+describe.sequential("createProxyContext: 网页改动过的环境", () => {
+  beforeAll(() => {
+    captureGlobals(); // inject.js 启动时已复制，先于网页的改动
+  });
+
+  it("网页在 Object.prototype 上设描述符字段的访问器时，取不到沙盒与 GM 函数", () => {
+    const captured: PropertyDescriptor[] = [];
+    const fields = ["value", "writable"] as const;
+    const gmFunction = () => {};
+    let sandbox: Record<string, unknown> | undefined;
+    for (const field of fields) {
+      const accessor = Object.create(null);
+      accessor.configurable = true;
+      accessor.get = function (this: PropertyDescriptor) {
+        captured[captured.length] = this;
+        return undefined;
+      };
+      Object.defineProperty(Object.prototype, field, accessor);
+    }
+    try {
+      sandbox = createProxyContext({ GM_test: gmFunction, onurlchange: null });
+    } finally {
+      for (const field of fields) Reflect.deleteProperty(Object.prototype, field);
+    }
+    expect(captured).toEqual([]);
+    expect(sandbox!.GM_test).toBe(gmFunction);
+  });
+
+  it.each(["eval", "define", "customName", "onload", "document"])(
+    "window.%s 是访问器时，其 this 不会是沙盒",
+    (name) => {
+      const seen: unknown[] = [];
+      const record = function (this: unknown) {
+        seen.push(this);
+      };
+      const realmGlobal = Object.defineProperty({}, name, { configurable: true, get: record, set: record });
+      const hostWindow = { addEventListener: () => {}, removeEventListener: () => {} };
+      const sandbox = createProxyContext({}, { realmGlobal, hostWindow }) as Record<string, unknown>;
+      void sandbox[name];
+      sandbox[name] = 1;
+      expect(seen).not.toContain(sandbox);
+    }
+  );
+
+  it("window 上以 symbol 为键的成员不带入沙盒，with 语句不会触发网页的代码", () => {
+    const get = vi.fn(() => ({ GM_test: true }));
+    const realmGlobal = Object.defineProperty({}, Symbol.unscopables, { configurable: true, get });
+    const hostWindow = { addEventListener: () => {}, removeEventListener: () => {} };
+    const sandbox = createProxyContext({ GM_test: "granted" }, { realmGlobal, hostWindow });
+    expect(new Function("scope", "with (scope) { return GM_test; }")(sandbox)).toBe("granted");
+    expect(get).not.toHaveBeenCalled();
+  });
+});
+
 describe.sequential("createProxyContext: module default split roots", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -475,10 +726,9 @@ describe.sequential("createProxyContext: module default split roots", () => {
       { script: { name: "create-context-test" }, scriptMetaStr: "" },
       "vitest",
       undefined as any,
-      undefined as any,
       new Set<string>()
     );
-    const sandbox = module.createProxyContext(context);
+    const sandbox = (await import("./page/sandbox_window.js")).createProxyContext(context);
 
     expect(sandbox.dynamicPrototypeMethod()).toBe(fixture.hostWindow);
     expect(sandbox.dynamicPrototypeValue).toBe(fixture.hostWindow.dynamicPrototypeValue);
@@ -498,10 +748,9 @@ describe.sequential("createProxyContext: module default split roots", () => {
       { script: { name: "create-context-test" }, scriptMetaStr: "" },
       "vitest",
       undefined as any,
-      undefined as any,
       new Set<string>()
     );
-    const sandbox = module.createProxyContext(context);
+    const sandbox = (await import("./page/sandbox_window.js")).createProxyContext(context);
 
     expect(sandbox.NodeLike.ELEMENT_NODE).toBe(1);
     expect(sandbox.NodeLike.prototype).toBe(fixture.hostWindow.NodeLike.prototype);
@@ -520,10 +769,9 @@ describe.sequential("createProxyContext: module default split roots", () => {
       { script: { name: "create-context-test" }, scriptMetaStr: "" },
       "vitest",
       undefined as any,
-      undefined as any,
       new Set<string>()
     );
-    const sandbox = module.createProxyContext(context);
+    const sandbox = (await import("./page/sandbox_window.js")).createProxyContext(context);
 
     expect(context.unsafeWindow).toBe(fixture.hostWindow);
     expect(sandbox.unsafeWindow).toBe(fixture.hostWindow);
@@ -544,10 +792,9 @@ describe.sequential("createProxyContext: module default split roots", () => {
       { script: { name: "create-context-test" }, scriptMetaStr: "" },
       "vitest",
       undefined as any,
-      undefined as any,
       new Set(["window.onurlchange"])
     );
-    const sandbox = module.createProxyContext(context);
+    const sandbox = (await import("./page/sandbox_window.js")).createProxyContext(context);
     const handler = vi.fn(function (this: unknown, event: any) {
       expect(this).toBe(sandbox);
       expect(event.type).toBe("urlchange");
@@ -590,6 +837,7 @@ describe("createProxyContext: deterministic realm contract", () => {
     expect(first.sandbox.module).toBeUndefined();
     expect(first.sandbox.exports).toBeUndefined();
     expect(first.sandbox.console).not.toBe(console);
+    expect(String(first.sandbox.console)).toBe("[object console]");
 
     const dollar = first.sandbox.$;
     expect(dollar).toBe(first.sandbox);
@@ -717,7 +965,6 @@ describe("createProxyContext: deterministic realm contract", () => {
     expect(sandbox.NodeLike.ELEMENT_NODE).toBe(1);
     expect(sandbox.NodeLike.prototype).toBe(fixture.hostWindow.NodeLike.prototype);
     expect(sandbox.FilterLike.SHOW_TEXT).toBe(4);
-    expect(sandbox.FilterLike).toBe(fixture.hostWindow.FilterLike);
     expect(sandbox.XMLHttpRequestLike.DONE).toBe(4);
     expect(sandbox.XMLHttpRequestLike.prototype).toBe(fixture.hostWindow.XMLHttpRequestLike.prototype);
   });
@@ -944,7 +1191,6 @@ describe("createProxyContext: deterministic realm contract", () => {
       GM_getValue: api,
       runFlag: "internal-run-flag",
       message: { secret: true },
-      contentMsg: { secret: true },
       grantSet: new Set(["GM_getValue"]),
       EE: { secret: true },
     });
@@ -952,9 +1198,31 @@ describe("createProxyContext: deterministic realm contract", () => {
     expect(fixture.sandbox.GM_getValue).toBe(api);
     expect(fixture.sandbox.runFlag).toBeUndefined();
     expect(fixture.sandbox.message).toBeUndefined();
-    expect(fixture.sandbox.contentMsg).toBeUndefined();
     expect(fixture.sandbox.grantSet).toBeUndefined();
     expect(fixture.sandbox.EE).toBeUndefined();
+  });
+
+  it.each([
+    ["window 自身", (fixture: ReturnType<typeof createSplitRealmRoots>) => fixture.hostWindow],
+    ["window 的原型", (fixture: ReturnType<typeof createSplitRealmRoots>) => fixture.hostWindowPrototype],
+    ["realmGlobal", (fixture: ReturnType<typeof createSplitRealmRoots>) => fixture.realmGlobal],
+  ])("%s 上有锁死的同名 setter 时，GM API 仍写入沙盒且不触发它", (_, ownerOf) => {
+    const fixture = createSplitRealmRoots();
+    const received = vi.fn();
+    const names = ["GM_getValue", "GM_info", "unsafeWindow", "close", "focus", "console", "define"];
+    for (const name of names) {
+      Object.defineProperty(ownerOf(fixture), name, { configurable: false, get: () => "page", set: received });
+    }
+    const api = { GM_getValue: vi.fn(), GM_info: {}, unsafeWindow: fixture.hostWindow };
+    const granted = { close: vi.fn(), focus: vi.fn() };
+    const context = Object.assign(Object.create(null), { ...api, window: granted });
+
+    const sandbox = createProxyContext(context, fixture.roots);
+
+    expect(received).not.toHaveBeenCalled();
+    expect(sandbox).toMatchObject({ ...api, ...granted, define: undefined });
+    expect(sandbox.console).not.toBe("page");
+    expect(Reflect.set(sandbox, "GM_getValue", 1)).toBe(true);
   });
 
   it("沒有 window.onurlchange grant 時不建立 accessor 或 host navigation channel", () => {

@@ -8,6 +8,21 @@ afterEach(() => {
 });
 
 describe("LoggerCore 持久化日志级别", () => {
+  it("不输出的日志不读取标签内容", () => {
+    const writer = createWriter();
+    const logger = new LoggerCore({ writer, level: "info", consoleLevel: "none", labels: {} }).logger();
+    const read = vi.fn();
+
+    logger.trace("trace message", {
+      get data() {
+        return read();
+      },
+    });
+
+    expect(read).not.toHaveBeenCalled();
+    expect(writer.write).not.toHaveBeenCalled();
+  });
+
   it("开发环境默认应持久化 debug 但不持久化 trace", () => {
     vi.stubEnv("NODE_ENV", "development");
     const writer = createWriter();

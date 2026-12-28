@@ -57,6 +57,8 @@ export interface MessageConnect {
   sendMessage(data: TMessage): void;
   disconnect(ignoreAlreadyDisconnected?: boolean): void;
   onDisconnect(callback: (isSelfDisconnected: boolean) => void): void;
+  /** 仅扩展连接提供 */
+  getPort?(): chrome.runtime.Port;
 }
 
 export type ExtMessageSender = {

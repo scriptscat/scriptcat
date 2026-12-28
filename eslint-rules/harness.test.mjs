@@ -541,4 +541,99 @@ describe("harness lint 规则", () => {
       expect(ruleCountAt({ code, filename: "src/app/foo.tsx", ruleId: RULE })).toBe(0);
     });
   });
+
+  describe("inject.js 的模块只使用干净环境的对象，且不把它们交出去", () => {
+    const RULE = "no-restricted-syntax";
+    const filename = "src/app/service/content/page/page_values.ts";
+    const count = (code, name = filename) => ruleCountAt({ code, filename: name, ruleId: RULE });
+
+    it.each([
+      ["把干净环境的函数当作值传出", `fn(Reflect.apply); fn([JSON.stringify]);`, 2],
+      ["使用网页类型的原型与静态方法", `pageRealm.Promise.prototype; pageRealm.Error.captureStackTrace(e);`, 2],
+      ["读取 window 与 document 的成员", `window.fetch; document.body; hostWindow[key];`, 3],
+      ["会用到迭代器或列出原型成员的语法", `[...a]; for (const x of a) x; for (const k in a) k; const [b] = a;`, 4],
+      ["继承内置类型", `class A extends Error {}`, 1],
+    ])("拦截%s", (_, code, expected) => {
+      expect(count(code)).toBe(expected);
+    });
+
+    it("放行以 pageRealm 创建对象、干净环境的静态方法，以及把 window 作为 this", () => {
+      const code = `new pageRealm.Promise(run); pageRealm.JSON.parse(text); pageRealm.console.error(e);
+        const keys = Object.keys(value); Reflect.apply(dispatchEvent, window, [event]); new Map();`;
+      expect(count(code)).toBe(0);
+    });
+
+    it("拦截不在 clean_globals.json 里的全局对象，包括网页可替换的 console", () => {
+      const code = `console.log(1); fetch("/"); new XMLHttpRequest();`;
+      expect(ruleCountAt({ code, filename, ruleId: "no-restricted-globals" })).toBe(3);
+    });
+
+    it("只有改写 window.external 的模块可以读取 window 的成员", () => {
+      const external = "src/app/service/content/page/expose_external.ts";
+      expect(count(`window.external;`, external)).toBe(0);
+      expect(count(`[...a];`, external)).toBe(1);
+    });
+  });
+
+  // 需要类型信息，因此用真实的配置与真实存在的文件名，只替换内容
+  describe("scriptcat/clean-realm-only：inject.js 只能使用白名单里的内置成员", () => {
+    const RULE = "scriptcat/clean-realm-only";
+    const lint = (code) =>
+      linter
+        .verify(`import { pageRealm } from "../page_realm";\nexport {};\n${code}`, config, {
+          filename: "src/app/service/content/page/page_values.ts",
+        })
+        .filter(({ ruleId, fatal }) => fatal || ruleId === RULE)
+        .map(({ message, messageId }) => messageId ?? message);
+
+    const times = (count, messageId) => Array(count).fill(messageId);
+    const cases = {
+      拦截数组与字符串的方法: [
+        `const a = [1]; a.map(String); a.at(0); a.reverse(); "x".repeat(2); "x".toString();`,
+        times(5, "member"),
+      ],
+      拦截下标与可选调用: [`const a = [1] as number[] | undefined; a?.["map"](String); a?.flat();`, times(2, "member")],
+      拦截先解构再使用: [
+        `const { map } = [1]; const f = ({ slice }: string) => slice; f(map as any);`,
+        times(2, "member"),
+      ],
+      "拦截 Promise 与函数的方法": [
+        `Promise.resolve(1); (async () => {})().then(); (() => {}).call(null);`,
+        times(3, "member"),
+      ],
+      "拦截 DOM 与事件的成员": [
+        `const f = (e: Event, n: Element) => { e.type; n.remove(); n.setAttribute("a", "b"); };`,
+        times(3, "member"),
+      ],
+      拦截内部使用迭代器的静态方法: [`Array.from([1]); Object.fromEntries([]); Promise.all([]);`, times(3, "member")],
+      拦截会带出干净环境对象的方法: [`JSON.parse("{}");`, ["member"]],
+      拦截无法判断类型的方法调用: [`const f = (value: any) => value.map(1);`, ["unknown"]],
+      拦截名单外的构造: [`new Promise(() => {}); new Error("x"); new Event("x");`, times(3, "construct")],
+      拦截以可迭代对象创建集合: [`new Map([[1, 2]]);`, ["iterable"]],
+      拦截把对象转成字符串: ["const o = {}; `${o}`; 'a' + o;", times(2, "coerce")],
+      "放行白名单、冻结副本的方法、pageRealm 与自己写的函数": [
+        `const keys = Object.keys({ a: 1 });
+         const { getTime } = Date.prototype;
+         const map = new Map<string, number>();
+         for (let i = 0; i < keys.length; i++) map.set(keys[i], i);
+         map.forEach((value) => value);
+         class Own { run() {} }
+         new Own().run();
+         Reflect.apply(getTime, new pageRealm.Error(), []);
+         pageRealm.JSON.parse(JSON.stringify(keys) + \`\${map.size}\`);
+         pageRealm.console.error("x");`,
+        [],
+      ],
+    };
+    const results = {};
+
+    // 建立 TypeScript 工程与逐段分析类型较慢，集中在这里进行
+    beforeAll(() => {
+      for (const [name, [code]] of Object.entries(cases)) results[name] = lint(code);
+    }, 60_000);
+
+    it.each(Object.keys(cases))("%s", (name) => {
+      expect(results[name]).toEqual(cases[name][1]);
+    });
+  });
 });

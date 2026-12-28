@@ -97,10 +97,14 @@ export class ConversationInstance {
 
   private background: boolean;
 
+  // 对话实例会交给脚本，用私有字段避免暴露 GM 方法
+  #gmSendMessage: (api: string, params: any[]) => Promise<any>;
+  #gmConnect: (api: string, params: any[]) => Promise<MessageConnect>;
+
   constructor(
     private conv: Conversation,
-    private gmSendMessage: (api: string, params: any[]) => Promise<any>,
-    private gmConnect: (api: string, params: any[]) => Promise<MessageConnect>,
+    gmSendMessage: (api: string, params: any[]) => Promise<any>,
+    gmConnect: (api: string, params: any[]) => Promise<MessageConnect>,
     private scriptUuid: string,
     initialTools?: ConversationCreateOptions["tools"],
     commands?: Record<string, CommandHandler>,
@@ -109,6 +113,8 @@ export class ConversationInstance {
     cache?: boolean,
     background?: boolean
   ) {
+    this.#gmSendMessage = gmSendMessage;
+    this.#gmConnect = gmConnect;
     this.ephemeral = ephemeral || false;
     this.background = background || false;
     this.cache = cache;
@@ -161,13 +167,13 @@ export class ConversationInstance {
     }
 
     // 通过 GM API connect 建立流式连接
-    const connectParams: Record<string, unknown> = {
+    const connectParams: Record<string, unknown> = Object.assign(Object.create(null), {
       conversationId: this.conv.id,
       generation: this.conv.generation,
       message: content,
       tools: toolDefs.length > 0 ? toolDefs : undefined,
       scriptUuid: this.scriptUuid,
-    };
+    });
 
     if (this.cache !== undefined) {
       connectParams.cache = this.cache;
@@ -182,7 +188,7 @@ export class ConversationInstance {
       connectParams.modelId = this.conv.modelId;
     }
 
-    const conn = await this.gmConnect("CAT_agentConversationChat", [connectParams]);
+    const conn = await this.#gmConnect("CAT_agentConversationChat", [connectParams]);
 
     const reply = await this.processChat(conn, handlers);
 
@@ -227,13 +233,13 @@ export class ConversationInstance {
       this.messageHistory.push({ role: "user", content });
     }
 
-    const connectParams: Record<string, unknown> = {
+    const connectParams: Record<string, unknown> = Object.assign(Object.create(null), {
       conversationId: this.conv.id,
       generation: this.conv.generation,
       message: content,
       tools: toolDefs.length > 0 ? toolDefs : undefined,
       scriptUuid: this.scriptUuid,
-    };
+    });
 
     if (this.cache !== undefined) {
       connectParams.cache = this.cache;
@@ -248,7 +254,7 @@ export class ConversationInstance {
       connectParams.modelId = this.conv.modelId;
     }
 
-    const conn = await this.gmConnect("CAT_agentConversationChat", [connectParams]);
+    const conn = await this.#gmConnect("CAT_agentConversationChat", [connectParams]);
 
     // chat 连接不会收到 sync 事件（sync 快照仅由 attach 的 SW 端发出），
     // 公开签名与 scriptcat.d.ts 保持一致：chatStream 只产出 StreamChunk
@@ -314,7 +320,7 @@ export class ConversationInstance {
         createtime: Date.now(),
       }));
     }
-    const messages = await this.gmSendMessage("CAT_agentConversation", [
+    const messages = await this.#gmSendMessage("CAT_agentConversation", [
       {
         action: "getMessages",
         conversationId: this.conv.id,
@@ -331,7 +337,7 @@ export class ConversationInstance {
       this.messageHistory = [];
       return;
     }
-    await this.gmSendMessage("CAT_agentConversation", [
+    await this.#gmSendMessage("CAT_agentConversation", [
       {
         action: "clearMessages",
         conversationId: this.conv.id,
@@ -343,7 +349,7 @@ export class ConversationInstance {
 
   // 持久化对话
   async save(): Promise<void> {
-    await this.gmSendMessage("CAT_agentConversation", [
+    await this.#gmSendMessage("CAT_agentConversation", [
       {
         action: "save",
         conversationId: this.conv.id,
@@ -355,7 +361,7 @@ export class ConversationInstance {
 
   // 附加到后台运行中的会话，返回流式事件（首个 chunk 为 sync 快照）
   async attach(): Promise<AsyncIterable<ConversationStreamChunk>> {
-    const conn = await this.gmConnect("CAT_agentAttachToConversation", [
+    const conn = await this.#gmConnect("CAT_agentAttachToConversation", [
       { conversationId: this.conv.id, generation: this.conv.generation, scriptUuid: this.scriptUuid },
     ]);
     return this.processStream(conn, new Map());

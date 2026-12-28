@@ -51,7 +51,7 @@ describe("扩展更新后的更新日志页面与系统通知", () => {
     try {
       await openChangelogAndNotify(url, true, makeLogger());
     } finally {
-      (chrome.tabs as any).hook.removeListener("create", onCreate);
+      (chrome.tabs as any).hook.off("create", onCreate);
     }
 
     expect(created?.url).toBe(url);
@@ -65,7 +65,7 @@ describe("扩展更新后的更新日志页面与系统通知", () => {
     try {
       await openChangelogAndNotify(url, false, makeLogger());
     } finally {
-      (chrome.tabs as any).hook.removeListener("create", onCreate);
+      (chrome.tabs as any).hook.off("create", onCreate);
     }
 
     expect(onCreate).not.toHaveBeenCalled();

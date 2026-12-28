@@ -69,7 +69,7 @@ async function setupOffscreenDocument() {
 function main() {
   cleanInvalidKeys();
   // 初始化管理器
-  const message = new ExtensionMessage(true);
+  const message = new ExtensionMessage();
   // 初始化日志组件
   const loggerCore = new LoggerCore({
     writer: new DBWriter(new LoggerDAO()),
@@ -80,13 +80,14 @@ function main() {
   const messageQueue = new MessageQueue();
   const hasOffscreenDocument = typeof chrome.offscreen?.createDocument === "function";
   if (hasOffscreenDocument) {
-    const offscreen = new ServiceWorkerMessageSend();
+    const offscreenReady = setupOffscreenDocument();
+    const offscreen = new ServiceWorkerMessageSend(offscreenReady);
     // 同时接收ExtensionMessage(chrome.runtime)和ServiceWorkerMessageSend(postMessage)的消息
     const server = new Server("serviceWorker", [message, swMessage]);
     registerMigrationApi(server);
     const manager = new ServiceWorkerManager(server, messageQueue, offscreen);
     manager.initManager();
-    void setupOffscreenDocument()
+    void offscreenReady
       .then(() => messageQueue.emit("offscreenDocumentReady", {}))
       .catch((error) => console.error("Failed to setup offscreen document:", error));
   }

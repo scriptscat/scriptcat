@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import type { Message } from "@Packages/message/types";
-import { onInjectPageLoaded } from "./external";
+import { createExternalApi } from "./external";
+import { exposeExternal } from "./page/expose_external";
 
 type PageExternal = {
   Scriptcat?: App.ExternalScriptCat & Partial<App.ExternalScriptCatInstallComplete>;
@@ -17,7 +18,8 @@ const loadOn = (url: string) => {
   const sendMessage = vi.fn(async ({ action }: { action: string }) => ({
     data: action === "scripting/installComplete/getEnabled" ? true : undefined,
   }));
-  onInjectPageLoaded({ sendMessage } as unknown as Message);
+  const api = createExternalApi({ sendMessage } as unknown as Message);
+  if (api) exposeExternal(api);
   return { external: window.external as unknown as PageExternal, sendMessage };
 };
 

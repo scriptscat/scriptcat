@@ -14,34 +14,32 @@ export class ListenerManager<T extends (key: string, ...args: any[]) => void> {
     return id;
   }
 
-  public execute(key: string, ...args: T extends (key: string, ...a: infer A) => any ? A : never): void {
-    const handlers = this.listeners.get(key);
-    if (handlers) {
-      for (const handler of handlers.values()) {
-        handler?.(key, ...args);
-      }
-    }
+  public has(key: string): boolean {
+    return this.listeners.has(key);
+  }
+
+  public execute(...args: Parameters<T>): void {
+    this.listeners.get(args[0])?.forEach((handler) => {
+      handler(...(args as [string, ...any[]]));
+    });
   }
 
   public remove(id: number | string): boolean {
     const idNum = +id || 0;
     if (idNum > 0) {
-      for (const [key, handlers] of this.listeners) {
-        if (handlers.delete(idNum)) {
-          if (handlers.size === 0) {
-            this.listeners.delete(key);
-          }
-          return true;
-        }
-      }
+      let removed = false;
+      this.listeners.forEach((handlers, key) => {
+        if (!handlers.delete(idNum)) return;
+        removed = true;
+        if (handlers.size === 0) this.listeners.delete(key);
+      });
+      return removed;
     }
     return false;
   }
 
   public clear(): void {
-    for (const [_key, handlers] of this.listeners) {
-      handlers.clear();
-    }
+    this.listeners.forEach((handlers) => handlers.clear());
     this.listeners.clear();
   }
 }

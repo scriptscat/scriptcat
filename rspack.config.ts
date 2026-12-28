@@ -1,8 +1,12 @@
 import * as path from "path";
 import { rspack, NormalModule, type Configuration } from "@rspack/core";
 import { ZipExecutionPlugin } from "./rspack-plugins/ZipExecutionPlugin";
+import { BundleGuardPlugin } from "./rspack-plugins/BundleGuardPlugin";
+// inject.js 可以打包的模块。它与网页同环境，新增前先确认：这段代码能否放到 content.js 或后台执行
+import injectBundle from "./rspack-plugins/inject-modules.json";
+// 它只能使用启动函数传入的全局变量，见 compilePageRuntime
+import { runtimeGlobals } from "./src/app/service/content/page/page_startup";
 import { readFileSync } from "fs";
-import { v4 as uuidv4 } from "uuid";
 import { toChromeVersion } from "./scripts/version.js";
 import { applyAgentManifest } from "./scripts/build-config.js";
 
@@ -139,7 +143,6 @@ export default {
   plugins: [
     new rspack.DefinePlugin({
       "process.env.VI_TESTING": "'false'",
-      "process.env.SC_RANDOM_KEY": `'${uuidv4()}'`,
       "process.env.SC_DISABLE_AGENT": `'${enableAgent ? "false" : "true"}'`,
     }),
     new rspack.CopyRspackPlugin({
@@ -253,6 +256,12 @@ export default {
       chunks: ["sandbox"],
     }),
     new ZipExecutionPlugin(),
+    new BundleGuardPlugin({
+      entry: "inject",
+      modules: injectBundle.modules,
+      maxSize: injectBundle.maxSize,
+      globals: runtimeGlobals,
+    }),
   ].filter(Boolean),
   experiments: {
     css: true,

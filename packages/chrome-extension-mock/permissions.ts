@@ -1,26 +1,24 @@
-import EventEmitter from "eventemitter3";
-
 class PermissionsEvent {
-  private EE = new EventEmitter<string, any>();
+  private listeners = new Set<(permissions: chrome.permissions.Permissions) => void>();
 
   addListener(callback: (permissions: chrome.permissions.Permissions) => void) {
-    this.EE.addListener("permission", callback);
+    this.listeners.add(callback);
   }
 
   removeListener(callback: (permissions: chrome.permissions.Permissions) => void) {
-    this.EE.removeListener("permission", callback);
+    this.listeners.delete(callback);
   }
 
   hasListener(callback: (permissions: chrome.permissions.Permissions) => void) {
-    return this.EE.listeners("permission").includes(callback);
+    return this.listeners.has(callback);
   }
 
   emit(permissions: chrome.permissions.Permissions) {
-    this.EE.emit("permission", permissions);
+    for (const listener of [...this.listeners]) listener(permissions);
   }
 
   reset() {
-    this.EE.removeAllListeners();
+    this.listeners.clear();
   }
 }
 

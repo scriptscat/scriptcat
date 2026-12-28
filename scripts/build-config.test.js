@@ -124,10 +124,12 @@ describe("构建配置 - 浏览器专用 manifest", () => {
       sandbox: { pages: ["src/sandbox.html"] },
       incognito: "split",
       message_serialization: "structured_clone",
+      web_accessible_resources: [{ resources: ["/a.html"], matches: ["<all_urls>"], use_dynamic_url: true }],
     };
 
     const result = createFirefoxManifest(source, true, "{firefox-id}");
 
+    expect(result.web_accessible_resources).toEqual([{ resources: ["/a.html"], matches: ["<all_urls>"] }]);
     expect(result.permissions).toEqual(["tabs"]);
     expect(result.optional_permissions).toEqual(["userScripts", "webRequestBlocking"]);
     expect(result.background).toEqual({ scripts: ["src/service_worker.js"] });

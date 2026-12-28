@@ -4,7 +4,9 @@ import { SELF_METADATA_ONLY_RUN_ON_URL } from "@App/app/repo/metadata";
 import { getMetadataStr, getTab, getUserConfigStr, isFirefox } from "@App/pkg/utils/utils";
 import type { ScriptMatchInfo } from "./types";
 import {
+  type ScriptRegistration,
   compileInjectScript,
+  compilePageScript,
   compilePreInjectScript,
   compileScriptCode,
   compileScriptletCode,
@@ -22,6 +24,7 @@ import {
   type URLRuleEntry,
 } from "@App/pkg/utils/url_matcher";
 import { cacheInstance } from "@App/app/cache";
+import type { BridgeKeys } from "@Packages/message/bridge_key";
 
 export type RegisteredUserScriptWithJsCode = RequireField<chrome.userScripts.RegisteredUserScript, "js">;
 
@@ -193,22 +196,70 @@ export function parseScriptLoadInfo(script: ScriptRunResource, scriptUrlPatterns
 export function compileInjectionCode(
   scriptRes: ScriptRunResource,
   scriptCode: string,
-  scriptUrlPatterns: URLRuleEntry[]
+  scriptUrlPatterns: URLRuleEntry[],
+  keys: BridgeKeys
 ): string {
   // 注意！ restoreJSCodeFromCompiledResource 跟 compileInjectionCode 的处理是不同的！
   let scriptInjectCode;
+  const registration = getScriptRegistration(scriptRes.metadata, keys);
   if (isScriptletUnwrap(scriptRes.metadata)) {
     scriptInjectCode = compileScriptletCode(scriptRes, scriptCode, scriptUrlPatterns);
   } else {
     scriptCode = compileScriptCode(scriptRes, scriptCode);
     if (isEarlyStartScript(scriptRes.metadata)) {
-      scriptInjectCode = compilePreInjectScript(parseScriptLoadInfo(scriptRes, scriptUrlPatterns), scriptCode);
+      scriptInjectCode = compilePreInjectScript(
+        parseScriptLoadInfo(scriptRes, scriptUrlPatterns),
+        scriptCode,
+        registration
+      );
     } else {
-      scriptInjectCode = compileInjectScript(scriptRes, scriptCode);
+      scriptInjectCode = compileInjectScript(scriptRes, scriptCode, registration);
     }
   }
   return scriptInjectCode;
 }
+
+// 由 inject.js 运行的脚本。unwrap 脚本由浏览器直接执行，不经运行时
+const usesPageRuntime = (metadata: SCMetadata) => !isInjectIntoContent(metadata) && !isScriptletUnwrap(metadata);
+
+// 页面环境的脚本由 content.js 放进页面（见 compilePageScript）
+const isLaunchedByContent = (metadata: SCMetadata) => usesPageRuntime(metadata) && !isFirefox();
+
+/** 页面环境的代码不得出现 USER_SCRIPT 的密钥 */
+export const getScriptRegistration = (metadata: SCMetadata, keys: BridgeKeys): ScriptRegistration => ({
+  via: !usesPageRuntime(metadata) ? "entry" : isFirefox() ? "delivery" : "launch",
+  key: isInjectIntoContent(metadata) ? keys.user : keys.main,
+  notice: keys.notice,
+});
+
+// 把在脚本目标环境执行的代码转为注册代码
+export const toRegisteredCode = (metadata: SCMetadata, code: string, keys: BridgeKeys): string =>
+  isLaunchedByContent(metadata) ? compilePageScript(code, keys) : code;
+
+export const startRegistrationId = (uuid: string) => `scriptcat-start-${uuid}`;
+
+/**
+ * 页面环境的脚本附带的注册：在脚本自己的范围内，于 document_start 通知 content.js 启动页面运行时（见 PageLauncher）。
+ * 自己就在 document_start 交给 content.js 的脚本不需要；代码随 pageLoad 下发的脚本没有自己的注册，总是需要；
+ * Firefox 的脚本直接注册在页面环境，要等 content.js 开始接收（见 PageReceiver），也总是需要
+ */
+export const getStartRegistration = (
+  metadata: SCMetadata,
+  registerScript: chrome.userScripts.RegisteredUserScript,
+  deliverOnPageLoad: boolean | undefined,
+  keys: BridgeKeys
+): chrome.userScripts.RegisteredUserScript | undefined => {
+  if (!usesPageRuntime(metadata)) return undefined;
+  const startsByItself = isLaunchedByContent(metadata) && !deliverOnPageLoad;
+  if (startsByItself && registerScript.runAt === "document_start") return undefined;
+  return {
+    ...registerScript,
+    id: startRegistrationId(registerScript.id),
+    js: [{ code: compilePageScript("", keys) }],
+    runAt: "document_start",
+    world: "USER_SCRIPT",
+  };
+};
 
 // 构建userScript注册信息（忽略代码部份）
 export function getUserScriptRegister(scriptMatchInfo: ScriptMatchInfo) {
@@ -236,13 +287,8 @@ export function getUserScriptRegister(scriptMatchInfo: ScriptMatchInfo) {
     excludeMatches: excludeMatches,
     excludeGlobs: excludeGlobs,
     allFrames: !scriptMatchInfo.metadata["noframes"],
-    world: "MAIN",
+    world: isInjectIntoContent(metadata) || isLaunchedByContent(metadata) ? "USER_SCRIPT" : "MAIN",
   };
-
-  if (isInjectIntoContent(scriptMatchInfo.metadata)) {
-    // 需要注入到content script的脚本
-    registerScript.world = "USER_SCRIPT";
-  }
 
   if (scriptMatchInfo.metadata["run-at"]) {
     registerScript.runAt = getRunAt(scriptMatchInfo.metadata["run-at"]);

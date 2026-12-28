@@ -34,8 +34,16 @@ export default class Logger {
   }
 
   log(level: LogLevel, message: string, ...label: LogLabel[]) {
+    this.output(level, message, label);
+  }
+
+  // 以数组接收 label：每次收发消息都会记录 trace 日志，不输出时不应展开、复制或序列化其中的消息
+  private output(level: LogLevel, message: string, label: LogLabel[]) {
+    const toWriter = levelNumber[level] >= levelNumber[this.core.level];
+    const toConsole = this.core.consoleLevel !== "none" && levelNumber[level] >= levelNumber[this.core.consoleLevel];
+    if (!toWriter && !toConsole) return;
     const newLabel = buildLabel(this.label, label);
-    if (levelNumber[level] >= levelNumber[this.core.level]) {
+    if (toWriter) {
       this.core.writer.write(level, message, newLabel);
     }
     let labelJson;
@@ -45,7 +53,7 @@ export default class Logger {
       labelJson = newLabel;
       console.error("Logger label JSON stringify error:", e);
     }
-    if (this.core.consoleLevel !== "none" && levelNumber[level] >= levelNumber[this.core.consoleLevel]) {
+    if (toConsole) {
       if (typeof message === "object") {
         message = JSON.stringify(message);
       }
@@ -72,23 +80,23 @@ export default class Logger {
   }
 
   trace(message: string, ...label: LogLabel[]) {
-    this.log("trace", message, ...label);
+    this.output("trace", message, label);
   }
 
   debug(message: string, ...label: LogLabel[]) {
-    this.log("debug", message, ...label);
+    this.output("debug", message, label);
   }
 
   info(message: string, ...label: LogLabel[]) {
-    this.log("info", message, ...label);
+    this.output("info", message, label);
   }
 
   warn(message: string, ...label: LogLabel[]) {
-    this.log("warn", message, ...label);
+    this.output("warn", message, label);
   }
 
   error(message: string, ...label: LogLabel[]) {
-    this.log("error", message, ...label);
+    this.output("error", message, label);
   }
 
   static E(e: unknown): LogLabel {

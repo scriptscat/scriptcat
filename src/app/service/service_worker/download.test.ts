@@ -11,7 +11,7 @@ const downloadsMock = chromeMock.downloads as unknown as {
     }
   >;
   autoComplete: boolean;
-  hook: { emit: (event: string, ...args: any[]) => boolean };
+  emitDeterminingFilename: (item: object, suggest: () => void) => void;
   complete: (downloadId: number) => void;
   interrupt: (downloadId: number, error?: `${chrome.downloads.InterruptReason}`) => void;
 };
@@ -136,8 +136,7 @@ describe("startDownload", () => {
 
     const suggest = vi.fn();
     const handled = chrome.downloads.onDeterminingFilename.hasListeners();
-    downloadsMock.hook.emit(
-      "onDeterminingFilename",
+    downloadsMock.emitDeterminingFilename(
       {
         id,
         filename: "foreign.zip",

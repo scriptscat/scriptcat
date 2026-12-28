@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { UrlChangeEvent, attachNavigateHandler, resetAttachedForTest } from "./navigation_handle";
+import { attachNavigateHandler, resetAttachedForTest } from "./navigation_handle";
+import { createUrlChangeEvent, type UrlChangeEvent } from "../page/page_contract";
 
-describe("UrlChangeEvent", () => {
+describe("createUrlChangeEvent", () => {
   it.concurrent("应包含 url 属性", () => {
-    const ev = new UrlChangeEvent("urlchange", "https://example.com/new");
+    const ev = createUrlChangeEvent("https://example.com/new");
     expect(ev.type).toBe("urlchange");
     expect(ev.url).toBe("https://example.com/new");
     expect(ev).toBeInstanceOf(Event);

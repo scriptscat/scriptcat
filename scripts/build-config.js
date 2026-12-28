@@ -112,6 +112,11 @@ export function createFirefoxManifest(manifest, agentEnabled, firefoxId) {
     )
   );
   delete result.message_serialization;
+  // Firefox 不支持 use_dynamic_url，会报清单警告；它的扩展地址每次安装都随机生成，网页本来就无从得知
+  result.web_accessible_resources = manifest.web_accessible_resources?.map(({ resources, matches }) => ({
+    resources,
+    matches,
+  }));
   // 不声明时 Firefox MV3 扩展页面默认 CSP 为 "script-src 'self'; upgrade-insecure-requests;"，
   // 后台页发出的 GM_xmlhttpRequest 等 http:// 请求会被强制升级为 https:// 而失败（#1846）。
   // 显式声明后脚本策略与默认一致，只去掉 upgrade-insecure-requests，与 Chrome MV3 行为对齐。

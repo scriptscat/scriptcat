@@ -1,0 +1,19 @@
+{
+  "modules": [
+    "packages/message/common.ts",
+    "packages/message/remote_peer.ts",
+    "packages/message/sync_channel.ts",
+    "src/app/service/content/global.ts",
+    "src/app/service/content/native_methods.ts",
+    "src/app/service/content/page/expose_external.ts",
+    "src/app/service/content/page/local_apis.ts",
+    "src/app/service/content/page/page_contract.ts",
+    "src/app/service/content/page/page_runtime.ts",
+    "src/app/service/content/page/page_values.ts",
+    "src/app/service/content/page/sandbox_window.ts",
+    "src/app/service/content/page/script_scope.ts",
+    "src/app/service/content/page_realm.ts",
+    "src/inject.ts"
+  ],
+  "maxSize": 20000
+}

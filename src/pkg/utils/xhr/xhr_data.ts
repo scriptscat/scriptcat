@@ -1,4 +1,5 @@
 import { base64ToUint8, uint8ToBase64 } from "../datatype";
+import { readBlobRef, toBlobRef } from "../blob_url";
 
 export const typedArrayTypes = [
   Int8Array,
@@ -15,29 +16,6 @@ export const typedArrayTypes = [
 ];
 
 export const typedArrayTypesText = typedArrayTypes.map((e) => e.name);
-
-// 由于 Decode 端总是 service_worker/offscreen，当前 Encode 端（page/content/offscreen）均有 URL.createObjectURL；
-// service_worker 没有 URL.createObjectURL（背景脚本已在 offscreen 执行），直接抛错拒绝非法调用。
-const innerToBlobUrl =
-  typeof URL.createObjectURL === "function"
-    ? (blob: Blob): string => {
-        // 执行端：content/page/offscreen/extension page
-        return URL.createObjectURL(blob); // 多于36字元；浏览器重启会清掉
-      }
-    : async (_blob: Blob): Promise<string> => {
-        // 执行端：service_worker
-        throw "Invalid Call of innerToBlobUrl"; // 背景腳本在 offscreen 執行
-      };
-const innerFromBlobUrl = async (f: string): Promise<Blob> => {
-  // 执行端：service_worker/offscreen
-  if (f.length === 36) {
-    throw "Invalid Call of innerFromBlobUrl"; // 背景腳本在 offscreen 執行
-  } else {
-    const res = await fetch(f);
-    const blob = await res.blob();
-    return blob;
-  }
-};
 
 export const dataDecode = (pData: any) => {
   let kData = undefined;
@@ -57,11 +35,11 @@ export const dataDecode = (pData: any) => {
       const ubuf = base64ToUint8(pData.m);
       kData = ubuf.buffer;
     } else if (pData.type === "Blob") {
-      const [blobUrl] = pData.m;
-      kData = Promise.resolve(innerFromBlobUrl(blobUrl));
+      const [ref] = pData.m;
+      kData = readBlobRef(ref);
     } else if (pData.type === "File") {
-      const [blobUrl, fileName, lastModified] = pData.m;
-      kData = Promise.resolve(innerFromBlobUrl(blobUrl)).then((blob) => {
+      const [ref, fileName, lastModified] = pData.m;
+      kData = readBlobRef(ref).then((blob) => {
         if (blob instanceof File) return blob;
         const type = blob.type || "application/octet-stream";
         return new File([blob], fileName, { type, lastModified });
@@ -73,7 +51,7 @@ export const dataDecode = (pData: any) => {
         d.map(async (o) => {
           if (o.type === "text") fd.append(o.key, o.val);
           else if (o.type === "file") {
-            const blob = await innerFromBlobUrl(o.val);
+            const blob = await readBlobRef(o.val);
             let ret;
             if (o.filename) {
               const type = o.mimeType || blob.type || "application/octet-stream";
@@ -137,28 +115,20 @@ export const dataEncode = async (kData: any) => {
       m: `${kData}`, // application/x-www-form-urlencoded percent-encoded
     };
   } else if (kData instanceof FormData) {
-    // 处理FormData中的数据
-    const data = (await Promise.all(
-      [...kData.entries()].map(([key, val]) =>
+    // Firefox 的 content.js 里，entries() 返回的迭代器不可迭代
+    const data = [...kData].map(
+      ([key, val]): GMSend.XHRFormData =>
         val instanceof File
-          ? Promise.resolve(innerToBlobUrl(val)).then(
-              (url) =>
-                ({
-                  key,
-                  type: "file",
-                  val: url,
-                  mimeType: val.type,
-                  filename: val.name,
-                  lastModified: val.lastModified,
-                }) as GMSend.XHRFormDataFile
-            )
-          : ({
+          ? {
               key,
-              type: "text",
-              val,
-            } as GMSend.XHRFormDataText)
-      )
-    )) as GMSend.XHRFormData[];
+              type: "file",
+              val: toBlobRef(val),
+              mimeType: val.type,
+              filename: val.name,
+              lastModified: val.lastModified,
+            }
+          : { key, type: "text", val }
+    );
     extData = {
       type: "FormData",
       m: data,
@@ -185,12 +155,12 @@ export const dataEncode = async (kData: any) => {
     if (kData instanceof File) {
       extData = {
         type: "File",
-        m: [await innerToBlobUrl(kData), kData?.name, kData?.lastModified],
+        m: [toBlobRef(kData), kData?.name, kData?.lastModified],
       };
     } else {
       extData = {
         type: "Blob",
-        m: [await innerToBlobUrl(kData)],
+        m: [toBlobRef(kData)],
       };
     }
   } else if (kData instanceof ArrayBuffer) {

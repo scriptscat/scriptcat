@@ -58,7 +58,7 @@ describe("GM Resource API", () => {
         resource: { [name]: makeResource("https://example.com/data.txt", "declared resource", "resource") },
       },
     } as unknown as ScriptRunResource;
-    const api = new GMApi("test", {} as Message, {} as Message, script);
+    const api = new GMApi("test", {} as Message, script);
 
     expect(api.GM_getResourceText(name)).toBe("declared resource");
     expect(api.GM_getResourceURL(name)).toContain("ZGVjbGFyZWQgcmVzb3VyY2U=");
@@ -70,7 +70,7 @@ describe("GM Resource API", () => {
       resourceByType: undefined,
       resource: { [name]: makeResource("https://example.com/data.txt", "legacy resource", "resource") },
     } as unknown as ScriptRunResource;
-    const legacyApi = new GMApi("test", {} as Message, {} as Message, legacyScript);
+    const legacyApi = new GMApi("test", {} as Message, legacyScript);
 
     expect(legacyApi.GM_getResourceText(name)).toBe("legacy resource");
   });
@@ -93,7 +93,6 @@ describe.concurrent("@grant GM", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -156,7 +155,6 @@ describe.concurrent("@grant GM", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -211,7 +209,6 @@ describe.concurrent("window.*", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -230,7 +227,6 @@ describe.concurrent("GM Api", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -246,7 +242,6 @@ describe.concurrent("GM Api", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -263,7 +258,6 @@ describe.concurrent("GM Api", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -284,7 +278,6 @@ describe.concurrent("GM Api", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -301,7 +294,6 @@ describe.concurrent("GM Api", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -322,7 +314,6 @@ describe.concurrent("GM Api", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -339,7 +330,6 @@ describe.concurrent("GM Api", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -365,7 +355,6 @@ describe.concurrent("GM Api", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -387,7 +376,6 @@ describe.concurrent("early-script", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -405,7 +393,6 @@ describe.concurrent("early-script", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -431,7 +418,6 @@ describe.concurrent("GM_menu", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -485,7 +471,6 @@ describe.concurrent("GM_menu", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: { sendMessage: mockSendMessage } as unknown as Message,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -508,7 +493,6 @@ describe.concurrent("GM_menu", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: { sendMessage: mockSendMessage } as unknown as Message,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -531,7 +515,6 @@ describe.concurrent("GM_menu", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: { sendMessage: mockSendMessage } as unknown as Message,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -557,7 +540,6 @@ describe.concurrent("GM_menu", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: { sendMessage: mockSendMessage } as unknown as Message,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -584,7 +566,6 @@ describe.concurrent("GM_menu", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: { sendMessage: mockSendMessage } as unknown as Message,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -616,7 +597,6 @@ describe.concurrent("GM_menu", () => {
     const exec = new ExecScript(script, {
       envPrefix: "content",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -643,7 +623,6 @@ describe.concurrent("GM_menu", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -711,7 +690,6 @@ describe.concurrent("GM_menu", () => {
     const exec = new ExecScript(script, {
       envPrefix: "content",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -745,7 +723,6 @@ describe.concurrent("GM_value", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -829,7 +806,6 @@ describe.concurrent("GM_value", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: { sendMessage } as unknown as Message,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -994,7 +970,6 @@ return { value1, value2, value3, values1,values2, allValues1, allValues2, value4
     const exec = new ExecScript(script, {
       envPrefix: "content",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1114,7 +1089,6 @@ return { value1, value2, value3, values1,values2, allValues1, allValues2, value4
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1242,7 +1216,6 @@ return { value1, value2, value3, values1,values2, allValues1, allValues2, value4
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1316,7 +1289,6 @@ return { value1, value2, value3, values1,values2, allValues1, allValues2, value4
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1397,7 +1369,6 @@ return { value1, value2, value3, values1,values2, allValues1, allValues2, value4
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1436,7 +1407,6 @@ return { value1, value2, value3, values1,values2, allValues1, allValues2, value4
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1467,7 +1437,6 @@ return { value1, value2, value3, values1,values2, allValues1, allValues2, value4
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1506,7 +1475,6 @@ describe("@grant GM_download", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1532,7 +1500,6 @@ describe("@grant GM_download", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1553,7 +1520,6 @@ describe("@grant CAT.agent.conversation", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1577,7 +1543,6 @@ describe("@grant CAT.agent.dom", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1620,7 +1585,6 @@ describe("@grant CAT.agent.dom", () => {
     const exec = new ExecScript(script, {
       envPrefix: "offscreen",
       message: mockMessage,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1651,7 +1615,6 @@ describe("@grant CAT.agent.dom", () => {
     const exec = new ExecScript(script, {
       envPrefix: "scripting",
       message: undefined as any,
-      contentMsg: undefined as any,
       code: nilFn,
       envInfo,
     });
@@ -1668,7 +1631,6 @@ describe("GM_cookie 参数类型校验", () => {
     const api = new GMApi(
       "test",
       { sendMessage: mockSendMessage } as unknown as Message,
-      {} as Message,
       {
         ...scriptRes,
         uuid: "gm-cookie-samesite-valid",
@@ -1716,7 +1678,6 @@ describe("GM_cookie 参数类型校验", () => {
     const api = new GMApi(
       "test",
       { sendMessage: mockSendMessage } as unknown as Message,
-      {} as Message,
       {
         ...scriptRes,
         uuid: "gm-cookie-samesite-invalid",

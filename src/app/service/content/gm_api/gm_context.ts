@@ -1,4 +1,5 @@
 import type { ApiParam, ApiValue } from "../types";
+import { protect } from "../global";
 
 const apis: Map<string, ApiValue[]> = new Map();
 
@@ -19,8 +20,6 @@ function GMContextApiSet(grant: string, fnKey: string, api: any, param: ApiParam
   if (!m) apis.set(grant, (m = []));
   m.push({ fnKey, api, param });
 }
-
-export const protect: { [key: string]: any } = {};
 
 export default class GMContext {
   public static protected(value: any = undefined) {

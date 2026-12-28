@@ -4,8 +4,8 @@ import Logger from "@App/app/logger/logger";
 
 export async function sendMessage<T = any>(msgSender: MessageSend, action: string, data?: any): Promise<T | undefined> {
   const res = await msgSender.sendMessage<TMessageCommCode<T> | TMessageCommAction<T>>({ action, data });
-  const logger = LoggerCore.getInstance().logger().with({ action, data, response: res });
-  logger.trace("sendMessage");
+  const logger = LoggerCore.getInstance().logger();
+  logger.trace("sendMessage", { action, data, response: res });
   if (res?.code) {
     console.error(res);
     throw res.message;
@@ -13,7 +13,7 @@ export async function sendMessage<T = any>(msgSender: MessageSend, action: strin
     try {
       return res.data;
     } catch (e) {
-      logger.trace("Invalid response data", Logger.E(e));
+      logger.trace("Invalid response data", { action, data, response: res }, Logger.E(e));
       return undefined;
     }
   }

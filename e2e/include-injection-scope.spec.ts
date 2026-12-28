@@ -1,8 +1,8 @@
 import { test, expect, startMockServer, type MockServer } from "./server-fixtures";
-import { installScriptByCode } from "./utils";
+import { installScriptByCode, openOptionsPage } from "./utils";
 import type { Page } from "@playwright/test";
 
-// #1803：浏览器对 matches 与 includeGlobs 取并集，@include 脚本曾被注册成全站，代码挂到每个页面的 window 上。
+// #1803：浏览器对 matches 与 includeGlobs 取并集，@include 脚本曾被注册成全站，代码进入每个页面。
 // 这里在真实 Chrome 里验证三件事：glob 精确注册后仍在目标页（含 #hash 网址）执行；正则收不窄的脚本改由 pageLoad
 // 下发代码后，在严格 CSP 的目标页照常执行；两者都不会把代码留在不相关的页面上。
 
@@ -60,7 +60,7 @@ test.describe("Issue 1803: @include 脚本只注入到匹配的页面", () => {
     }
   });
 
-  test("不匹配的页面上不留下任何脚本代码", async ({ context, extensionId }) => {
+  test("不匹配的页面不会收到脚本代码，也不执行", async ({ context, extensionId }) => {
     await installScriptByCode(context, extensionId, GLOB_SCRIPT);
     await installScriptByCode(context, extensionId, REGEX_SCRIPT);
     await installScriptByCode(context, extensionId, CONTROL_SCRIPT);
@@ -70,11 +70,21 @@ test.describe("Issue 1803: @include 脚本只注入到匹配的页面", () => {
       // 对照脚本执行说明本页的 pageLoad 已经完成，随 pageLoad 下发的代码此时也已注入（如果有的话）
       await waitForMarker(page, "scControl");
 
-      const leaked = await page.evaluate(() => ({
-        flags: Object.keys(window).filter((key) => key.startsWith("#-")),
-        markers: { ...document.documentElement.dataset },
-      }));
-      expect(leaked).toEqual({ flags: [], markers: { scControl: "ran" } });
+      expect(await page.evaluate(() => ({ ...document.documentElement.dataset }))).toEqual({ scControl: "ran" });
+
+      // 页面看不到登记入口收到了哪些代码，改从浏览器注册表核对注入范围：正则脚本未注册，glob 脚本只含自己的范围
+      const options = await openOptionsPage(context, extensionId);
+      const scopes = await options.evaluate(async () =>
+        (await chrome.userScripts.getScripts())
+          .filter(({ id }) => !id.startsWith("scriptcat-"))
+          .map(({ matches, includeGlobs }) => ({ matches, includeGlobs: includeGlobs ?? [] }))
+      );
+      await options.close();
+      expect(scopes).toHaveLength(2);
+      expect(scopes).toContainEqual({ matches: ["http://sitea.test/*"], includeGlobs: [] });
+      const glob = scopes.find(({ includeGlobs }) => includeGlobs.length)!;
+      expect(glob.matches).toEqual(["*://scriptcat.invalid/*"]);
+      expect(glob.includeGlobs.every((value) => value.includes("siteb.test"))).toBe(true);
     } finally {
       await page.close();
     }

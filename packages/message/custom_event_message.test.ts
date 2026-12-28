@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CustomEventMessage } from "./custom_event_message";
 import { createMouseEvent, pageDispatchEvent } from "@Packages/message/common";
+import { DefinedFlags } from "@App/app/service/service_worker/runtime.consts";
 
 let flagCounter = 0;
 
@@ -13,7 +14,7 @@ function createMessagePair() {
   expect(receiver.readyWrap.isReady).toBe(true);
   expect(sender.relatedTarget).toHaveProperty("size", 0);
   expect(receiver.relatedTarget).toHaveProperty("size", 0);
-  return { sender, receiver };
+  return { sender, receiver, eventFlag };
 }
 
 describe("CustomEventMessage relatedTarget lifecycle", () => {
@@ -68,30 +69,6 @@ describe("CustomEventMessage relatedTarget lifecycle", () => {
     }
   });
 
-  it("keeps targets from opposite message directions independently owned", () => {
-    const { sender, receiver } = createMessagePair();
-    const senderTarget = document.createElement("div");
-    const receiverTarget = document.createElement("span");
-    const senderTargetId = sender.sendRelatedTarget(senderTarget);
-    const receiverTargetId = receiver.sendRelatedTarget(receiverTarget);
-
-    try {
-      expect(receiver.relatedTarget.get(senderTargetId)).toBe(senderTarget);
-      expect(sender.relatedTarget.get(receiverTargetId)).toBe(receiverTarget);
-      expect(sender.relatedTarget.get(senderTargetId)).toBeUndefined();
-      expect(receiver.relatedTarget.get(receiverTargetId)).toBeUndefined();
-      expect(sender.getAndDelRelatedTarget(senderTargetId)).toBeUndefined();
-      expect(receiver.getAndDelRelatedTarget(receiverTargetId)).toBeUndefined();
-      expect(receiver.getAndDelRelatedTarget(senderTargetId)).toBe(senderTarget);
-      expect(sender.getAndDelRelatedTarget(receiverTargetId)).toBe(receiverTarget);
-      expect(sender.relatedTarget.has(senderTargetId)).toBe(false);
-      expect(receiver.relatedTarget.has(receiverTargetId)).toBe(false);
-    } finally {
-      sender.getAndDelRelatedTarget(senderTargetId);
-      receiver.getAndDelRelatedTarget(receiverTargetId);
-    }
-  });
-
   it("keeps targets from different event channels independently owned", () => {
     const first = createMessagePair();
     const second = createMessagePair();
@@ -114,7 +91,8 @@ describe("CustomEventMessage relatedTarget lifecycle", () => {
   });
 
   it("does not retain entries for ordinary messages or unrelated mouse events", async () => {
-    const { sender, receiver } = createMessagePair();
+    const { sender, receiver, eventFlag } = createMessagePair();
+    const receiverChannel = `${eventFlag}${DefinedFlags.inboundFlag}${DefinedFlags.domEvent}`;
     receiver.onMessage((_data, sendResponse) => sendResponse({ code: 0, data: "ok" }));
 
     expect(
@@ -123,19 +101,14 @@ describe("CustomEventMessage relatedTarget lifecycle", () => {
         data: {},
       })
     ).toEqual({ code: 0, data: "ok" });
-    expect(sender.syncSendMessage({ action: "custom-event-message-test/ordinary-sync", data: {} })).toEqual({
-      code: 0,
-      data: "ok",
-    });
 
-    pageDispatchEvent(
-      createMouseEvent(receiver.receiveFlag, {
-        movementX: 0,
-        relatedTarget: document.createElement("div"),
-        cancelable: true,
-      })
-    );
-    pageDispatchEvent(createMouseEvent(receiver.receiveFlag, { movementX: 1, cancelable: true }));
+    const handshake = createMouseEvent(receiverChannel, {
+      movementX: 0,
+      relatedTarget: document.createElement("div"),
+      cancelable: true,
+    });
+    expect(pageDispatchEvent(handshake)).toBe(false); // 被取消说明接收方确实收到了
+    pageDispatchEvent(createMouseEvent(receiverChannel, { movementX: 1, cancelable: true }));
 
     expect(sender.relatedTarget).toHaveProperty("size", 0);
     expect(receiver.relatedTarget).toHaveProperty("size", 0);
@@ -148,5 +121,15 @@ describe("CustomEventMessage relatedTarget lifecycle", () => {
     expect(sender.readyWrap.isReady).toBe(false);
     expect(() => sender.sendRelatedTarget(target)).toThrow("custom_event_message is not ready.");
     expect(sender.relatedTarget).toHaveProperty("size", 0);
+  });
+});
+
+describe("通道密钥", () => {
+  it("取得通道对象也读不到作为密钥的通道名", () => {
+    const { sender, receiver, eventFlag } = createMessagePair();
+
+    const members = [sender, receiver].flatMap((message) => Object.values(message));
+
+    expect(members.filter((member) => typeof member === "string" && member.includes(eventFlag))).toEqual([]);
   });
 });
