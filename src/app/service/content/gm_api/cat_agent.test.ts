@@ -223,7 +223,7 @@ function createEphemeralInstance(options?: {
 }
 
 describe("ConversationInstance 对外可见的成员", () => {
-  it("取得对话实例的页面读不到底层的发送与连接方法", () => {
+  it("脚本从对话实例上读不到底层的发送与连接方法", () => {
     const { instance, gmSendMessage, gmConnect } = createInstance();
     const members = Object.values(instance);
     expect(members).not.toContain(gmSendMessage);

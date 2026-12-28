@@ -1,12 +1,4 @@
-import { Native } from "../global";
-
-export class UrlChangeEvent extends Event {
-  readonly url: string;
-  constructor(type: string, url: string) {
-    super(type);
-    this.url = url;
-  }
-}
+import { createUrlChangeEvent } from "../page/page_contract";
 
 let attached = false;
 
@@ -17,23 +9,19 @@ export const resetAttachedForTest = () => {
 
 const getPropGetter = <T>(obj: T, key: keyof T) => {
   // 避免直接 obj[key] 读取。或会被 hack
-  for (let t = obj; t; t = Native.objectGetPrototypeOf(t)) {
-    const pd = Native.objectGetOwnPropertyDescriptor(t, key);
-    if (pd) return pd.get && Native.bind(pd.get, obj);
+  for (let t = obj; t; t = Object.getPrototypeOf(t)) {
+    const pd = Object.getOwnPropertyDescriptor(t, key);
+    if (pd) return pd.get?.bind(obj);
   }
 };
 
 // Chrome 102+, Firefox 147+
 // https://developer.chrome.com/docs/web-platform/navigation-api
 // https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API#browser_compatibility
-export const attachNavigateHandler = (win: Window & { navigation: EventTarget }) => {
-  if (attached) return;
-  if (!win.navigation) return; // 不支持 Navigation API
-  attached = true;
+export const watchUrlChange = (win: Window & { navigation: EventTarget }, onChange: (url: string) => void) => {
   // 以 location.href 判断避免 replaceState/pushState 重复执行重复触发
   const loc = win.location;
   const getUrl = getPropGetter(loc, "href");
-  const dispatch = Native.bind(win.dispatchEvent, win);
   let lastUrl = getUrl?.();
   let callSeq = 0;
   const handler = async (ev: Event): Promise<void> => {
@@ -53,8 +41,16 @@ export const attachNavigateHandler = (win: Window & { navigation: EventTarget })
     }
     if (newUrl === lastUrl) return;
     lastUrl = newUrl;
-    const urlChangeEv = new UrlChangeEvent("urlchange", (destUrl || newUrl) as string);
-    dispatch(urlChangeEv);
+    onChange((destUrl || newUrl) as string);
   };
-  win.navigation?.addEventListener("navigate", handler, false);
+  win.navigation.addEventListener("navigate", handler, false);
+};
+
+/** 在 win 上派发 urlchange 事件，供 @grant window.onurlchange 使用 */
+export const attachNavigateHandler = (win: Window & { navigation: EventTarget }) => {
+  if (attached) return;
+  if (!win.navigation) return; // 不支持 Navigation API
+  attached = true;
+  const dispatch = win.dispatchEvent.bind(win);
+  watchUrlChange(win, (url) => dispatch(createUrlChangeEvent(url)));
 };

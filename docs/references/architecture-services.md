@@ -9,8 +9,7 @@
   service also needs) are typically constructor-injected; whether a service also constructs its own *local*
   DAO/helper internally varies per service — see below. Manager-level wiring happens once, and message
   handlers/subscriptions are registered through an explicit lifecycle method — commonly `init()`, but not
-  always: the content entry point registers `runtime/addElement` through the standalone
-  `serveElementRequests()` before calling `ScriptRuntime.init()`, and Agent code has its own equivalents (see
+  always: `PageHost` and `PageRuntime` in `content/` do it in their constructors, and Agent code has its own equivalents (see
   [`architecture-agent.md`](./architecture-agent.md)). Check the specific file, don't assume `init()` is the
   only place registration happens.
 - **Cross-cutting subsystems** — `agent/` (spans all five contexts rather than living in one; see
@@ -36,8 +35,9 @@ src/app/service/
 │                      popup.ts · subscribe.ts · synchronize.ts · system.ts · permission_verify.ts ·
 │                      clipboard.ts · download.ts · gm_api/ (SW-side GM handlers) · index.ts (ServiceWorkerManager)
 │                      — for the exact current set, run `git ls-tree --name-only HEAD src/app/service/service_worker/`
-├── content/          scripting.ts (relay) · script_runtime.ts · script_executor.ts · exec_script.ts ·
-│                      create_context.ts · clean_intrinsics.ts · page_launcher.ts · gm_api/
+├── content/          scripting.ts (relay) · script_executor.ts · exec_script.ts · create_context.ts · gm_api/ ·
+│                      page_host.ts · page_script.ts · page_launcher.ts · page_receiver.ts (content.js) ·
+│                      page/ (code for inject.js)
 ├── offscreen/        background-script runner, gm_api.ts, event_page_manager.ts, html_extractor.ts
 └── sandbox/          runtime.ts (background/scheduled eval + cron)
 ```
@@ -122,13 +122,13 @@ const agent    = new AgentService(this.api.group("agent"), this.offscreenSend, r
 
 The `group("name")` call is what gives each service its action prefix (`resource/*`, `value/*`, `script/*`, …)
 on the single `serviceWorker` `Server`. Other contexts have their own composition roots
-(`OffscreenManager`, `SandboxManager`, `ScriptRuntime` for content/inject) that play a similar
+(`OffscreenManager`, `SandboxManager`, `src/content.ts` itself) that play a similar
 "wire dependencies, register handlers" role, but they are **not** built to the same dependency/initialization
 shape as `ServiceWorkerManager` or each other: `OffscreenManager`'s constructor wraps a `WindowMessage` +
 `Server` + `ServiceWorkerClient` into a shared base class; `SandboxManager` builds its own `Server` and hands
-it to a single `Runtime`; and `ScriptRuntime` (content/inject) additionally has `externalMessage()`,
-which only the inject entry point calls. Read each manager's own file rather than assuming
-it mirrors `ServiceWorkerManager`.
+it to a single `Runtime`; and [`src/content.ts`](../../src/content.ts) wires one
+`ScriptExecutor` for its own world and a `PageHost` for the scripts in `inject.js`. Read each manager's own
+file rather than assuming it mirrors `ServiceWorkerManager`.
 
 ### Agent composition is different — by design
 

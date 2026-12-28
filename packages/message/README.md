@@ -16,8 +16,9 @@ document），细节见
 
 ## 注意点
 
-- `CustomEventMessage` 的通道名是密钥，不得写成常量，也不得交给页面；页面脚本经它与扩展通信，service_worker 不监听用户脚本
-  直接发来的 runtime 消息，见
+- 同一文档内有两种通道：`scripting.js` 与 `content.js` 之间用 `CustomEventMessage`；`content.js` 与页面里的 `inject.js`
+  之间用 `SyncChannel` + `RemotePeer`，可以同步取得结果，并传递函数、Promise 与节点。两者的通道名都是密钥，不得写成常量，
+  也不得交给页面。service_worker 不监听用户脚本直接发来的 runtime 消息，见
   [`architecture-execution.md` § Page isolation](../../docs/references/architecture-execution.md#page-isolation)。
 - service_worker 和 offscreen 之间可以使用 postMessage 的方式进行通信，避免同时监听 message 与 connect 导致冲突的问题。
 - service_worker 会在空闲后进入不活动状态；与它建立的 `connect()` 长连接会在此时中断，因此需要长连接的场景要考虑

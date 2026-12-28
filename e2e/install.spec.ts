@@ -1,6 +1,7 @@
 import type { BrowserContext, Page } from "@playwright/test";
 import { testWithUserScripts as test, expect } from "./fixtures";
-import { openInstallPageInNewTab } from "./utils";
+import { openInstallPageInNewTab, openOptionsPage } from "./utils";
+import { test as siteTest } from "./page-site";
 
 const SCRIPT_URL = "https://e2e.test/install-update.user.js";
 const TARGET_ORIGIN = "http://install-update.test";
@@ -90,4 +91,18 @@ test.describe("安装与更新真实执行链路", () => {
     await updateFromPage(updatePage);
     await expectExecutedVersion(context, "2.0.0");
   });
+});
+
+// 网页只能导航到扩展的动态地址，标签页里显示的则是固定地址
+siteTest("点击网页上的脚本链接时，在原标签页就地打开安装页", async ({ context, extensionId, site }) => {
+  await (await openOptionsPage(context, extensionId)).close(); // 等扩展就绪
+  site.pages.set("/links", `<a href="/demo.user.js">install</a>`);
+  const page = await context.newPage();
+  await page.goto(`${site.origin}/links`);
+  await page.click("a");
+
+  await page.waitForURL(`chrome-extension://${extensionId}/src/install.html?url=${site.origin}/demo.user.js`);
+  const installPages = () => context.pages().filter((page) => page.url().includes("/src/install.html"));
+  await page.waitForLoadState("load");
+  expect(installPages()).toEqual([page]);
 });

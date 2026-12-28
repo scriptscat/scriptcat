@@ -4,10 +4,3 @@ export const ScriptEnvTag = {
 } as const;
 
 export type ScriptEnvTag = ValueOf<typeof ScriptEnvTag>;
-
-export const ScriptEnvType = {
-  inject: 1,
-  content: 2,
-} as const;
-
-export type ScriptEnvType = ValueOf<typeof ScriptEnvType>;

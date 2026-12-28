@@ -5,8 +5,9 @@
 The `GM_*` / `GM.*` functions a userscript calls are not one function — each is a small client that forwards
 across contexts to a privileged handler, then streams the result back. The implementation is split:
 
-- **Content side** ([`src/app/service/content/gm_api/`](../../src/app/service/content/gm_api)) — what runs *near*
-  the userscript. Synchronous-feeling APIs (`GM_getValue`, `GM_log`) and the client half of async ones
+- **Content side** ([`src/app/service/content/gm_api/`](../../src/app/service/content/gm_api)) — the
+  implementation behind the functions scripts call. It runs in `content.js` for page scripts, not in the page's realm, and
+  in the sandbox for background scripts. Synchronous-feeling APIs (`GM_getValue`, `GM_log`) and the client half of async ones
   (`GM_xmlhttpRequest`, `GM_setValue`). Built on `GM_Base`, which owns the messaging plumbing.
 - **Service-worker side** ([`src/app/service/service_worker/gm_api/`](../../src/app/service/service_worker/gm_api))
   — the privileged half: permission verification, cross-origin requests, DNR rule building.
@@ -41,9 +42,9 @@ with permission checks before they run.
 ### End-to-end: `GM_xmlhttpRequest`
 
 ```
-userscript GM_xmlhttpRequest(details)            // inject realm
-   └─ content/gm_api/gm_xhr.ts                    // client: resolve url/data, open a MessageConnect
-        └─ ExtensionMessage "GM_xmlhttpRequest"   // → service worker
+userscript GM_xmlhttpRequest(details)            // MAIN world: a shell that forwards the call (page/page_runtime.ts)
+   └─ content/gm_api/gm_xhr.ts                    // content.js: resolve url/data, open a MessageConnect
+        └─ scripting.js → ExtensionMessage        // relay, checks that the script belongs to this document
              └─ service_worker/gm_api/gm_api.ts   // @PermissionVerify.API gate
                   ├─ buildDNRRule(...)            // declarativeNetRequest: spoof headers/referer
                   └─ fetch/XHR strategy           // real cross-origin request
@@ -70,8 +71,8 @@ an update for it, then reuses. The page never connects or reconnects: when the S
 since every value write goes through the SW, nothing is missed while it is stopped; the next update reopens the Port.
 `tabs.sendMessage` is not used because each call sets up and tears down a channel, which costs more than the old
 storage broadcast once a script runs in every tab. A closed Port also tells the SW the document is gone, and its
-registration is dropped. `scripting` forwards each update to the content/inject world, and `ScriptExecutor` writes
-updates for scripts whose code has not been injected yet (`run-at` document-end/idle) into their initial values.
+registration is dropped. `scripting` forwards each update to `content.js`, which passes on what page scripts need, and
+`ScriptExecutor` writes updates for scripts whose code has not been injected yet (`run-at` document-end/idle) into their initial values.
 
 Delivery is best effort: an update that cannot reach a frame is dropped, not replayed. What keeps documents eventually
 consistent:
@@ -102,9 +103,9 @@ overwrite a concurrent write, including in the moment between a bfcache restore 
   that response, is missed; the page keeps the older value until the key is written again.
 - **bfcache restore.** A `GM.setValue` started after the restore but before the snapshot arrives is completed by the
   snapshot, before its own receipt.
-- **Normal and incognito windows writing at once.** Each SW saves the whole storage name from its own cache, so
-  near-simultaneous writes can drop the other side's change even when the keys differ. Pages on both sides still end up
-  matching storage.
+- **Normal and incognito windows writing at once.** The two SWs share storage but no write queue, so near-simultaneous
+  writes can drop the other side's change even when the keys differ (see
+  [GM value storage](./architecture-data.md#gm-value-storage)). Pages on both sides still end up matching storage.
 - **Frames outside any tab** (a website embedded in another extension's popup or side panel) cannot be reached with
   `tabs.connect`. Their own `GM_setValue` still completes, because the SW returns the update in the response, but
   writes from other pages do not reach them.
@@ -112,8 +113,13 @@ overwrite a concurrent write, including in the moment between a bfcache restore 
 
 ### Adding a GM API (sketch)
 
-1. Add the method to the content `GMApi` with `@GMContext.API({ alias: "GM.foo" })`. By default it runs in the page's realm;
-   follow the [rules for `inject.js` code](./architecture-execution.md#writing-code-that-runs-in-injectjs).
+1. Add the method to the content `GMApi` with `@GMContext.API({ alias: "GM.foo" })`. Page scripts reach it without further
+   work: `inject.js` forwards the call, and `RemotePeer` converts arguments and results. Types it does not know yet go
+   into [`host_values.ts`](../../src/app/service/content/host_values.ts) and
+   [`page/page_values.ts`](../../src/app/service/content/page/page_values.ts). Only work that has to happen in the page belongs in
+   [`page/local_apis.ts`](../../src/app/service/content/page/local_apis.ts), under the
+   [rules for `inject.js` code](./architecture-execution.md#writing-code-that-runs-in-injectjs). Then add a call to
+   `e2e/page-tripwire.spec.ts`, which fails for supported APIs it does not call.
 2. **Pick the transport by shape, not by habit** — check the nearest existing API of the same shape before
    choosing:
    - **Single request/reply** (a value lookup, a one-shot action) → `sendMessage`.

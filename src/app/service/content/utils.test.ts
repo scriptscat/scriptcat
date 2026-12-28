@@ -8,11 +8,13 @@ import {
   addStyleSheet,
   trimScriptInfo,
   scheduleScriptExec,
+  compileInjectScriptByFlag,
   compilePageScript,
 } from "./utils";
 import { PAGE_SCRIPT_LAUNCHER } from "../service_worker/runtime.consts";
 import type { SCMetadata, ScriptLoadInfo, ScriptRunResource } from "@App/app/repo/scripts";
 import type { ScriptFunc } from "./types";
+import { startScript } from "./page/script_scope";
 import { RuleType, type URLRuleEntry } from "@App/pkg/utils/url_matcher";
 
 // 设置 console mock 来避免测试输出污染
@@ -59,8 +61,6 @@ describe("utils", () => {
       expect(result).toContain("console.log('hello world');");
       expect(result).toContain("//# sourceURL=");
       expect(result).toContain("Basic%20Script.user.js");
-      expect(result).toContain("try {");
-      expect(result).toContain("} catch (e) {");
     });
 
     it.concurrent("脚本可用 return 与顶层 await，this 为传入的上下文，读不到包装函数的参数", async () => {
@@ -72,7 +72,7 @@ describe("utils", () => {
       const context = {};
       const func = compileScript(compileScriptCode(scriptRes));
 
-      const result = await Reflect.apply(func, context, [{ value: "named" }, "test-script", Reflect.apply])();
+      const result = await startScript(func, { context, named: { value: "named" } });
 
       expect(result).toEqual([context, context, "named", "awaited", 0]);
       expect(result[0]).toBe(context);
@@ -108,7 +108,7 @@ describe("utils", () => {
       });
       const func = compileScript(compileScriptCode(scriptRes));
 
-      const result = await Reflect.apply(func, context, [{ pageHook }, "test-script", Reflect.apply])();
+      const result = await startScript(func, { context, named: { pageHook } });
 
       // control：脚本自己以上下文为 this 调用的函数仍能被看到，说明检测有效
       expect(result).toEqual({ fromLib: false, direct: false, nested: false, resumed: false, control: true });
@@ -124,9 +124,44 @@ describe("utils", () => {
       });
       const func = compileScript(compileScriptCode(scriptRes));
 
-      const result = await Reflect.apply(func, {}, [{ provided: "context" }, "test-script", Reflect.apply])();
+      const result = await startScript(func, { context: {}, named: { provided: "context" } });
 
       expect(result).toEqual(["context", "lib"]);
+    });
+
+    // 沙盒的成员抄自 window，网页能在其中放任何名称
+    it.concurrent("上下文里的同名成员不能遮蔽包装代码用到的变量，取得上下文", async () => {
+      const received: unknown[] = [];
+      const looked = new Set<PropertyKey>();
+      const context: Record<PropertyKey, unknown> = new Proxy(
+        {
+          fromScript: 1,
+          arguments: [1, 2, 3].map(
+            () =>
+              (...args: unknown[]) =>
+                received.push(args)
+          ),
+        },
+        {
+          has(target, name) {
+            looked.add(name);
+            return Reflect.has(target, name);
+          },
+        }
+      );
+      const code = "return [fromScript, fromLib, this === context, arguments.length];";
+      const scriptRes = createMockScriptRes({
+        metadata: { require: ["lib"] },
+        resource: { lib: { url: "lib", content: "var fromLib = 2;" } } as unknown as ScriptRunResource["resource"],
+        code: code.replace("context", "self()"),
+      });
+      context.self = () => context;
+
+      const result = await startScript(compileScript(compileScriptCode(scriptRes)), { context: {}, named: context });
+
+      expect(result).toEqual([1, 2, false, 0]);
+      expect(received).toEqual([]);
+      expect([...looked].sort()).toEqual(["fromLib", "fromScript", "self"]);
     });
 
     it.concurrent("应该处理自定义脚本代码参数", () => {
@@ -284,19 +319,6 @@ describe("utils", () => {
       );
     });
 
-    it.concurrent("应该包含错误处理逻辑", () => {
-      const scriptRes = createMockScriptRes({
-        name: "Error Test Script",
-      });
-
-      const result = compileScriptCode(scriptRes);
-
-      expect(result).toContain("catch (e)");
-      expect(result).toContain("console.error");
-      expect(result).toContain("arguments[1]");
-      expect(result).toContain("e.message && e.stack");
-    });
-
     it.concurrent("应该处理空的 metadata", () => {
       const scriptRes = createMockScriptRes({
         metadata: {},
@@ -304,8 +326,7 @@ describe("utils", () => {
 
       const result = compileScriptCode(scriptRes);
 
-      expect(result).toBeDefined();
-      expect(result).toContain("try {");
+      expect(() => compileScript(result)).not.toThrow();
     });
 
     it.concurrent("应该处理 undefined require", () => {
@@ -317,8 +338,7 @@ describe("utils", () => {
 
       const result = compileScriptCode(scriptRes);
 
-      expect(result).toBeDefined();
-      expect(result).toContain("try {");
+      expect(() => compileScript(result)).not.toThrow();
     });
 
     it.concurrent("应该处理 @run-at context-menu", () => {
@@ -567,30 +587,9 @@ describe("utils", () => {
     });
 
     it.concurrent("应该编译并执行简单代码", () => {
-      const code = "return arguments[0].value + arguments[1];";
-      const func: ScriptFunc = compileScript(code);
+      const func: ScriptFunc = compileScript("return arguments[0].value;");
 
-      const result = func({ value: 10 }, "test-script", Reflect.apply);
-
-      expect(result).toBe("10test-script");
-    });
-
-    it.concurrent("应该处理复杂的脚本逻辑", () => {
-      const code = `
-        const named = arguments[0];
-        const scriptName = arguments[1];
-        if (named && named.multiply) {
-          return named.value * named.multiply;
-        }
-        return scriptName;
-      `;
-      const func: ScriptFunc = compileScript(code);
-
-      const result1 = func({ value: 5, multiply: 3 }, "test", Reflect.apply);
-      const result2 = func({ value: 5 }, "fallback", Reflect.apply);
-
-      expect(result1).toBe(15);
-      expect(result2).toBe("fallback");
+      expect(func({ value: 10 })).toBe(10);
     });
 
     it.concurrent("应该处理异步代码", async () => {
@@ -601,7 +600,7 @@ describe("utils", () => {
       `;
       const func: ScriptFunc = compileScript(code);
 
-      const result = await func({ value: 5 }, "async-test", Reflect.apply);
+      const result = await func({ value: 5 });
 
       expect(result).toBe(10);
     });
@@ -610,7 +609,7 @@ describe("utils", () => {
       const code = "throw new Error('Test error');";
       const func: ScriptFunc = compileScript(code);
 
-      expect(() => func({}, "error-test", Reflect.apply)).toThrow("Test error");
+      expect(() => func({})).toThrow("Test error");
     });
   });
 
@@ -1028,10 +1027,28 @@ describe("utils", () => {
   });
 });
 
+describe("由 content.js 放进页面的脚本代码", () => {
+  it("求值得到只凭登记函数登记脚本的函数，自身不接触 window", () => {
+    const code = compileInjectScriptByFlag("flag", "return arguments.length", {
+      via: "launch",
+      key: "key",
+      notice: "n",
+    });
+    const start = new Function("window", "performance", `return (${code})`)(undefined, undefined);
+    const register = vi.fn();
+    start(register);
+
+    expect(register).toHaveBeenCalledExactlyOnceWith("key", "flag", expect.any(Function), undefined);
+    expect(String(start)).not.toContain('"key"');
+  });
+});
+
 describe("compilePageScript", () => {
   const code = 'run("</script>", `\\n${1}`);\n// "quoted"';
   const inject = (page: object, addEventListener = vi.fn()) => {
-    new Function("window", "performance", compilePageScript(code, "user-key"))(page, { addEventListener });
+    new Function("window", "performance", compilePageScript(code, { user: "user-key", notice: "ready" }))(page, {
+      addEventListener,
+    });
     return addEventListener;
   };
 
@@ -1042,13 +1059,21 @@ describe("compilePageScript", () => {
     expect(launch).toHaveBeenCalledExactlyOnceWith("user-key", code);
   });
 
-  it("先于 content.js 执行时，等到就绪后再交出", () => {
+  it("先于 content.js 执行时，等到入口就绪后交出一次；网页提前或重复发出通知没有影响", () => {
     const page: Record<string, unknown> = {};
-    const addEventListener = inject(page);
+    const [[eventName, onNotified]] = inject(page).mock.calls;
+    onNotified();
     const launch = vi.fn();
     page[PAGE_SCRIPT_LAUNCHER] = launch;
-    addEventListener.mock.calls[0][1]();
+    onNotified();
+    onNotified();
 
+    expect(eventName).toBe("ready");
     expect(launch).toHaveBeenCalledExactlyOnceWith("user-key", code);
+  });
+
+  it("等待时交给网页可改写的方法的内容里没有密钥与脚本代码", () => {
+    const [[eventName, onNotified]] = inject({}).mock.calls;
+    expect(`${eventName}${onNotified}`).not.toMatch(/user-key|quoted/);
   });
 });

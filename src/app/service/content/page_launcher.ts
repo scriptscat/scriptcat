@@ -1,111 +1,11 @@
 import LoggerCore from "@App/app/logger/core";
 import { uuidv4 } from "@App/pkg/utils/uuid";
-import { SCRIPT_REGISTRAR } from "../service_worker/runtime.consts";
 
 const XHTML = "http://www.w3.org/1999/xhtml";
 
-/**
- * 在干净的 iframe 里执行：把页面被改动过的内置对象临时换成干净的，并定义 finish() 还原。
- *
- * 持有本窗口引用的同源窗口（父页面、打开者等）能在 inject.js 之前改动这里的内置对象，inject.js 启动时保存的“原生实现”
- * 便成了对方的函数。只在 inject.js 求值期间替换：其他扩展也会在此时改写内置对象，不能破坏。
- * 以源码文本维护的原因同 cleanIntrinsics
- */
-const preparePage = `((page, anchorKey, registrar) => {
-  "use strict";
-  const { apply, ownKeys, defineProperty, deleteProperty, getOwnPropertyDescriptor, getPrototypeOf, setPrototypeOf } = Reflect;
-  const toText = Function.prototype.toString;
-  const undo = [];
-  const visited = new Map();
-  const locked = [];
-  const extras = [];
-  const same = (a, b) => typeof a !== typeof b ? false
-    : typeof a === "function" ? apply(toText, a, []) === apply(toText, b, [])
-    : typeof a === "object" || Object.is(a, b);
-  const replace = (target, key, next, previous) => {
-    const done = next ? defineProperty(target, key, next) : deleteProperty(target, key);
-    if (done) undo.push(() => previous ? defineProperty(target, key, previous) : deleteProperty(target, key));
-    return done;
-  };
-  const restoreKey = (clean, dirty, key, path) => {
-    const next = getOwnPropertyDescriptor(clean, key);
-    const previous = getOwnPropertyDescriptor(dirty, key);
-    if (previous && ["value", "get", "set"].every((field) => same(next[field], previous[field]))) return;
-    if (!replace(dirty, key, next, previous)) locked.push(path + String(key));
-  };
-  const removeExtras = (clean, dirty, path) => {
-    for (const key of ownKeys(dirty)) {
-      if (getOwnPropertyDescriptor(clean, key)) continue;
-      const previous = getOwnPropertyDescriptor(dirty, key);
-      if (replace(dirty, key, undefined, previous) || "value" in previous) continue;
-      if (typeof key === "symbol") locked.push(path + String(key));
-      else extras.push(key);
-    }
-  };
-  const visit = (clean, dirty, path) => {
-    if (clean === dirty || visited.has(clean)) return;
-    visited.set(clean, dirty);
-    for (const key of ownKeys(clean)) restoreKey(clean, dirty, key, path);
-    removeExtras(clean, dirty, path);
-  };
-
-  // 由页面环境的字面量取得其真正的原型，不受全局变量被替换影响
-  const anchors = getOwnPropertyDescriptor(page, anchorKey)?.value;
-  deleteProperty(page, anchorKey);
-  if (!anchors) locked.push("window");
-  else [[], {}, () => {}, /a/, (async () => {})()].forEach((clean, i) => {
-    visit(getPrototypeOf(clean), getPrototypeOf(anchors[i]), "literal" + i + ".");
-  });
-  // 命名空间对象可能被换成 Proxy，既认不出来，每次读到的内容又可以不同：逐项只读一次，核对后放进新对象供启动时使用
-  for (const name of ["Reflect", "JSON", "Math"]) {
-    const next = getOwnPropertyDescriptor(window, name);
-    const previous = getOwnPropertyDescriptor(page, name);
-    const namespace = {};
-    for (const key of ownKeys(next.value)) {
-      const clean = getOwnPropertyDescriptor(next.value, key);
-      let dirty;
-      try {
-        dirty = getOwnPropertyDescriptor(previous.value, key);
-      } catch {}
-      defineProperty(namespace, key, dirty && same(clean.value, dirty.value) ? dirty : clean);
-    }
-    const attributes = previous && "value" in previous ? previous : next;
-    if (!replace(page, name, { ...attributes, value: namespace }, previous)) locked.push(name);
-  }
-  for (const name of [
-    "Object", "Function", "Array", "String", "Number", "Symbol", "Promise", "Proxy", "Map", "Set", "WeakMap", "RegExp",
-    "Error", "TypeError", "Date", "Uint8Array", "EventTarget", "Event", "UIEvent", "MouseEvent", "CustomEvent", "Node",
-    "Element", "Document", "DocumentFragment", "Performance", "Crypto", "URL",
-  ]) {
-    restoreKey(window, page, name, "");
-    visit(window[name], page[name], name + ".");
-    if (window[name].prototype) visit(window[name].prototype, page[name].prototype, name + ".prototype.");
-  }
-  // 沙盒的内置对象取自 globalThis
-  const global = getOwnPropertyDescriptor(page, "globalThis");
-  if (global?.value !== page) {
-    const next = { ...getOwnPropertyDescriptor(window, "globalThis"), value: page };
-    if (!replace(page, "globalThis", next, global)) locked.push("globalThis");
-  }
-  for (const [clean, dirty] of [...visited]) {
-    const next = visited.get(getPrototypeOf(clean));
-    const previous = getPrototypeOf(dirty);
-    if (!next || next === previous) continue;
-    if (setPrototypeOf(dirty, next)) undo.push(() => setPrototypeOf(dirty, previous));
-    else locked.push("prototype");
-  }
-  for (const name of ["performance", "crypto"]) restoreKey(window, page, name, "");
-  if (getOwnPropertyDescriptor(page, registrar) && !deleteProperty(page, registrar)) locked.push(registrar);
-
-  const report = (state) => document.documentElement.setAttribute("data-state", state);
-  report(JSON.stringify([locked, extras]));
-  window.finish = () => {
-    while (undo.length) undo.pop()();
-    // 入口由 inject.js 定义且不可改写，才能把密钥与脚本交给它
-    const entry = getOwnPropertyDescriptor(page, registrar);
-    report(entry && !entry.writable && !entry.configurable ? "ready" : "failed");
-  };
-})`;
+// 本环境的脚本常把 attachShadow 强制改为 open，网页便能从中读到带密钥的代码，因此用 content.js 加载时保存的原生方法
+const { attachShadow } = Element.prototype;
+const attachClosedShadow = (host: Element): ShadowRoot => Reflect.apply(attachShadow, host, [{ mode: "closed" }]);
 
 // createElementNS 确保 XML 文档里也能执行（#211）
 const createElement = <T extends HTMLElement>(doc: Document, name: string) => doc.createElementNS(XHTML, name) as T;
@@ -116,65 +16,125 @@ const runInDocument = (doc: Document, code: string) => {
   const el = createElement<HTMLScriptElement>(doc, "script");
   el.setAttribute("type", "text/javascript");
   el.textContent = code;
-  host.attachShadow({ mode: "closed" }).appendChild(el);
+  attachClosedShadow(host).appendChild(el);
   doc.documentElement.appendChild(host);
   host.remove();
 };
 
 /**
- * 从 content.js 所在的 USER_SCRIPT 环境启动页面环境的运行时与脚本。该环境页面碰不到，其 CSP 又放行内联脚本，
- * 因此密钥与脚本不会先落到被改动过的页面环境里。
+ * 用来取得干净环境的 iframe，尚未插入文档。
  *
- * 启动要新建 iframe，开销大，因此等到有页面脚本时才进行。晚于 document_start 执行的脚本另有注册提前触发
- * （见 getStartRegistration），否则页面可能已锁死内置对象而无法启动
+ * 启动途中可能执行到网页的代码（如它放在 window 上的 Proxy），它若找到这个 iframe，就能改写 inject.js 将要使用的内置对象
  */
-export class PageLauncher {
-  private started = false;
-  private ready = false;
+export const createCleanFrame = () => {
+  const host = createElement(document, "div");
+  const frame = createElement<HTMLIFrameElement>(document, "iframe");
+  attachClosedShadow(host).appendChild(frame);
+  return { host, frame };
+};
 
-  /** @param runtimeCode inject.js 的代码；Firefox 单独注册 inject.js，此处为空 */
-  constructor(private readonly runtimeCode: string) {}
+/**
+ * 取不到干净的 iframe 时，能否改用页面自己的内置对象。
+ *
+ * 沙盒文档的源是不透明的，它的 iframe 是跨源的；但也没有其他窗口能访问它，只要网页的脚本还没执行，内置对象就没有被改过。
+ * file:// 不在此列。其他文档可能是 iframe 数量已达上限
+ */
+export const canUsePageRealm = (): boolean =>
+  window.origin === "null" && location.protocol !== "file:" && document.readyState === "loading";
+
+/** 在页面的 window 上临时开放 inject.js 的登记入口，见 PageMethods.openRegistrar */
+export type ScriptRegistrar = { open(name: string): void; close(name: string): void };
+
+// 在页面里求值：取得 window 上临时存放的对象并删除它，网页便没有机会看到
+const takeFromWindow = (name: string) =>
+  `(() => { const value = window["${name}"]; delete window["${name}"]; return value; })()`;
+
+/** 有页面环境的脚本要执行时，由 content.js 启动 inject.js */
+export interface PageStarter {
+  start(): void;
+  /** inject.js 报告就绪时调用；返回 false 表示并非由这里启动，报告来自网页 */
+  confirmReady(registrar: ScriptRegistrar): boolean;
+  /** 在页面环境执行脚本代码；脚本直接注册在页面环境的浏览器（Firefox）没有 */
+  run?(code: string): void;
+}
+
+/**
+ * 在页面环境启动 inject.js，并代为插入页面脚本的代码。
+ *
+ * 代码与密钥都经 content.js 送入，而不注册在页面环境：同源窗口能在注册脚本执行前改写页面的内置对象，直接注册的代码
+ * 会把密钥交给它。inject.js 只使用干净 iframe 里的内置对象（见 createRealm）。全程同步，对方没有机会在中途介入
+ */
+export class PageLauncher implements PageStarter {
+  private started = false;
+  private launching = false;
+  private registrar?: ScriptRegistrar;
+
+  /**
+   * @param runtimeCode inject.js 启动函数的代码
+   * @param bridgeKey MAIN 环境的密钥
+   */
+  constructor(
+    private readonly runtimeCode: string,
+    private readonly bridgeKey: string
+  ) {}
 
   start() {
     if (this.started || !this.runtimeCode) return;
     this.started = true;
-    const failure = this.launch(this.runtimeCode);
-    if (failure) LoggerCore.logger().warn("page scripts are not started: built-ins are locked", { failure });
+    const failure = this.launch();
+    if (failure) LoggerCore.logger().warn("page scripts are not started", { failure });
+  }
+
+  confirmReady(registrar: ScriptRegistrar): boolean {
+    // 只在同步执行 inject.js 期间受理
+    if (this.launching) this.registrar = registrar;
+    return this.launching;
   }
 
   /** @returns 不能启动时的原因 */
-  private launch(runtimeCode: string): string | undefined {
-    const host = createElement(document, "div");
-    const frame = createElement<HTMLIFrameElement>(document, "iframe");
-    host.attachShadow({ mode: "closed" }).appendChild(frame);
+  private launch(): string | undefined {
+    const { host, frame } = createCleanFrame();
+    // 使 iframe 停在初始空文档。V8 的 CallSite 不公开以其他安全令牌的对象为 this 的栈帧，而初始空文档的令牌与网页不同，
+    // 沙盒由它的内置对象创建，脚本以沙盒为 this 的函数（on* 处理函数、window.init() 等）因此不会把沙盒带给网页。
+    // 没有 srcdoc 时会立即换成令牌与网页相同的 about:blank；用 javascript: 地址则会触发网页的 CSP 上报
+    frame.setAttribute("srcdoc", "");
     document.documentElement.appendChild(host);
-    const clean = frame.contentDocument;
     try {
-      // 沙盒文档的源是不透明的，没有其他窗口能访问它，iframe 也取不到
-      if (!clean) {
-        runInDocument(document, runtimeCode);
-        this.ready = true;
-        return undefined;
+      const clean = frame.contentDocument;
+      if (clean) {
+        const name = uuidv4();
+        runInDocument(clean, `Reflect.defineProperty(parent, "${name}", { value: window, configurable: true });`);
+        this.launchWith(takeFromWindow(name));
+      } else {
+        if (!canUsePageRealm()) return "iframe";
+        this.launchWith("window");
       }
-      const state = () => clean.documentElement.getAttribute("data-state");
-      const anchorKey = uuidv4();
-      runInDocument(document, `window["${anchorKey}"] = [[], {}, () => {}, /a/, (async () => {})()];`);
-      runInDocument(clean, `${preparePage}(parent, "${anchorKey}", "${SCRIPT_REGISTRAR}");`);
-      const [locked, extras]: string[][] = JSON.parse(state() ?? `[["unknown"], []]`);
-      // 其他扩展常在原型上留下撤不掉的访问器。名称不在运行时代码里的，运行时不会触及
-      const blocking = [...locked, ...extras.filter((name) => runtimeCode.includes(name))].slice(0, 5).join();
-      if (!blocking) runInDocument(document, runtimeCode);
-      runInDocument(clean, "finish();");
-      this.ready = !blocking && state() === "ready";
-      return this.ready ? undefined : blocking || `${state()}`;
+      return this.registrar ? undefined : "not-ready";
     } finally {
       host.remove();
     }
   }
 
-  /** @param code 为空时只启动运行时 */
+  /** @param clean 在页面里求值得到干净环境的 window */
+  private launchWith(clean: string) {
+    this.launching = true;
+    try {
+      runInDocument(document, `(${this.runtimeCode})(${clean}, window, ${JSON.stringify(this.bridgeKey)});`);
+    } finally {
+      this.launching = false;
+    }
+  }
+
   run(code: string) {
     this.start();
-    if (code && this.ready) runInDocument(document, code);
+    if (!this.registrar) return;
+    const name = uuidv4();
+    this.registrar.open(name);
+    try {
+      runInDocument(document, `(${code})(${takeFromWindow(name)});`);
+    } finally {
+      // 代码有语法错误时不会执行，入口还在
+      this.registrar.close(name);
+    }
   }
 }

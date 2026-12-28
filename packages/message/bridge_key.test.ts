@@ -24,6 +24,16 @@ describe("页面消息桥密钥", () => {
     expect(await readBridgeKeys()).toEqual(keys);
   });
 
+  it("存储的是早期测试版的两把密钥时重新生成", async () => {
+    await chrome.storage.local.set({ bridge_keys: { main: "old-main", user: "old-user" } });
+    expect(await readBridgeKeys()).toBeUndefined();
+
+    const keys = await ensureBridgeKeys();
+    expect(new Set(Object.values(keys!)).size).toBe(3);
+    expect(keys!.main).not.toBe("old-main");
+    expect(await readBridgeKeys()).toEqual(keys);
+  });
+
   it("并发获取只产生一组密钥，且与存储一致", async () => {
     const [first, second] = await Promise.all([ensureBridgeKeys(), ensureBridgeKeys()]);
 

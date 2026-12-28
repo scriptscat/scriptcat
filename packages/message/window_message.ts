@@ -7,10 +7,9 @@ import type {
   TMessage,
 } from "./types";
 import { uuidv4 } from "@App/pkg/utils/uuid";
-import EventEmitter from "./event_emitter";
-import { notThenable } from "./not_thenable";
+import EventEmitter from "eventemitter3";
 
-const listenerMgr = new EventEmitter(); // 单一管理器
+const listenerMgr = new EventEmitter<string, any>(); // 单一管理器
 
 // 通过 window.postMessage/onmessage 实现通信
 
@@ -34,7 +33,7 @@ export type WindowMessageBody<T = any> = {
 };
 
 export class WindowMessage implements Message {
-  EE = new EventEmitter();
+  EE = new EventEmitter<string, any>();
 
   private readonly getTarget: () => Window;
 
@@ -154,17 +153,16 @@ export class WindowMessage implements Message {
 
 export class WindowMessageConnect implements MessageConnect {
   private readonly listenerId = `${uuidv4()}`; // 使用 uuidv4 确保唯一
-  // 页面能在 Promise 解析过程中取得连接对象，用私有字段避免其借 target 发送任意消息
+  // 私有字段：连接对象会交给脚本，不能借 target 发送任意消息
   #target: PostMessage | null;
   private isSelfDisconnected = false;
 
   constructor(
     private messageId: string,
-    EE: EventEmitter,
+    EE: EventEmitter<string, any>,
     target: PostMessage
   ) {
     this.#target = target; // 强引用
-    notThenable(this);
     const handler = (msg: TMessage) => {
       listenerMgr.emit(`onMessage:${this.listenerId}`, msg);
     };
@@ -240,11 +238,12 @@ export class WindowMessageConnect implements MessageConnect {
 // 所以service_worker与offscreen使用ServiceWorker的方式进行通信
 // 现在同时支持接收来自offscreen的请求(实现完整Message接口),使双向通道都走postMessage(结构化克隆,支持Blob)
 export class ServiceWorkerMessageSend implements Message {
-  EE = new EventEmitter();
+  EE = new EventEmitter<string, any>();
 
   private target: PostMessage | undefined = undefined;
 
-  constructor() {
+  /** @param offscreenReady offscreen 文档加载完成时兑现；此前没有接收方，发出的消息要等到那时 */
+  constructor(private readonly offscreenReady: Promise<void> = Promise.resolve()) {
     // 在构造函数中设置监听,确保能接收来自offscreen的请求
     self.addEventListener("message", (e: MessageEvent) => {
       this.messageHandle(e.data, e.source as PostMessage);
@@ -303,6 +302,7 @@ export class ServiceWorkerMessageSend implements Message {
   }
 
   async connect(data: TMessage): Promise<MessageConnect> {
+    await this.offscreenReady;
     await this.init();
     const body: WindowMessageBody<TMessage> = {
       messageId: uuidv4(),
@@ -315,6 +315,7 @@ export class ServiceWorkerMessageSend implements Message {
 
   // 发送消息 注意不进行回调的内存泄漏
   async sendMessage<T = any>(data: TMessage): Promise<T> {
+    await this.offscreenReady;
     await this.init();
     return new Promise((resolve: ((value: T) => void) | null) => {
       const messageId = uuidv4();
@@ -339,7 +340,7 @@ export class ServiceWorkerMessageSend implements Message {
 // 注意: 扩展offscreen页面的navigator.serviceWorker.controller通常为null,
 // 需要通过navigator.serviceWorker.ready获取registration.active
 export class ServiceWorkerClientMessage implements Message {
-  EE = new EventEmitter();
+  EE = new EventEmitter<string, any>();
 
   private sw: ServiceWorker | null = null;
   private swReady: Promise<ServiceWorker>;

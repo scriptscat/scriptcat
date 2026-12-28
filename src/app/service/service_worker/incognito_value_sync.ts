@@ -39,6 +39,8 @@ export class IncognitoValueSync {
   private readonly pending = new Map<string, ChangedValues>();
   // 本 SW 写过的 key。值按 storageName 整包保存，另一方可能用不含这些写入的旧数据把它们盖掉
   private readonly ownKeys = new Map<string, Set<string>>();
+  // 本 SW 写入前重新读取存储时发现已变化、还没推给页面的 key。改动它们的一方随后会发来通知，届时一并推送
+  private readonly refreshedKeys = new Map<string, Set<string>>();
 
   constructor(
     private readonly value: ValueService,
@@ -47,6 +49,8 @@ export class IncognitoValueSync {
 
   init() {
     if (!this.isSplit()) return;
+    this.value.valueDAO.sharedWithPeer = () => this.isEnabled();
+    this.value.valueDAO.onRefreshed = this.onRefreshed;
     // 必须同步注册，SW 才能被另一方的通知唤醒；查出未允许隐身模式后再移除，避免每次存储变化都投递到 SW
     chrome.storage.local.onChanged.addListener(this.onStorageChanged);
     this.isEnabled().then((enabled) => {
@@ -87,6 +91,18 @@ export class IncognitoValueSync {
     return this.enabled;
   }
 
+  private readonly onRefreshed = (
+    storageName: string,
+    before: Record<string, unknown>,
+    after: Record<string, unknown>
+  ) => {
+    const changed = Object.keys({ ...before, ...after }).filter((key) => !isSameValue(before[key], after[key]));
+    if (!changed.length) return;
+    const refreshedKeys = this.refreshedKeys.get(storageName) ?? new Set();
+    changed.forEach((key) => refreshedKeys.add(key));
+    this.refreshedKeys.set(storageName, refreshedKeys);
+  };
+
   private readonly onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>) => {
     const relay = changes[RELAY_KEY]?.newValue as Relay | undefined;
     if (!relay || relay.incognito === chrome.extension.inIncognitoContext) return;
@@ -120,7 +136,9 @@ export class IncognitoValueSync {
     const overwritten = [...(this.ownKeys.get(storageName) ?? [])].filter(
       (key) => !before || !isSameValue(before[key], after[key])
     );
-    const entries = [...new Set([...keys, ...overwritten])].map(
+    const refreshed = this.refreshedKeys.get(storageName) ?? [];
+    this.refreshedKeys.delete(storageName);
+    const entries = [...new Set([...keys, ...refreshed, ...overwritten])].map(
       (key): ValueUpdateDataREntry => [key, encodeRValue(after[key]), encodeRValue((before ?? after)[key])]
     );
     return this.delivery.push({ uuid, storageName, entries, sender, valueUpdated: true, resync: true });

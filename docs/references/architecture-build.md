@@ -59,7 +59,10 @@ dist/ext/
 - `sandbox.pages` declares `src/sandbox.html`. The Firefox package adds that page's
   `content_security_policy.sandbox` during browser-specific manifest generation; the shared source manifest and
   Chrome package do not contain this Firefox-only CSP. `web_accessible_resources` exposes `install.html` so a
-  `.user.js` page can hand off to the install flow.
+  `.user.js` page can hand off to the install flow. `use_dynamic_url` keeps pages from detecting ScriptCat by requesting it
+  under the fixed extension ID; Chrome before 130 ignores it, and the Firefox manifest drops it because extension URLs are
+  random per install there. `chrome.runtime.getURL("/src/install.html")` therefore returns a dynamic URL, which navigations
+  from the web must use, while an open tab still reports the fixed one. Do not compare the two.
 
 ### Packaging — `pnpm run pack`
 

@@ -1,7 +1,7 @@
 import type { Message, MessageConnect, RuntimeMessageSender, TMessage } from "./types";
 import { uuidv4 } from "@App/pkg/utils/uuid";
 import { type PostMessage, type WindowMessageBody, WindowMessageConnect } from "./window_message";
-import EventEmitter from "./event_emitter";
+import EventEmitter from "eventemitter3";
 import { DefinedFlags } from "@App/app/service/service_worker/runtime.consts";
 import {
   pageDispatchEvent,
@@ -13,7 +13,6 @@ import {
   eventMovementX,
   eventRelatedTarget,
   eventDetail,
-  eventCancelable,
   eventPreventDefault,
   runInBlankEvent,
 } from "@Packages/message/common";
@@ -23,7 +22,7 @@ import type { ScriptEnvTag } from "@Packages/message/consts";
 let relateId = 0;
 const maxInteger = Number.MAX_SAFE_INTEGER;
 
-export class CustomEventPostMessage implements PostMessage {
+class CustomEventPostMessage implements PostMessage {
   constructor(private send: CustomEventMessage) {}
 
   postMessage<T = any>(message: T): void {
@@ -31,37 +30,31 @@ export class CustomEventPostMessage implements PostMessage {
   }
 }
 
-// 使用CustomEvent来进行通讯, 可以在content与inject中传递一些dom对象
+// scripting.js 与 content.js 以 CustomEvent 通信，也可以传递 DOM 节点
 export class CustomEventMessage implements Message {
-  EE = new EventEmitter();
-  // 事件名带有密钥。用私有字段，通道对象即使落到页面手里也不会带出长期有效的密钥
-  readonly #receiveFlag: string;
+  EE = new EventEmitter<string, any>();
+  // 事件名带有密钥。用私有字段，通道对象即使落到脚本手里也不会带出长期有效的密钥
   readonly #sendFlag: string;
 
   // 关联dom目标
   relatedTarget: Map<number, EventTarget> = new Map();
   readyWrap: ReadyWrap = new ReadyWrap();
 
-  constructor(
-    eventFlag: string,
-    protected readonly isInbound: boolean,
-    public readonly envTag: ScriptEnvTag | "" = ""
-  ) {
+  constructor(eventFlag: string, isInbound: boolean, envTag: ScriptEnvTag | "" = "") {
     const messageFlag = `${eventFlag}${envTag}`;
-    this.#receiveFlag = `${messageFlag}${isInbound ? DefinedFlags.inboundFlag : DefinedFlags.outboundFlag}${DefinedFlags.domEvent}`;
+    const receiveFlag = `${messageFlag}${isInbound ? DefinedFlags.inboundFlag : DefinedFlags.outboundFlag}${DefinedFlags.domEvent}`;
     this.#sendFlag = `${messageFlag}${isInbound ? DefinedFlags.outboundFlag : DefinedFlags.inboundFlag}${DefinedFlags.domEvent}`;
-    pageAddEventListener(this.#receiveFlag, (event: Event) => {
+    pageAddEventListener(receiveFlag, (event: Event) => {
       if (isCustomEvent(event)) {
         const detail = eventDetail(event);
         runInBlankEvent(() => this.messageHandle(detail, new CustomEventPostMessage(this)));
       } else if (isMouseEvent(event)) {
         const movementX = eventMovementX(event);
         const relatedTarget = eventRelatedTarget(event);
-        if (movementX === 0 && eventCancelable(event)) {
+        if (movementX === 0) {
           eventPreventDefault(event); // 告知另一端这边已准备好
           this.readyWrap.setReady(); // 两端已准备好，则 setReady()
-        } else if (movementX && relatedTarget) {
-          if (eventCancelable(event)) eventPreventDefault(event); // 告知另一端
+        } else if (relatedTarget) {
           this.relatedTarget.set(movementX, relatedTarget);
         }
       }
@@ -151,29 +144,6 @@ export class CustomEventMessage implements Message {
         this.nativeSend(body);
       });
     });
-  }
-
-  // 同步发送消息
-  // 与content页的消息通讯实际是同步,此方法不需要经过background
-  // 但是请注意中间不要有promise
-  syncSendMessage(data: TMessage): TMessage {
-    if (!this.readyWrap.isReady) throw new Error("custom_event_message is not ready.");
-    const messageId = uuidv4();
-    const body: WindowMessageBody<TMessage> = {
-      messageId,
-      type: "sendMessage",
-      data,
-    };
-    let ret: TMessage | undefined | null;
-    const eventId = `response:${messageId}`;
-    this.EE.addListener(eventId, (body: WindowMessageBody<TMessage>) => {
-      ret = body.data;
-    });
-    this.nativeSend(body); // 执行后立即返回 ret
-    this.EE.removeAllListeners(eventId); // 即使没有立即执行也能清除callback
-    // 如果 data 里含有不正确参数（非 primitive type)，可能导致没有返回值
-    if (!ret) throw new Error("syncSendMessage response failed.");
-    return ret;
   }
 
   sendRelatedTarget(target: EventTarget): number {

@@ -1,7 +1,6 @@
 import type { RuntimeMessageSender, MessageConnect, ExtMessageSender, Message, TMessage, MessageSend } from "./types";
 import LoggerCore from "@App/app/logger/core";
 import { connect, sendMessage } from "./client";
-import { ExtensionMessageConnect } from "./extension_message";
 import Logger from "@App/app/logger/logger";
 
 export const enum GetSenderType {
@@ -20,7 +19,7 @@ export interface IGetSender {
 export class SenderConnect {
   private readonly mType;
   constructor(private sender: MessageConnect) {
-    if (this.sender instanceof ExtensionMessageConnect) {
+    if (this.sender.getPort) {
       this.mType = GetSenderType.EXTCONNECT;
     } else {
       this.mType = GetSenderType.CONNECT;
@@ -36,7 +35,7 @@ export class SenderConnect {
   }
 
   getSender(): RuntimeMessageSender | undefined {
-    if (this.sender instanceof ExtensionMessageConnect) {
+    if (this.sender.getPort) {
       return this.sender.getPort().sender;
     } else {
       return undefined;
@@ -44,7 +43,7 @@ export class SenderConnect {
   }
 
   getExtMessageSender(): ExtMessageSender {
-    if (this.sender instanceof ExtensionMessageConnect) {
+    if (this.sender.getPort) {
       const con = this.sender.getPort();
       return {
         windowId: con.sender?.tab?.windowId || -1, // -1表示后台脚本

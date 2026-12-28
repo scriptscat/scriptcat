@@ -12,7 +12,7 @@ test.use({ extensionDirs: [original, ...copies] });
 test.beforeAll(() => copies.forEach((copy) => fs.cpSync(original, copy, { recursive: true })));
 test.afterAll(() => copies.forEach((copy) => fs.rmSync(copy, { recursive: true, force: true })));
 
-test("多份脚本猫并存时，各自的脚本都能使用 GM，隐身窗口中都能立即得知 isIncognito", async ({
+test("多份脚本猫并存时，各自的脚本都能使用 GM，隐身窗口中都能立即得知 isIncognito，网页则不能", async ({
   context,
   extensionIds,
   site,
@@ -34,12 +34,21 @@ test("多份脚本猫并存时，各自的脚本都能使用 GM，隐身窗口�
       });
     }
   }
+  // 网页也可以询问，但在脚本猫之后已没有应答
+  site.pages.set(
+    "/two",
+    `<script>
+      const ask = new CustomEvent("scriptcat.incognito", { cancelable: true });
+      fetch("/asked?" + !performance.dispatchEvent(ask));
+    </script>`
+  );
   const received = () =>
     site.requests
       .map(({ url }) => url!)
-      .filter((url) => url.startsWith("/script"))
+      .filter((url) => /^\/(script|asked)/.test(url))
       .sort();
-  const expected = (isIncognito: boolean) => labels.map((label) => `/script?${label},${isIncognito}`).sort();
+  const expected = (isIncognito: boolean) =>
+    ["/asked?false", ...labels.map((label) => `/script?${label},${isIncognito}`)].sort();
 
   const page = await context.newPage();
   await page.goto(`${site.origin}/two`);

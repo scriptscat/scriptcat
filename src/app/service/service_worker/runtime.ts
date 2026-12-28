@@ -3,28 +3,21 @@ import type { IMessageQueue } from "@Packages/message/message_queue";
 import type { Group, IGetSender } from "@Packages/message/server";
 import type { ExtMessageSender, MessageSend } from "@Packages/message/types";
 import type { TClientPageLoadInfo } from "@App/app/repo/scripts";
-import type {
-  SCMetadata,
-  Script,
-  ScriptDAO,
-  ScriptRunResource,
-  ScriptSite,
-  TScriptInfo,
-  UserConfig,
-} from "@App/app/repo/scripts";
+import type { Script, ScriptDAO, ScriptRunResource, ScriptSite, TScriptInfo, UserConfig } from "@App/app/repo/scripts";
 import { SCRIPT_STATUS_DISABLE, SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_NORMAL } from "@App/app/repo/scripts";
 import { type ValueService } from "./value";
 import GMApi, { GMExternalDependencies } from "./gm_api/gm_api";
 import type { TDeleteScript, TEnableScript, TInstallScript, TSortedScript } from "../queue";
 import { type ScriptService } from "./script";
 import { runScript, stopScript } from "../offscreen/client";
-import { absentGlobalNames, cleanIntrinsicNames, cleanIntrinsics } from "../content/clean_intrinsics";
+import { compilePageRuntime } from "../content/page/page_startup";
 import {
   buildScriptRunResourceBasic,
   compileInjectionCode,
   getCombinedMeta,
   getStartRegistration,
   getUserScriptRegister,
+  getScriptRegistration,
   toRegisteredCode,
   parseUrlSRI,
   scriptURLPatternResults,
@@ -50,6 +43,7 @@ import { IncognitoValueSync } from "./incognito_value_sync";
 import { sendMessage } from "@Packages/message/client";
 import type { CompileScriptCodeResource } from "../content/utils";
 import {
+  compileDelivery,
   compileInjectScriptByFlag,
   compileScriptCodeByResource,
   compileScriptletCode,
@@ -149,9 +143,6 @@ export type TScriptsForTab = {
 
 const bgScriptStorageNames = new Set<string>();
 
-// 按脚本执行的环境选取密钥，页面环境的代码不得出现 USER_SCRIPT 的密钥
-const bridgeKeyOf = (keys: BridgeKeys, metadata: SCMetadata) => (isInjectIntoContent(metadata) ? keys.user : keys.main);
-
 // 编译出注册给浏览器的代码
 const compileRegisteredCode = (
   scriptRes: ScriptRunResource,
@@ -159,9 +150,8 @@ const compileRegisteredCode = (
   scriptUrlPatterns: URLRuleEntry[],
   keys: BridgeKeys
 ) => {
-  const { metadata } = scriptRes;
-  const code = compileInjectionCode(scriptRes, scriptCode, scriptUrlPatterns, bridgeKeyOf(keys, metadata));
-  return toRegisteredCode(metadata, code, keys);
+  const code = compileInjectionCode(scriptRes, scriptCode, scriptUrlPatterns, keys);
+  return toRegisteredCode(scriptRes.metadata, code, keys);
 };
 
 export class RuntimeService {
@@ -209,7 +199,6 @@ export class RuntimeService {
   blacklistExcludeMatches: string[] = [];
   blacklistExcludeGlobs: string[] = [];
 
-  // 获取inject.js内容时调用，需要预先调用preInject
   injectJsCodePromise: Promise<string | undefined> | null = null;
   contentJsCodePromise: Promise<string | undefined> | null = null;
 
@@ -511,7 +500,7 @@ export class RuntimeService {
     const keys = await keysPromise;
     if (!keys) return;
     const metadata = getCombinedMeta(script.metadata, script.selfMetadata);
-    const start = getStartRegistration(metadata, apiScript, keys);
+    const start = getStartRegistration(metadata, apiScript, compiledResource.deliverOnPageLoad, keys);
     if (!start) await this.unregistryPageScripts([startRegistrationId(script.uuid)]);
     for (const registration of [compiledResource.deliverOnPageLoad ? undefined : apiScript, start]) {
       if (registration) await this.loadPageScript(script, registration);
@@ -996,7 +985,7 @@ export class RuntimeService {
         require,
         isContextMenu: isContextMenuScript(metadata),
       }),
-      bridgeKeyOf(bridgeKeys, metadata)
+      getScriptRegistration(metadata, bridgeKeys)
     );
     return toRegisteredCode(metadata, code, bridgeKeys);
   }
@@ -1044,7 +1033,7 @@ export class RuntimeService {
           registerScript.runAt = result.runAt as chrome.extensionTypes.RunAt;
         }
         const metadata = getCombinedMeta(script.metadata, script.selfMetadata);
-        const start = getStartRegistration(metadata, registerScript, bridgeKeys);
+        const start = getStartRegistration(metadata, registerScript, result.deliverOnPageLoad, bridgeKeys);
         return [result.deliverOnPageLoad ? undefined : registerScript, start];
       })
     ).then(async (res) => {
@@ -1067,7 +1056,7 @@ export class RuntimeService {
     // 配置脚本运行环境: 注册时前先准备 chrome.runtime 等设定
     // Firefox MV3 只提供 runtime.sendMessage 及 runtime.connect
     // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/userScripts/WorldProperties#messaging
-    // messaging 必须保留：Firefox 的环境判断（content/global.ts）依赖 runtime.sendMessage 是否存在。SW 端有意不监听用户脚本的消息
+    // messaging 必须保留：Firefox 的环境判断（content/script_executor.ts）依赖 runtime.sendMessage 是否存在。SW 端有意不监听用户脚本的消息
     try {
       await chrome.userScripts.configureWorld({
         csp: "script-src 'self' 'unsafe-inline' 'unsafe-eval' *",
@@ -1102,36 +1091,19 @@ export class RuntimeService {
 
     // ------ inject.js & content.js ------
     const jsonUAD = JSON.stringify(this.userAgentData);
-    const extensionId = JSON.stringify(chrome.runtime.id);
     const mainKey = JSON.stringify(bridgeKeys.main);
     const userKey = JSON.stringify(bridgeKeys.user);
+    const notice = JSON.stringify(bridgeKeys.notice);
     let pageRuntimeCode = "";
     const injectJs = await this.getInjectJsCode();
     if (injectJs) {
-      // 构建inject.js的代码，MAIN 环境不得出现 USER_SCRIPT 的密钥
-      const codeBody = `(function (UserAgentData, ExtensionId, MainBridgeKey, ${[...cleanIntrinsicNames, ...absentGlobalNames].join(", ")}) {\n${injectJs}\n})(${jsonUAD}, ${extensionId}, ${mainKey}, ...${cleanIntrinsics})`;
-      pageRuntimeCode = `${codeBody}${sourceMapTo("scriptcat-inject.js")}\n`;
-    }
-    if (pageRuntimeCode && isFirefox()) {
-      // Firefox 的 USER_SCRIPT world 插入的 <script> 仍受页面 CSP 限制，只能直接注册在页面环境
-      const script = {
-        id: "scriptcat-inject",
-        js: [{ code: pageRuntimeCode }],
-        matches: ["<all_urls>"],
-        allFrames: true,
-        runAt: "document_start",
-        excludeMatches: excludeMatches,
-        excludeGlobs: excludeGlobs,
-        world: "MAIN",
-      } satisfies chrome.userScripts.RegisteredUserScript;
-      retInject.push(script);
-      pageRuntimeCode = "";
+      pageRuntimeCode = compilePageRuntime(`${injectJs}${sourceMapTo("scriptcat-inject.js")}`);
     }
     const contentJs = await this.getContentJsCode();
     if (contentJs) {
       // 构建 content.js 的脚本注册信息
-      const args = `${jsonUAD}, ${extensionId}, ${mainKey}, ${userKey}, ${JSON.stringify(pageRuntimeCode)}`;
-      const codeBody = `(function (UserAgentData, ExtensionId, MainBridgeKey, UserBridgeKey, PageRuntimeCode) {\n${contentJs}\n})(${args})`;
+      const args = `${jsonUAD}, ${notice}, ${mainKey}, ${userKey}, ${JSON.stringify(pageRuntimeCode)}`;
+      const codeBody = `(function (UserAgentData, NoticeName, MainBridgeKey, UserBridgeKey, PageRuntimeCode) {\n${contentJs}\n})(${args})`;
       const code = `${codeBody}${sourceMapTo("scriptcat-content.js")}\n`;
       const script = {
         id: "scriptcat-content",
@@ -1142,6 +1114,22 @@ export class RuntimeService {
         excludeMatches,
         excludeGlobs,
         world: "USER_SCRIPT",
+      } satisfies chrome.userScripts.RegisteredUserScript;
+      retInject.push(script);
+    }
+    if (pageRuntimeCode && isFirefox()) {
+      // Firefox 的 USER_SCRIPT world 插入的 <script> 仍受页面 CSP 限制，inject.js 只能直接注册在页面环境，
+      // 再交给 content.js 启动，见 PageReceiver。其中不能有密钥。
+      // 放在 content.js 之后，免得每次都要等它：浏览器按注册次序执行，重启后则按 ID 的字典序
+      const script = {
+        id: "scriptcat-inject",
+        js: [{ code: compileDelivery(pageRuntimeCode, bridgeKeys.notice) }],
+        matches: ["<all_urls>"],
+        allFrames: true,
+        runAt: "document_start",
+        excludeMatches: excludeMatches,
+        excludeGlobs: excludeGlobs,
+        world: "MAIN",
       } satisfies chrome.userScripts.RegisteredUserScript;
       retInject.push(script);
     }
@@ -1732,7 +1720,7 @@ export class RuntimeService {
       );
     }
 
-    const enableScriptList = enableScriptListByIndex.filter((item) => item !== undefined) as (ScriptLoadInfo & {
+    let enableScriptList = enableScriptListByIndex.filter((item) => item !== undefined) as (ScriptLoadInfo & {
       scriptUrlPatterns: URLRuleEntry[];
     })[];
 
@@ -1744,12 +1732,20 @@ export class RuntimeService {
     const scriptsWithUpdatedResources = await this.refreshLocalResourcesForPageLoad(enableScriptList, scriptCodes);
 
     const { value } = this;
+    const unreadable = new Set<string>();
     await Promise.all(
       enableScriptList.map(async (script) => {
-        // value（GM 值）会在页面间变化，必须每次页面加载都实时读取，绝不能走页面加载缓存。
-        script.value = await value.getScriptValue(script);
+        try {
+          // value（GM 值）会在页面间变化，必须每次页面加载都实时读取，绝不能走页面加载缓存。
+          script.value = await value.getScriptValue(script);
+        } catch (e) {
+          // 不能当作没有值继续运行：脚本会按首次运行处理，用默认值覆盖用户的数据
+          unreadable.add(script.uuid);
+          this.logger.error("load script values failed, skip the script", { uuid: script.uuid }, Logger.E(e));
+        }
       })
     );
+    if (unreadable.size) enableScriptList = enableScriptList.filter(({ uuid }) => !unreadable.has(uuid));
 
     const bridgeKeys = scriptsWithUpdatedResources.size ? await this.getBridgeKeys() : undefined;
     if (bridgeKeys) {
@@ -1808,8 +1804,7 @@ export class RuntimeService {
       const list = isInjectIntoContent(script.metadata) ? contentScriptList : injectScriptList;
       const info = trimScriptInfo({ ...script });
       if (codeKeys && deliverCode(script)) {
-        const bridgeKey = bridgeKeyOf(codeKeys, script.metadata);
-        info.code = compileInjectionCode(script, script.code, script.scriptUrlPatterns, bridgeKey);
+        info.code = compileInjectionCode(script, script.code, script.scriptUrlPatterns, codeKeys);
       }
       list.push(info);
     }

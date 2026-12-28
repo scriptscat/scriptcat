@@ -56,7 +56,7 @@ import {
   SWRequestResultParams,
 } from "./gm_xhr";
 import { dnrHeaderModifierGate, headerModifierMap, headersReceivedMap } from "./gm_xhr";
-import { fetchBlobUrl } from "@App/pkg/utils/blob_url";
+import { readBlobRef } from "@App/pkg/utils/blob_url";
 import { BgGMXhr } from "@App/pkg/utils/xhr/bg_gm_xhr";
 import { mightPrepareSetClipboard, setClipboard } from "../clipboard";
 import { nativePageWindowOpen } from "../../offscreen/gm_api";
@@ -712,7 +712,7 @@ export default class GMApi {
       case "upload":
         try {
           const w = await fs.create(details.path);
-          await w.write(await fetchBlobUrl(<string>details.data));
+          await w.write(await readBlobRef(details.data!));
           return { action: "onload", data: true };
         } catch (e: any) {
           return { action: "error", data: { code: 4, error: e.message } };
@@ -731,6 +731,8 @@ export default class GMApi {
             updatetime: info.updatetime,
           });
           const blob = await r.read("blob");
+          // Firefox 的网页读不了后台的 blob 地址，但消息可以直接携带 Blob
+          if (isFirefox()) return { action: "onload", data: blob };
           const url = await makeBlobURL({ blob, persistence: false }, (params) =>
             createObjectURL(this.msgSender, params)
           );

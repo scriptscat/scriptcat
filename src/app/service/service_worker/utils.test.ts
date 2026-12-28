@@ -486,7 +486,9 @@ describe.concurrent("compileInjectionCode", () => {
     ...overrides,
   });
 
-  // 在带有登记入口的页面上执行注册代码
+  const keys = { main: "main-key", user: "test-key", notice: "ready" };
+
+  // 在带有登记入口的 window 上执行注册代码
   const injectInto = (href: string, code: string) => {
     const register = vi.fn();
     const log = vi.fn();
@@ -499,7 +501,7 @@ describe.concurrent("compileInjectionCode", () => {
       metadata: { unwrap: [""] },
     });
     const patterns = extractUrlPatterns(["@match https://example.com/*"]);
-    const code = compileInjectionCode(scriptRes, scriptRes.code, patterns, "test-key");
+    const code = compileInjectionCode(scriptRes, scriptRes.code, patterns, keys);
 
     const matched = injectInto("https://example.com/", code);
     const unmatched = injectInto("https://other.example/", code);
@@ -511,13 +513,13 @@ describe.concurrent("compileInjectionCode", () => {
 
   it.concurrent("非 unwrap 脚本只向登记入口交付脚本函数，不直接执行", () => {
     const scriptRes = createMockScriptRes({
-      metadata: {},
+      metadata: { "inject-into": ["content"] },
     });
     const patterns = extractUrlPatterns(["@match https://example.com/*"]);
 
     const { register, log } = injectInto(
       "https://example.com/",
-      compileInjectionCode(scriptRes, scriptRes.code, patterns, "test-key")
+      compileInjectionCode(scriptRes, scriptRes.code, patterns, keys)
     );
 
     expect(register).toHaveBeenCalledExactlyOnceWith("test-key", scriptRes.flag, expect.any(Function), undefined);

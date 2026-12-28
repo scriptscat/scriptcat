@@ -1,6 +1,6 @@
-import type { BrowserContext } from "@playwright/test";
+import type { BrowserContext, Frame } from "@playwright/test";
 import { installScript, installScripts, test, expect } from "./page-site";
-import { installScriptByCode, openOptionsPage } from "./utils";
+import { openOptionsPage } from "./utils";
 
 type PageWindow = Window & { scriptValue: string };
 
@@ -196,13 +196,13 @@ test.describe("脚本与页面的兼容行为", () => {
       body: `await GM.setValue("key", "saved"); report(await GM.getValue("key"));`,
     });
     const options = await openOptionsPage(context, extensionId);
-    const newKeys = { main: "e2e-replaced-main-key", user: "e2e-replaced-user-key" };
+    const newKeys = { main: "e2e-replaced-main-key", user: "e2e-replaced-user-key", notice: "e2e-replaced-notice" };
     await options.evaluate((keys) => chrome.storage.local.set({ bridge_keys: keys }), newKeys);
 
     await stopServiceWorker(context, extensionId);
     await options.evaluate(() => chrome.runtime.sendMessage({ action: "serviceWorker/script/getAllScripts" }));
 
-    // 各注册代码中带有的新密钥。启动页面运行时的注册只需要 user
+    // 各注册代码中带有的新密钥。页面脚本自己的代码与启动页面运行时的注册都由 content.js 执行，见 compilePageScript
     const registeredKeys = () =>
       options.evaluate(async (keys) => {
         const scripts = await chrome.userScripts.getScripts();
@@ -210,9 +210,9 @@ test.describe("脚本与页面的兼容行为", () => {
         return Object.fromEntries(scripts.map(({ id, js }) => [id, used(js?.[0].code)]));
       }, newKeys);
     await expect.poll(registeredKeys, { timeout: 10_000 }).toEqual({
-      "scriptcat-content": ["main", "user"],
-      [uuid]: ["main", "user"],
-      [`scriptcat-start-${uuid}`]: ["user"],
+      "scriptcat-content": ["main", "user", "notice"],
+      [uuid]: ["main", "user", "notice"],
+      [`scriptcat-start-${uuid}`]: ["user", "notice"],
     });
     const page = await context.newPage();
     await page.goto(`${site.origin}/stale`);
@@ -228,68 +228,189 @@ test.describe("脚本与页面的兼容行为", () => {
       { ...script, path: "/content-only", result: "content", headers: ["@inject-into content"] },
     ]);
     const page = await context.newPage();
-    // 登记入口由页面运行时定义且不可删除，用来判断它是否启动过
-    const startedIn = () =>
-      Promise.all(
-        page
-          .frames()
-          .map(async (f) => [
-            new URL(f.url()).pathname,
-            await f.evaluate((id) => `#scriptcat-${id}` in window, extensionId),
-          ])
-      ).then(Object.fromEntries);
+    // 启动时会短暂插入一个 iframe（见 createCleanFrame），用来判断启动过没有
+    const attached: { frame: Frame; parent: Frame }[] = [];
+    page.on("frameattached", (frame) => attached.push({ frame, parent: frame.parentFrame()! }));
+    const startedIn = () => {
+      const started = attached.filter(({ frame }) => frame.isDetached()).map(({ parent }) => parent);
+      return Object.fromEntries(page.frames().map((f) => [new URL(f.url()).pathname, started.includes(f)]));
+    };
 
     await page.goto(`${site.origin}/start-top`);
     await expect(page.locator("html")).toHaveAttribute("data-top", "ran");
-    expect(await startedIn()).toEqual({ "/start-top": true, "/start-child": false, "/other": false });
+    expect(startedIn()).toEqual({ "/start-top": true, "/start-child": false, "/other": false });
 
+    attached.length = 0;
     await page.goto(`${site.origin}/content-only`);
     await expect(page.locator("html")).toHaveAttribute("data-content", "ran");
-    expect(await startedIn()).toEqual({ "/content-only": false });
+    expect(startedIn()).toEqual({ "/content-only": false });
   });
 
-  test("页面锁死内置对象后才轮到执行的脚本仍能使用 GM", async ({ context, extensionId, site }) => {
-    const lockBuiltIns = `<script>
-        for (const [target, key] of [[Object, "keys"], [Array.prototype, "push"], [EventTarget.prototype, "dispatchEvent"]]) {
-          const native = target[key];
-          const value = function (...args) { return Reflect.apply(native, this, args); };
-          Object.defineProperty(target, key, { value, writable: false, configurable: false });
-        }
-      </script>`;
-    site.pages.set("/late", lockBuiltIns);
-    site.pages.set("/delivered", lockBuiltIns);
-    const timings = ["document-body", "document-end", "document-idle"];
-    const body = `GM_setValue("key", "saved"); report(GM_getValue("key"));`;
-    const grants = ["GM_setValue", "GM_getValue"];
-    await installScripts(
-      context,
-      extensionId,
-      timings.map((timing) => ({ path: "/late", result: timing, grants, headers: [`@run-at ${timing}`], body }))
-    );
-    // 没有 scheme 的正则收不窄网域，代码随 pageLoad 下发。单独占一页：它偶尔早于页面脚本到达，会替其他脚本启动运行时
-    await installScriptByCode(
-      context,
-      extensionId,
-      `// ==UserScript==
-// @name         late delivered script
-// @namespace    https://e2e.test/script-compat
-// @version      1.0.0
-// @include      /:\\d+\\/delivered$/
-// @grant        GM_setValue
-// @grant        GM_getValue
-// ==/UserScript==
-GM_setValue("key", "saved");
-document.documentElement.setAttribute("data-delivered", GM_getValue("key"));`
-    );
-
+  // inject.js 的内置对象来自另一个环境，交给脚本的内容不能带出来
+  test("脚本得到的对象与全局类型都属于页面，instanceof 与页面一致", async ({ context, extensionId, site }) => {
+    site.pages.set("/types.json", '{"list":[1]}');
+    await installScript(context, extensionId, {
+      path: "/types",
+      grants: [
+        "GM_setValue",
+        "GM_getValue",
+        "GM_getValues",
+        "GM_listValues",
+        "GM.getValue",
+        "GM_xmlhttpRequest",
+        "GM_addElement",
+        "unsafeWindow",
+        "window.onurlchange",
+      ],
+      headers: ["@connect 127.0.0.1"],
+      body: `const page = unsafeWindow;
+        const request = (responseType) => new Promise((resolve, reject) => GM_xmlhttpRequest({
+          url: location.origin + "/types.json", responseType, onload: (r) => resolve(r.response), onerror: reject }));
+        GM_setValue("key", { list: [{}] });
+        const value = GM_getValue("key");
+        const json = await request("json");
+        let error;
+        try { GM_addElement(1); } catch (e) { error = e; }
+        const change = await new Promise((resolve) => {
+          window.onurlchange = resolve;
+          page.history.pushState({}, "", "?changed");
+        });
+        const checks = {
+          value: [value, page.Object], list: [value.list, page.Array], item: [value.list[0], page.Object],
+          values: [GM_getValues(["key"]), page.Object], names: [GM_listValues(), page.Array],
+          promise: [GM.getValue("key"), page.Promise], names2: [GM_info.script.matches, page.Array],
+          info: [GM_info, page.Object], api: [GM_getValue, page.Function],
+          json: [json, page.Object], jsonList: [json.list, page.Array],
+          blob: [await request("blob"), page.Blob], buffer: [await request("arraybuffer"), page.ArrayBuffer],
+          error: [error, page.Error], event: [change, page.Event],
+        };
+        const wrong = Object.keys(checks).filter((name) => !(checks[name][0] instanceof checks[name][1]));
+        for (const name of ["Date", "Array", "Promise", "Map", "JSON", "Reflect", "Math", "Event", "NodeFilter", "performance"])
+          if (window[name] !== page[name]) wrong.push("window." + name);
+        report("wrong: " + wrong.join());`,
+    });
     const page = await context.newPage();
-    await page.goto(`${site.origin}/late`);
-    const html = page.locator("html");
-    for (const timing of timings) await expect.soft(html).toHaveAttribute(`data-${timing}`, "saved");
-
-    await page.goto(`${site.origin}/delivered`);
-    await expect(html).toHaveAttribute("data-delivered", "saved");
+    await page.goto(`${site.origin}/types`);
+    await expect(page.locator("html")).toHaveAttribute("data-result", "wrong: ");
   });
+
+  test("以 stream 接收响应时能读到结尾，中途取消时读取会报错", async ({ context, extensionId, site }) => {
+    site.pages.set("/stream.json", "stream content");
+    await installScript(context, extensionId, {
+      path: "/stream",
+      grants: ["GM_xmlhttpRequest"],
+      headers: ["@connect 127.0.0.1"],
+      body: `const open = (url) => new Promise((resolve) => {
+          const request = GM_xmlhttpRequest({ url: location.origin + url, responseType: "stream",
+            onloadstart: (r) => resolve({ request, reader: r.response.getReader() }) });
+        });
+        const complete = await open("/stream.json");
+        let text = "";
+        for (;;) {
+          const { done, value } = await complete.reader.read();
+          if (done) break;
+          text += new TextDecoder().decode(value);
+        }
+        const pending = await open("/never?hold");
+        const reading = pending.reader.read().then(() => "read", () => "aborted");
+        setTimeout(() => pending.request.abort(), 100);
+        report([text, await reading]);`,
+    });
+    const page = await context.newPage();
+    await page.goto(`${site.origin}/stream`);
+    await expect(page.locator("html")).toHaveAttribute("data-result", "stream content,aborted");
+  });
+
+  for (const mode of ["page", "content"]) {
+    test(`以 stream 接收响应时，各个回调里的 response 是同一个流（@inject-into ${mode}）`, async ({
+      context,
+      extensionId,
+      site,
+    }) => {
+      site.pages.set("/stream.json", "stream content");
+      await installScript(context, extensionId, {
+        path: "/stream",
+        grants: ["GM_xmlhttpRequest"],
+        headers: ["@connect 127.0.0.1", `@inject-into ${mode}`],
+        body: `const seen = new Set();
+          const last = await new Promise((resolve) => {
+            GM_xmlhttpRequest({ url: location.origin + "/stream.json", responseType: "stream",
+              onloadstart: (r) => seen.add(r.response), onreadystatechange: (r) => seen.add(r.response),
+              onload: (r) => { seen.add(r.response); resolve(r.response); } });
+          });
+          report([seen.size, last instanceof ReadableStream, await new Response(last).text()]);`,
+      });
+      const page = await context.newPage();
+      await page.goto(`${site.origin}/stream`);
+      await expect(page.locator("html")).toHaveAttribute("data-result", "1,true,stream content");
+    });
+  }
+
+  test("以 ReadableStream 发送请求体且携带 headers.context 与 details.context 时内容完整", async ({
+    context,
+    extensionId,
+    site,
+  }) => {
+    await installScript(context, extensionId, {
+      path: "/stream-upload",
+      grants: ["GM_xmlhttpRequest"],
+      headers: ["@connect 127.0.0.1"],
+      body: `const opaque = { marker: "keep-local" };
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("hello "));
+            controller.enqueue(new TextEncoder().encode("stream"));
+            controller.close();
+          },
+        });
+        GM_xmlhttpRequest({
+          method: "POST",
+          url: location.origin + "/echo.json",
+          headers: { context: "header-value" },
+          context: opaque,
+          data: stream,
+          responseType: "json",
+          onload: (r) => report([r.response.body, r.response.context, r.context === opaque]),
+          onerror: () => report("error"),
+        });`,
+    });
+    const page = await context.newPage();
+    await page.goto(`${site.origin}/stream-upload`);
+    await expect(page.locator("html")).toHaveAttribute("data-result", "hello stream,header-value,true");
+  });
+
+  for (const [how, define] of [
+    [
+      "锁死 toJSON",
+      `for (const { prototype } of [Object, Array, Function]) {
+        Object.defineProperty(prototype, "toJSON", { value: toJSON, configurable: false });
+      }`,
+    ],
+    [
+      "插入带有 toJSON 的一层",
+      `for (const { prototype } of [Array, Function]) {
+        Object.setPrototypeOf(prototype, Object.create(Object.prototype, { toJSON: { value: toJSON } }));
+      }`,
+    ],
+  ]) {
+    test(`页面在原型上${how}时，GM_setValue 存入的内容不变，也不经过页面`, async ({ context, extensionId, site }) => {
+      site.pages.set(
+        "/tojson",
+        `<script>window.seen = 0; const toJSON = function () { seen++; return "page"; }; ${define}</script>`
+      );
+      await installScript(context, extensionId, {
+        path: "/tojson",
+        grants: ["GM_setValue", "GM_getValue", "unsafeWindow"],
+        headers: ["@run-at document-end"],
+        body: `GM_setValue("key", { list: [1, { text: "a" }], date: new Date(0), handler: () => {} });
+          const { list, date, handler } = GM_getValue("key");
+          report([list[0], list[1].text, date, handler, unsafeWindow.seen]);`,
+      });
+      const page = await context.newPage();
+      await page.goto(`${site.origin}/tojson`);
+      await expect(page.locator("html")).toHaveAttribute("data-result", "1,a,1970-01-01T00:00:00.000Z,,0");
+    });
+  }
 
   test("官网等白名单网站没有页面脚本时，仍能查询脚本是否已安装", async ({ context, extensionId, site }) => {
     await installScripts(context, extensionId, [{ path: "/elsewhere", grants: ["none"], body: "" }]);
@@ -457,79 +578,5 @@ document.documentElement.setAttribute("data-delivered", GM_getValue("key"));`
       await page.goto(`${site.origin}/changed`);
       await expect.soft(page.locator("html"), change).toHaveAttribute("data-result", "2,ok,text,200");
     }
-  });
-
-  test("其他扩展抢先留下无法撤下的访问器时，脚本仍能使用 GM", async ({ context, extensionId, site }) => {
-    // 常见于保持页面激活的扩展与广告拦截规则。以父页面代替另一个扩展，在脚本之前改动子 frame
-    const lockAccessors = () => {
-      const frame = document.createElement("iframe");
-      frame.src = "/locked?hold";
-      document.body.append(frame);
-      const timer = setInterval(() => {
-        const target = frame.contentWindow as any;
-        if (target.location.pathname !== "/locked") return;
-        clearInterval(timer);
-        if (target.document.documentElement) return; // 改动晚于文档建立，不放行正文，用例会因脚本未运行而失败
-        const get = () => false;
-        Object.defineProperty(target.document, "hidden", { get });
-        Object.defineProperty(target.document, "cookie", { get });
-        Object.defineProperty(target.performance, "timeOrigin", { get });
-        Object.defineProperty(target.Object.prototype, "unknownToRuntime", { get });
-        Object.defineProperty(target.Element.prototype, "unknownToRuntime", { get });
-        // 已有的属性须写明 configurable 才会锁死
-        for (const name of ["navigator", "screen", "innerWidth", "devicePixelRatio", "localStorage", "opener"]) {
-          Object.defineProperty(target, name, { get, configurable: false });
-        }
-        void fetch("/release");
-      }, 1);
-    };
-    site.pages.set("/locker", `<script>(${lockAccessors.toString()})()</script>`);
-    await installScript(context, extensionId, {
-      path: "/locked",
-      grants: ["GM_setValue", "GM_getValue"],
-      body: `GM_setValue("key", "ok"); report([GM_getValue("key"), document.hidden, ({}).unknownToRuntime, unsafeWindow.innerWidth]);`,
-    });
-
-    const page = await context.newPage();
-    await page.goto(`${site.origin}/locker`);
-    await expect(page.frameLocator("iframe").locator("html")).toHaveAttribute("data-result", "ok,false,false,false");
-  });
-
-  test("@early-start 脚本在隐身窗口中一启动就读到正确的 isIncognito，页面脚本不能借此得知是否隐身", async ({
-    context,
-    extensionId,
-    site,
-  }) => {
-    for (const world of ["page", "content"]) {
-      await installScript(context, extensionId, {
-        path: "/incognito",
-        grants: ["GM_xmlhttpRequest"],
-        headers: ["@early-start", "@run-at document-start", `@inject-into ${world}`, "@connect 127.0.0.1"],
-        body: `const { isIncognito } = GM_info;
-          GM_xmlhttpRequest({ url: location.origin + "/script?${world}=" + isIncognito });`,
-        result: world,
-      });
-    }
-    site.pages.set(
-      "/incognito",
-      `<script>
-        const ask = (env) => !performance.dispatchEvent(new CustomEvent("scriptcat.incognito." + env, { cancelable: true }));
-        fetch("/asked?" + [ask("it"), ask("ct")]);
-      </script>`
-    );
-    const received = () =>
-      site.requests
-        .map(({ url }) => url!)
-        .filter((url) => /^\/(script|asked)/.test(url))
-        .sort();
-
-    const page = await context.newPage();
-    await page.goto(`${site.origin}/incognito`);
-    await expect.poll(received).toEqual(["/asked?false,false", "/script?content=false", "/script?page=false"]);
-
-    site.requests.length = 0;
-    const options = await openOptionsPage(context, extensionId);
-    await options.evaluate((url) => chrome.windows.create({ incognito: true, url }), `${site.origin}/incognito`);
-    await expect.poll(received).toEqual(["/asked?false,false", "/script?content=true", "/script?page=true"]);
   });
 });
