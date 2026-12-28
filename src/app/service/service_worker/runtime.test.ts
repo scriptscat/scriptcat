@@ -566,7 +566,6 @@ describe.concurrent("RuntimeService - getPageScriptMatchingResultByUrl 脚本匹
       };
 
       const mockResourceService = {
-        getScriptResourceValue: vi.fn().mockResolvedValue({}),
         getScriptResourceValueByType: vi.fn().mockResolvedValue({ require: {}, "require-css": {}, resource: {} }),
       };
 
@@ -1041,7 +1040,6 @@ describe("getScriptsForTab 附加边界场景", () => {
     };
     const mockScriptCodeDAO = { get: vi.fn().mockResolvedValue({ code: "// test" }) };
     const mockResourceService = {
-      getScriptResourceValue: vi.fn().mockResolvedValue({}),
       getScriptResourceValueByType: vi.fn().mockResolvedValue({ require: {}, "require-css": {}, resource: {} }),
       getResourceModel: vi.fn().mockResolvedValue(undefined),
       updateResource: vi.fn().mockResolvedValue(undefined),

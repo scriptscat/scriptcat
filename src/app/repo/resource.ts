@@ -28,6 +28,7 @@ export interface ResourceListPage {
   items: ResourceListItem[];
   offset: number;
   limit: number;
+  /** 声明的资源数。下载失败的资源不在 items 里，因此可能多于实际列出的数量 */
   total: number;
   nextOffset?: number;
 }

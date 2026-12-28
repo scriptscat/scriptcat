@@ -239,6 +239,21 @@ describe("ResourcePane 资源面板", () => {
     expect(screen.getByText(t("no_data"))).toBeInTheDocument();
   });
 
+  // 资源记录按 URL 共用：第一次删除后记录已不存在，再删一次会报错，使清空显示为失败
+  it("同一 URL 同时以 @require 与 @resource 声明时，清空只删除一次", async () => {
+    const [required, named] = sampleResources();
+    getScriptResources.mockResolvedValue({
+      ...samplePage(),
+      items: [required, { ...named, url: required.url }],
+    });
+    render(<ResourcePane uuid="u1" />);
+    await screen.findByText("jquery.min.js");
+    fireEvent.click(screen.getByText(t("clear"), { selector: "button" }));
+    await act(async () => fireEvent.click(screen.getByText(t("confirm"), { selector: "button" })));
+    expect(deleteResource.mock.calls).toEqual([[required.url]]);
+    expect(screen.getByText(t("no_data"))).toBeInTheDocument();
+  });
+
   it("搜索应按资源名称过滤资源", async () => {
     render(<ResourcePane uuid="u1" />);
     await screen.findByText("jquery.min.js");

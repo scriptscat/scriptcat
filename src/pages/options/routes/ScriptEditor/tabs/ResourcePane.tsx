@@ -110,7 +110,8 @@ export default function ResourcePane({ uuid }: ResourcePaneProps) {
   );
 
   const onClear = useCallback(() => {
-    const urls = list.map((r) => r.url);
+    // 同一 URL 可能对应多行，存储里只有一条记录，重复删除会报错
+    const urls = [...new Set(list.map((r) => r.url))];
     Promise.all(urls.map((u) => resourceClient.deleteResource(u)))
       .then(() => {
         resources.setData([]);
