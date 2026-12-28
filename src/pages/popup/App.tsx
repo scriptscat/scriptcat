@@ -643,13 +643,15 @@ function ScriptRow({
     <CollapsiblePrimitive.Root open={isActive} onOpenChange={setIsActive}>
       <div
         className={cn(
-          "flex items-center hover:bg-accent transition-colors",
+          "relative flex items-center hover:bg-accent transition-colors",
           compact ? "h-9 px-3 gap-2" : "h-11 px-4 gap-2.5"
         )}
       >
+        {/* ::after 铺满整行作为点击热区；title 须放在按钮上，放在内部元素上会被热区盖住而不触发 */}
         <CollapsiblePrimitive.Trigger
+          title={runTitle}
           className={cn(
-            "flex flex-1 min-w-0 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            "flex flex-1 min-w-0 text-left focus:outline-none after:absolute after:inset-0 focus-visible:ring-0 focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring/50",
             compact ? "gap-2" : "gap-2.5"
           )}
         >
@@ -661,13 +663,18 @@ function ScriptRow({
           />
           <span
             className={`text-[13px] font-medium truncate ${script.runNum > 0 ? "text-foreground" : "text-muted-foreground"}`}
-            title={runTitle}
           >
             {displayName}
           </span>
         </CollapsiblePrimitive.Trigger>
         {statusBadge}
-        <Switch size="sm" checked={script.enable} onCheckedChange={(checked) => onToggle(script.uuid, checked)} />
+        {/* relative 使开关叠在整行热区之上 */}
+        <Switch
+          size="sm"
+          className="relative"
+          checked={script.enable}
+          onCheckedChange={(checked) => onToggle(script.uuid, checked)}
+        />
       </div>
 
       {/* 折叠区域：操作按钮（点击展开） */}
