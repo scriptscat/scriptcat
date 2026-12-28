@@ -1,3 +1,5 @@
+import type { IncompleteReason } from "./types";
+
 export const COMPACT_SYSTEM_PROMPT = `You are a conversation summarizer. Your task is to create a detailed summary of the conversation so far, paying close attention to the user's explicit requests and your previous actions. This summary will replace the conversation history, enabling efficient task resumption in a new context window.`;
 
 export function buildCompactUserPrompt(customInstruction?: string): string {
@@ -60,10 +62,14 @@ export function extractSummary(content: string): string {
   return match ? match[1].trim() : content.trim();
 }
 
-/** 压缩摘要必须可用；被输出上限截断且未闭合 <summary> 时不能覆盖原历史。 */
-export function extractCompleteSummary(content: string, truncated: boolean): string {
+/** 摘要会覆盖整段历史，不完整或为空时必须抛错。 */
+export function extractCompleteSummary(content: string, incompleteReason?: IncompleteReason): string {
+  // 被过滤的回复可能缺任意一段，<summary> 闭合也不代表完整
+  if (incompleteReason === "content_filter") {
+    throw new Error("Compact summary was blocked by the provider's content filter; conversation history was kept");
+  }
   // 先判断截断：额度全用在思考上时正文为空，报“空摘要”会掩盖真正原因
-  if (truncated && !/<summary>[\s\S]*?<\/summary>/.test(content)) {
+  if (incompleteReason === "output_limit" && !/<summary>[\s\S]*?<\/summary>/.test(content)) {
     throw new Error("Compact summary was cut off by the output limit; conversation history was kept");
   }
   const summary = extractSummary(content);

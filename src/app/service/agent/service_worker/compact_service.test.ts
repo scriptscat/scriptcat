@@ -226,7 +226,9 @@ describe("CompactService 自动压缩", () => {
     const usage = { inputTokens: 66, outputTokens: 22 };
     const currentMessages = [{ role: "user" as const, content: "原始历史" }];
     const orchestrator = {
-      callLLM: vi.fn().mockResolvedValue({ content: "<analysis>The user first asked", truncated: true, usage }),
+      callLLM: vi
+        .fn()
+        .mockResolvedValue({ content: "<analysis>The user first asked", incompleteReason: "output_limit", usage }),
     };
     const chatRepo = {
       getAttachment: vi.fn().mockResolvedValue(null),
@@ -276,7 +278,9 @@ describe("CompactService 自动压缩", () => {
     const usage = { inputTokens: 66, outputTokens: 22 };
     const currentMessages = [{ role: "user" as const, content: "原始历史" }];
     const orchestrator = {
-      callLLM: vi.fn().mockResolvedValue({ content: "<summary>完整摘要</summary>", truncated: true, usage }),
+      callLLM: vi
+        .fn()
+        .mockResolvedValue({ content: "<summary>完整摘要</summary>", incompleteReason: "output_limit", usage }),
     };
     const chatRepo = {
       getAttachment: vi.fn().mockResolvedValue(null),

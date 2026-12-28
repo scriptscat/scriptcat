@@ -363,7 +363,7 @@ describe("parseAnthropicStream", () => {
     expect(events[2]).toEqual({ type: "done" });
   });
 
-  it("message_delta 的 stop_reason=max_tokens 时应在 done 事件标记 truncated", async () => {
+  it("message_delta 的 stop_reason=max_tokens 时应在 done 事件标记 output_limit", async () => {
     const reader = createMockReader([
       'event: content_block_delta\ndata: {"delta":{"type":"text_delta","text":"<summary>partial"}}\n\n',
       'event: message_delta\ndata: {"delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":20}}\n\n',
@@ -374,10 +374,10 @@ describe("parseAnthropicStream", () => {
 
     await parseAnthropicStream(reader, (e) => events.push(e), controller.signal);
 
-    expect(events.at(-1)).toMatchObject({ type: "done", truncated: true });
+    expect(events.at(-1)).toMatchObject({ type: "done", incompleteReason: "output_limit" });
   });
 
-  it("上下文窗口写满（stop_reason=model_context_window_exceeded）时也应在 done 事件标记 truncated", async () => {
+  it("上下文窗口写满（stop_reason=model_context_window_exceeded）时也应在 done 事件标记 output_limit", async () => {
     const reader = createMockReader([
       'event: content_block_delta\ndata: {"delta":{"type":"text_delta","text":"<summary>partial"}}\n\n',
       'event: message_delta\ndata: {"delta":{"stop_reason":"model_context_window_exceeded"},"usage":{"output_tokens":20}}\n\n',
@@ -388,7 +388,21 @@ describe("parseAnthropicStream", () => {
 
     await parseAnthropicStream(reader, (e) => events.push(e), controller.signal);
 
-    expect(events.at(-1)).toMatchObject({ type: "done", truncated: true });
+    expect(events.at(-1)).toMatchObject({ type: "done", incompleteReason: "output_limit" });
+  });
+
+  it("stop_reason=refusal 时应在 done 事件标记 content_filter", async () => {
+    const reader = createMockReader([
+      'event: content_block_delta\ndata: {"delta":{"type":"text_delta","text":"<summary>partial"}}\n\n',
+      'event: message_delta\ndata: {"delta":{"stop_reason":"refusal"},"usage":{"output_tokens":20}}\n\n',
+    ]);
+
+    const events: ChatStreamEvent[] = [];
+    const controller = new AbortController();
+
+    await parseAnthropicStream(reader, (e) => events.push(e), controller.signal);
+
+    expect(events.at(-1)).toMatchObject({ type: "done", incompleteReason: "content_filter" });
   });
 
   it("message_stop 结束时应沿用 message_delta 记录的 stop_reason=max_tokens", async () => {
@@ -402,7 +416,7 @@ describe("parseAnthropicStream", () => {
 
     await parseAnthropicStream(reader, (e) => events.push(e), controller.signal);
 
-    expect(events.at(-1)).toEqual({ type: "done", usage: undefined, truncated: true });
+    expect(events.at(-1)).toEqual({ type: "done", usage: undefined, incompleteReason: "output_limit" });
   });
 
   it("应正确解析 tool_use 事件", async () => {

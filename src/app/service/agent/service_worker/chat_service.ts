@@ -996,7 +996,7 @@ export class ChatService {
 
     let summary: string;
     try {
-      summary = extractCompleteSummary(result.content, result.truncated === true);
+      summary = extractCompleteSummary(result.content, result.incompleteReason);
     } catch (error) {
       throw compactError(error instanceof Error ? error.message : String(error), error);
     }

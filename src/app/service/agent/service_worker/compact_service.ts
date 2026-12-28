@@ -5,6 +5,7 @@ import type {
   ChatStreamEvent,
   ToolCall,
   ContentBlock,
+  IncompleteReason,
   ToolDefinition,
   TokenUsage,
 } from "@App/app/service/agent/core/types";
@@ -33,7 +34,7 @@ interface CompactLLMResult {
     cacheReadInputTokens?: number;
   };
   contentBlocks?: ContentBlock[];
-  truncated?: boolean;
+  incompleteReason?: IncompleteReason;
 }
 
 /** 供 CompactService 调用的 orchestrator 能力（最小 LLM 调用接口） */
@@ -123,7 +124,7 @@ export class CompactService {
 
     const summary = (() => {
       try {
-        return extractCompleteSummary(result.content, result.truncated === true);
+        return extractCompleteSummary(result.content, result.incompleteReason);
       } catch (error) {
         return throwWithUsage(error);
       }

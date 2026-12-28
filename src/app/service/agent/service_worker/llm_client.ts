@@ -4,6 +4,7 @@ import type {
   ChatRequest,
   ChatStreamEvent,
   ContentBlock,
+  IncompleteReason,
   ToolCall,
   ToolDefinition,
 } from "@App/app/service/agent/core/types";
@@ -22,8 +23,8 @@ export interface LLMCallResult {
     cacheReadInputTokens?: number;
   };
   contentBlocks?: ContentBlock[];
-  /** Provider stopped at its output limit, so content may be incomplete. */
-  truncated?: boolean;
+  /** Set when the provider stopped before finishing, so content is incomplete. */
+  incompleteReason?: IncompleteReason;
   /** Non-fatal issue surfaced alongside an otherwise-successful result, e.g. a generated image that
    * failed to persist. The round still resolves so accumulated usage/text aren't discarded, but callers
    * should show this to the user and persist it onto the assistant message. */
@@ -143,7 +144,7 @@ export class LLMClient {
     let usage:
       | { inputTokens: number; outputTokens: number; cacheCreationInputTokens?: number; cacheReadInputTokens?: number }
       | undefined;
-    let truncated = false;
+    let incompleteReason: IncompleteReason | undefined;
     // 收集带 data 的图片 block（模型生成的图片），stream 结束后统一保存到 OPFS
     const pendingImageSaves: Array<{ block: ContentBlock & { type: "image" }; data: string }> = [];
 
@@ -220,9 +221,7 @@ export class LLMClient {
             if (event.usage) {
               usage = event.usage;
             }
-            if (event.truncated) {
-              truncated = true;
-            }
+            incompleteReason = event.incompleteReason;
 
             // 保存模型生成的图片到 OPFS，然后转发事件。
             // abort 安全：settled 一旦为 true（外层 Promise 已因 abort 落定），后续保存产生的
@@ -306,7 +305,7 @@ export class LLMClient {
                   toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
                   usage,
                   contentBlocks,
-                  truncated: truncated || undefined,
+                  incompleteReason,
                   warning,
                 });
               })
