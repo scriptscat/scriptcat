@@ -1,3 +1,5 @@
+import LoggerCore from "@App/app/logger/core";
+import Logger from "@App/app/logger/logger";
 import type { MessageSend } from "@Packages/message/types";
 import type {
   AgentModelConfig,
@@ -15,7 +17,7 @@ import { SessionToolRegistry } from "@App/app/service/agent/core/session_tool_re
 import type { SkillService } from "./skill_service";
 import type { AgentTaskRepo, AgentTaskRunRepo } from "@App/app/repo/agent_task";
 import type { ScriptDAO } from "@App/app/repo/scripts";
-import { syncAgentTaskAlarm } from "./task_alarm";
+import { ensureAgentTaskAlarm, syncAgentTaskAlarm } from "./task_alarm";
 import type { AgentTaskScheduler } from "@App/app/service/agent/core/task_scheduler";
 import type { AgentChatRepo } from "@App/app/repo/agent_chat";
 import { buildSystemPrompt } from "@App/app/service/agent/core/system_prompt";
@@ -266,10 +268,17 @@ export class AgentTaskService {
     };
   }
 
-  private async thenSyncAlarm<T>(write: Promise<T>): Promise<T> {
-    const result = await write;
-    await syncAgentTaskAlarm(this.taskRepo);
-    return result;
+  // 启用的任务在写入前先确保闹钟存在：创建失败时直接报错、不写入，避免任务显示已启用却不会执行
+  private async writeTask<T>(enabled: boolean, write: () => Promise<T>): Promise<T> {
+    if (enabled) await ensureAgentTaskAlarm();
+    try {
+      return await write();
+    } finally {
+      // 写入失败也要核对：删除任务时可能只有清理运行记录失败。写入结果已定，核对失败只记录，SW 下次启动时会再核对
+      await syncAgentTaskAlarm(this.taskRepo).catch((e) =>
+        LoggerCore.logger().error("sync agent task alarm failed", Logger.E(e))
+      );
+    }
   }
 
   // 处理定时任务 CRUD 及 run 操作
@@ -304,7 +313,7 @@ export class AgentTaskService {
           const conv = await this.getConversation(task.conversationId);
           if (conv?.generation) task.conversationGeneration = conv.generation;
         }
-        return this.thenSyncAlarm(this.taskRepo.createTask(task));
+        return this.writeTask(task.enabled, () => this.taskRepo.createTask(task));
       }
       case "update": {
         const existing = await this.taskRepo.getTask(params.id);
@@ -336,7 +345,7 @@ export class AgentTaskService {
             }
           }
         }
-        return this.thenSyncAlarm(this.taskRepo.saveTask(updated));
+        return this.writeTask(updated.enabled, () => this.taskRepo.saveTask(updated));
       }
       case "delete": {
         // 先中止正在运行的执行，再清理元数据/运行记录：cancelTask 是同步的 abort()，必须最先
@@ -344,7 +353,7 @@ export class AgentTaskService {
         // 产生外部副作用；若 removeTask 之后才 cancel，一旦 removeTask 因清理失败而抛出，
         // cancelTask 根本不会被调用，执行也就永远不会被中止
         this.taskScheduler?.cancelTask(params.id);
-        await this.thenSyncAlarm(this.taskRepo.removeTask(params.id, params.generation, params.revision));
+        await this.writeTask(false, () => this.taskRepo.removeTask(params.id, params.generation, params.revision));
         return true;
       }
       case "enable": {
@@ -365,7 +374,7 @@ export class AgentTaskService {
             updated.nextruntime = undefined;
           }
         }
-        return this.thenSyncAlarm(this.taskRepo.saveTask(updated));
+        return this.writeTask(updated.enabled, () => this.taskRepo.saveTask(updated));
       }
       case "runNow": {
         const task = await this.taskRepo.getTask(params.id);

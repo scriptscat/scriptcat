@@ -271,16 +271,22 @@ export class SynchronizeService {
     const modelRepo = new AgentModelRepo();
     const mcpRepo = new MCPServerRepo();
     const taskRepo = new AgentTaskRepo();
-    await Promise.all([
+    const settled = await Promise.allSettled([
       ...Object.entries(bundle.systemConfig || {}).map(([k, v]) => sync.set(k, v)),
       ...(bundle.agent?.models || []).map((m) => modelRepo.saveModel(m)),
       ...(bundle.agent?.mcp || []).map((m) => mcpRepo.saveServer(m)),
       ...(bundle.agent?.tasks || []).map((t) => taskRepo.importTask(t)),
     ]);
-    if (bundle.agent?.tasks?.length) await syncAgentTaskAlarm(taskRepo);
-    // 仅在备份带出模型选择时覆盖（部分还原未选"AI 模型"时保留本机当前默认/摘要模型）
-    if (bundle.agent?.defaultModelId) await modelRepo.setDefaultModelId(bundle.agent.defaultModelId);
-    if (bundle.agent?.summaryModelId) await modelRepo.setSummaryModelId(bundle.agent.summaryModelId);
+    try {
+      const failed = settled.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+      // 仅在备份带出模型选择时覆盖（部分还原未选"AI 模型"时保留本机当前默认/摘要模型）
+      if (bundle.agent?.defaultModelId) await modelRepo.setDefaultModelId(bundle.agent.defaultModelId);
+      if (bundle.agent?.summaryModelId) await modelRepo.setSummaryModelId(bundle.agent.summaryModelId);
+    } finally {
+      // 其他内容还原失败时，任务可能已经写入，闹钟要按实际存储的任务核对
+      if (bundle.agent?.tasks?.length) await syncAgentTaskAlarm(taskRepo);
+    }
   }
 
   // 获取脚本备份数据
