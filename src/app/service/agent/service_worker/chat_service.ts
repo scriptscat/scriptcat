@@ -26,7 +26,7 @@ import { buildSystemPrompt } from "@App/app/service/agent/core/system_prompt";
 import {
   COMPACT_SYSTEM_PROMPT,
   buildCompactUserPrompt,
-  extractSummary,
+  extractCompleteSummary,
 } from "@App/app/service/agent/core/compact_prompt";
 import { createTaskTools } from "@App/app/service/agent/core/tools/task_tools";
 import { createAskUserTool } from "@App/app/service/agent/core/tools/ask_user";
@@ -994,7 +994,12 @@ export class ChatService {
     // 否则 cancelled 之后仍可能持久化摘要并发出 compact_done/done
     if (abortController.signal.aborted) throw compactError("Aborted");
 
-    const summary = extractSummary(result.content);
+    let summary: string;
+    try {
+      summary = extractCompleteSummary(result.content, result.incompleteReason);
+    } catch (error) {
+      throw compactError(error instanceof Error ? error.message : String(error), error);
+    }
     const originalCount = existingMessages.length;
 
     // 用摘要消息替换历史
