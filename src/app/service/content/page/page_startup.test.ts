@@ -131,7 +131,9 @@ describe("由干净环境启动 inject.js", () => {
 
   // 页面的对象随便怎么改，都不影响得到的内容；读取 Proxy 会执行页面的代码，它也没有可乘之机
   it("页面的全部内置对象都被换成会改写一切的 Proxy 时，得到的仍是干净的", () => {
+    // Object.prototype 上有 value 与 get 时，Node 22 读取 vm 全局对象的描述符会直接崩溃，因此以普通对象充当 window
     const { clean, page, realm } = setup(`{
+      window = Object.defineProperties({}, Object.getOwnPropertyDescriptors(globalThis));
       const { apply } = Reflect;
       const names = ${JSON.stringify(cleanGlobals)};
       const wrapped = (native) => function polluted(...args) { return apply(native, this, args); };
@@ -150,7 +152,7 @@ describe("由干净环境启动 inject.js", () => {
       }
       const define = Object.defineProperty;
       const proxies = names.map((name) => [name, new Proxy(globalThis[name], traps)]);
-      for (let i = 0; i < proxies.length; i++) define(globalThis, proxies[i][0], { value: proxies[i][1], configurable: false });
+      for (let i = 0; i < proxies.length; i++) define(window, proxies[i][0], { value: proxies[i][1], configurable: false });
       pollute();
     }`);
 
@@ -162,7 +164,7 @@ describe("由干净环境启动 inject.js", () => {
     expect(realm.clean.Object.keys).toBe(clean.global.Object.keys);
     const { prototype } = page.run("(async () => {})().constructor");
     expect(realm.page.Promise.prototype).toBe(prototype);
-    expect(realm.page.Promise).not.toBe(page.global.Promise);
+    expect(realm.page.Promise).not.toBe(page.global.window.Promise);
   });
 
   it("交给脚本的类型采用页面原生的，被替换过的从实例或原型链找回", () => {
