@@ -891,6 +891,32 @@ describe.concurrent("GM_value", () => {
     expect(changes).toEqual([["changed", 1, 3, true]]);
   });
 
+  // chrome.storage 会重新排列对象的键，内容没变时也会得到不同的序列化结果（#1920）
+  it.concurrent("跨 SW 对齐与 bfcache 快照都不把仅键序不同的对象当作变化", async () => {
+    const { exec, ret } = start(
+      `const changes = [];
+      for (const k of ["same", "changed"]) GM_addValueChangeListener(k, (...args) => changes.push(args.slice(0, 4)));
+      return changes;`,
+      vi.fn(),
+      { same: { b: 1, a: [{ d: 1, c: 2 }] }, changed: { b: 1, a: 2 } }
+    );
+    const changes = await ret;
+    const stored = { same: { a: [{ c: 2, d: 1 }], b: 1 }, changed: { a: 1, b: 2 } };
+
+    exec.valueUpdate({
+      entries: Object.entries(stored).map(([key, v]) => [key, encodeRValue(v), encodeRValue(undefined)]),
+      uuid: exec.scriptRes!.uuid,
+      storageName: exec.scriptRes!.uuid,
+      sender: { runFlag: "peer", tabId: 7 },
+      valueUpdated: true,
+      resync: true,
+    });
+    expect(changes).toEqual([["changed", { b: 1, a: 2 }, { a: 1, b: 2 }, true]]);
+
+    exec.valueSnapshot({ same: { b: 1, a: [{ d: 1, c: 2 }] }, changed: { b: 2, a: 1 } });
+    expect(changes).toHaveLength(1);
+  });
+
   describe.concurrent("bfcache 还原后的收敛", () => {
     it.concurrent("快照只对有变化的 key 更新缓存并触发监听", async () => {
       const { exec, ret } = start(

@@ -87,8 +87,10 @@ consistent:
   allows the extension in incognito, `IncognitoValueSync`
   ([`service_worker/incognito_value_sync.ts`](../../src/app/service/service_worker/incognito_value_sync.ts)) writes a
   notice naming the changed keys to `storage.local`. The other SW reloads the values inside the storage name's write
-  queue, refreshes its cache and pushes the stored result to its own pages, which ignore keys that did not change. Only
-  the SWs listen to `storage.local`, never the pages, so a write does not fan out to every frame.
+  queue, refreshes its cache and pushes the stored result to its own pages, which ignore keys that did not change. It
+  also pushes keys it wrote itself that the other side overwrote; once the cached record has been evicted and read back,
+  the cache no longer shows what pages hold, so it pushes every key it wrote. Only the SWs listen to `storage.local`,
+  never the pages, so a write does not fan out to every frame.
 
 Consistency is per key and last-write-wins; a script that reads, modifies and writes back can still overwrite a
 concurrent write, including in the moment between a bfcache restore and its snapshot. Known gaps:

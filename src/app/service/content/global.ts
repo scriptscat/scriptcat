@@ -83,6 +83,30 @@ export const customClone = (o: any) => {
   return undefined;
 };
 
+const isSameParsed = (a: any, b: any): boolean => {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (!Object.hasOwn(b, key) || !isSameParsed(a[key], b[key])) return false;
+  }
+  return true;
+};
+
+/** 按 JSON 能表示的内容比较。chrome.storage 会重新排列对象的键，因此键序不同仍视为相同 */
+export const isSameJSON = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  const jsonA = Native.jsonStringify(a);
+  const jsonB = Native.jsonStringify(b);
+  if (jsonA === jsonB) return true;
+  // 仅键序不同时长度必然相等，其余情况不必解析
+  if (!jsonA || !jsonB || jsonA.length !== jsonB.length) return false;
+  return isSameParsed(Native.jsonParse(jsonA), Native.jsonParse(jsonB));
+};
+
 /** is Firefox browser? */
 //@ts-ignore
 const bFirefox = typeof mozInnerScreenX === "number";

@@ -1,4 +1,4 @@
-import { customClone, Native, optionsView } from "../global";
+import { customClone, isSameJSON, Native, optionsView } from "../global";
 import { promiseThen, startsWith } from "../native_methods";
 import { notThenable } from "@Packages/message/not_thenable";
 import type { Message, MessageConnect } from "@Packages/message/types";
@@ -207,7 +207,7 @@ class GM_Base implements IGM_Base {
           const key = entry[0];
           const value = decodeRValue(entry[1]);
           const oldValue = resync ? valueStore[key] : decodeRValue(entry[2]);
-          if (resync && Native.jsonStringify(oldValue) === Native.jsonStringify(value)) continue;
+          if (resync && isSameJSON(oldValue, value)) continue;
           // 触发,并更新值
           if (value === undefined) {
             if (valueStore[key] !== undefined) {
@@ -239,7 +239,7 @@ class GM_Base implements IGM_Base {
     keys.forEach((key) => {
       const oldValue = valueStore[key];
       const newValue = value[key];
-      if (oldValue === newValue || Native.jsonStringify(oldValue) === Native.jsonStringify(newValue)) return;
+      if (isSameJSON(oldValue, newValue)) return;
       if (newValue === undefined) delete valueStore[key];
       else valueStore[key] = newValue;
       this.valueChangeListener!.execute(key, oldValue, newValue, true);
