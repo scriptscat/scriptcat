@@ -59,7 +59,7 @@ instead of a runtime observation, but it must explain why execution cannot reach
 
 | Light | Dark |
 |---|---|
-| `![Settings light](screenshots/v1-light.png)` | `![Settings dark](screenshots/v1-dark.png)` |
+| `![Settings light](shots/01-v1-light.png)` | `![Settings dark](shots/02-v1-dark.png)` |
 
 <!-- Pair before/after and light/dark in one table so the comparison is one glance. For a sequence, embed `<video src="videos/….webm" controls width="720"></video>` plus the stills captured during the run — the stills carry the verdict. -->
 
@@ -92,7 +92,7 @@ instead of a runtime observation, but it must explain why execution cannot reach
 
 ## Evidence rules
 
-- Every `holds` names how the target was driven — command, or launch plus steps — and the deciding observation. A session already wrote that record to `actions.log`; quote it rather than reconstructing it from memory.
+- Every `holds` names how the target was driven — command, or launch plus steps — and the deciding observation. Quote the session's `actions.log`, adding what it omits (failed commands, `fill` values, long scripts).
 - Where a claim changes state beyond the driven surface, that observation is an independent read: extension storage from an extension page, or the page console.
 - Embed decisive text and images inline; scrolling this file should reach a verdict without opening a side file. Link only archives, binaries and full captures, each with a note on what it holds.
 - One artifact can back two rows: put it under the row it decides and reference it from the other.

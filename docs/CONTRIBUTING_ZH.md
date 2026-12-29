@@ -20,7 +20,7 @@ ScriptCat 是一个不断发展的项目。如果你在使用过程中发现问�
 
 ## Pull Request
 
-ScriptCat 使用 [pnpm](https://pnpm.io/) 来管理项目依赖。如果你已经安装了npm，以下的命令可以帮助你快速配置开发环境：
+ScriptCat 使用 [pnpm](https://pnpm.io/) 来管理项目依赖。如果还没有 pnpm，请先[安装 pnpm](https://pnpm.io/zh/installation)，再用以下命令配置开发环境：
 
 ```bash
 # 安装 node.js 依赖

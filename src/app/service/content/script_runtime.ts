@@ -2,7 +2,7 @@ import type { Server } from "@Packages/message/server";
 import { openEntry, type ScriptExecutor } from "./script_executor";
 import type { TScriptInfo } from "@App/app/repo/scripts";
 import type { EmitEventRequest } from "../service_worker/types";
-import type { GMInfoEnv, ValueSnapshot, ValueUpdateDataEncoded } from "./types";
+import type { PageEnvInfo, ValueSnapshot, ValueUpdateDataEncoded } from "./types";
 import type { PageStarter } from "./page_launcher";
 import { PAGE_SCRIPT_LAUNCHER } from "../service_worker/runtime.consts";
 
@@ -39,7 +39,7 @@ export function serveScripts(server: Server, scriptExecutor: ScriptExecutor) {
   server.on("runtime/valueSnapshot", (data: ValueSnapshot) => {
     scriptExecutor.valueSnapshot(data);
   });
-  server.on("pageLoad", (data: { scripts: TScriptInfo[]; envInfo: GMInfoEnv }) => {
+  server.on("pageLoad", (data: { scripts: TScriptInfo[]; envInfo: PageEnvInfo }) => {
     scriptExecutor.startScripts(data.scripts, data.envInfo);
   });
 }

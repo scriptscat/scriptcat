@@ -441,3 +441,22 @@ describe("安装页的不生效标记", () => {
     expect(screen.queryByTestId("permission-row-other")).not.toBeInTheDocument();
   });
 });
+
+describe("Install App 停止检查更新失败", () => {
+  it("在操作区旁说明未能停止检查更新，重试时再次执行关闭且不再检查更新", () => {
+    const close = vi.fn();
+    mockHook.mockReturnValue({
+      ...baseHook(),
+      close,
+      closeError: "存储不可用",
+      state: { status: "ready", view: readyView({ isUpdate: true }) },
+    });
+    render(<App />);
+
+    const bar = screen.getByTestId("install-error-bar");
+    expect(bar).toHaveTextContent("未能停止检查更新");
+    expect(bar).toHaveTextContent("存储不可用");
+    fireEvent.click(screen.getByTestId("install-error-retry"));
+    expect(close).toHaveBeenCalledWith({ noMoreUpdates: true });
+  });
+});

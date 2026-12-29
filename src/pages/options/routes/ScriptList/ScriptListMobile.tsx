@@ -6,6 +6,7 @@ import { useSystemConfig } from "@App/pages/options/hooks/useSystemConfig";
 import { MobileBatchBar, MobileBatchBarButton, MobileSelectionHeader } from "@App/pages/components/ui/mobile-list";
 import type { ScriptLoading } from "@App/pages/store/features/script";
 import type { SearchFilterRequest } from "./SearchFilter";
+import { summarizeSelection } from "./selection";
 import type { FilterBarProps } from "./FilterBar";
 import FilterBar from "./FilterBar";
 import { MobileSearchBar } from "./MobileSearchBar";
@@ -89,7 +90,7 @@ function ScriptListMobile({
   const showTrashTab = trashCount > 0;
 
   // 回落：showTrashTab 转 false 时若仍停留在 trash tab，跳回 installed。用「渲染期比较」模式
-  // （见 Logger/hooks.ts 同类写法）而非 effect 内同步 setState，避免级联渲染告警。
+  // 而非 effect 内同步 setState，避免级联渲染告警。
   const [lastShowTrashTab, setLastShowTrashTab] = useState(showTrashTab);
   if (lastShowTrashTab !== showTrashTab) {
     setLastShowTrashTab(showTrashTab);
@@ -102,7 +103,12 @@ function ScriptListMobile({
       <div className="flex flex-col h-full">
         <MobileSelectionHeader
           selectedCount={selectedUuids.size}
-          allSelected={scriptList.length > 0 && selectedUuids.size === scriptList.length}
+          allSelected={
+            summarizeSelection(
+              scriptList.map((s) => s.uuid),
+              selectedUuids
+            ).allSelected
+          }
           onCancel={exitSelection}
           onToggleSelectAll={toggleSelectAll}
         />
@@ -197,7 +203,11 @@ function ScriptListMobile({
         )}
       </div>
       {isTrash ? (
-        <TrashListMobile keyword={trashSearchRequest.keyword} onCountChange={setTrashCount} />
+        <TrashListMobile
+          keyword={trashSearchRequest.keyword}
+          onClearKeyword={() => setTrashSearchRequest((prev) => ({ ...prev, keyword: "" }))}
+          onCountChange={setTrashCount}
+        />
       ) : (
         <>
           <FilterBar

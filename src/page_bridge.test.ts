@@ -117,15 +117,18 @@ describe("页面环境的消息桥", () => {
   });
 
   it.each([
-    ["inject", ScriptEnvTag.inject],
-    ["content", ScriptEnvTag.content],
-  ])("%s 的早期脚本在隐身窗口中一启动就读到 isIncognito 为 true", (env, envTag) => {
-    let isIncognito: boolean | undefined;
-    runEarlyScript(envTag, makeScript(`incognito-${env}`, ["GM_getValue"]), function () {
-      isIncognito = this.GM_info.isIncognito;
-    });
-    expect(isIncognito).toBe(true);
-  });
+    ["inject", ScriptEnvTag.inject, "raw"],
+    ["content", ScriptEnvTag.content, "dom"],
+  ])(
+    "%s 的早期脚本在隐身窗口中一启动就读到 isIncognito 为 true、sandboxMode 为所在环境",
+    (env, envTag, sandboxMode) => {
+      let info: Record<string, unknown> = {};
+      runEarlyScript(envTag, makeScript(`incognito-${env}`, ["GM_getValue"]), function () {
+        info = { ...this.GM_info };
+      });
+      expect(info).toMatchObject({ isIncognito: true, sandboxMode });
+    }
+  );
 
   it("省略 GM_addElement 的属性时，网页不能借 Array.prototype 补上", () => {
     const { GM_addElement } = startPageScript(makeScript("add-element", ["GM_addElement"]));

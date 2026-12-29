@@ -22,7 +22,8 @@ describe("沙盒所需的 window 描述符", () => {
     run = (grant, code) => {
       const script = { uuid: grant, name: grant, metadata: { grant: [grant] }, value: {}, resource: {} };
       const scriptFunc = new Function(`return () => { ${code} }`) as ExecScriptOptions["code"];
-      const options = { envPrefix: "scripting", message: {} as Message, code: scriptFunc, envInfo: initEnvInfo };
+      const envInfo = { ...initEnvInfo, sandboxMode: "raw" };
+      const options = { envPrefix: "scripting", message: {} as Message, code: scriptFunc, envInfo };
       return new ExecScript(script as unknown as ScriptLoadInfo, options as ExecScriptOptions).exec();
     };
   });

@@ -75,6 +75,8 @@ Names ending in `DAO` don't all share one base class — check which backend bef
 | `AgentModelRepo` | [`agent_model.ts`](../../src/app/repo/agent_model.ts) | `AgentModelConfig` | Agent model configs — small, no indexed query need |
 | `AgentTaskRepo` | [`agent_task.ts`](../../src/app/repo/agent_task.ts) | `AgentTask` | Scheduled agent task definitions |
 | `MCPServerRepo` | [`mcp_server_repo.ts`](../../src/app/repo/mcp_server_repo.ts) | `MCPServerConfig` | MCP server configs |
+| `ExternalAccessOperationDAO` | [`external_access.ts`](../../src/app/repo/external_access.ts) | `ExternalAccessOperation` | Pending/decided external-access operations |
+| `NetworkRuleStateDAO` | [`network_rule.ts`](../../src/app/repo/network_rule.ts) | `NetworkRuleState` | Network rule list state |
 
 **`DAO<T>` (Dexie/IndexedDB)**
 
@@ -96,6 +98,7 @@ Names ending in `DAO` don't all share one base class — check which backend bef
 |---|---|---|
 | `TrashScriptDAO` | [`trash_script.ts`](../../src/app/repo/trash_script.ts) | Purpose-built for the trash/restore flow; doesn't extend `Repo<T>` or `DAO<T>` |
 | `ValueDAO` | [`value.ts`](../../src/app/repo/value.ts) | GM values, keyed by storage name (per-script or shared `@storageName`); sharded, see below |
+| `PendingUpdateCodeDAO` | [`pending_update_code.ts`](../../src/app/repo/pending_update_code.ts) | One OPFS file per script holding the downloaded-but-not-installed new version, reused across update checks; see [script updates](./architecture-script-updates.md) |
 
 Current exact set: `git grep -nE 'class [A-Za-z0-9_]*(DAO|Repo)' -- src/app/repo`.
 

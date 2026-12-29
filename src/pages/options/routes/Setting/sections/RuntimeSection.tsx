@@ -8,6 +8,7 @@ import { systemConfig } from "@App/pages/store/global";
 import FileSystemFactory from "@Packages/filesystem/factory";
 import { isPermissionOk, isFirefox } from "@App/pkg/utils/utils";
 import { useTranslation } from "react-i18next";
+import { Popconfirm } from "@App/pages/components/ui/popconfirm";
 import { notify } from "@App/pages/components/ui/toast";
 import type { CATFileStorage } from "@App/pkg/config/config";
 
@@ -192,9 +193,16 @@ export function RuntimeSection({ register }: { register: (id: string) => (el: HT
             <Button data-testid="cat_storage_save" size="sm" onClick={saveStorage}>
               {t("save")}
             </Button>
-            <Button data-testid="cat_storage_reset" size="sm" variant="destructive" onClick={resetStorage}>
-              {t("reset")}
-            </Button>
+            <Popconfirm
+              description={t("settings:storage_api_reset_confirm")}
+              destructive
+              confirmText={t("reset")}
+              onConfirm={resetStorage}
+            >
+              <Button data-testid="cat_storage_reset" size="sm" variant="destructive">
+                {t("reset")}
+              </Button>
+            </Popconfirm>
             <Button data-testid="cat_storage_open" size="sm" variant="secondary" onClick={openDirectory}>
               {t("editor:open_directory")}
             </Button>

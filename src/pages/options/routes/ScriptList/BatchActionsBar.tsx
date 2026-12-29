@@ -7,6 +7,8 @@ import { useBatchCheckProgress } from "./checkUpdate";
 
 export interface BatchActionsBarProps {
   selectedCount: number;
+  hiddenCount: number;
+  onDeselectHidden: () => void;
   allSelected: boolean;
   onToggleSelectAll: () => void;
   onBatchEnable: () => void;
@@ -20,6 +22,8 @@ export interface BatchActionsBarProps {
 
 export default function BatchActionsBar({
   selectedCount,
+  hiddenCount,
+  onDeselectHidden,
   allSelected,
   onToggleSelectAll,
   onBatchEnable,
@@ -36,6 +40,8 @@ export default function BatchActionsBar({
   return (
     <SelectionBar
       selectedCount={selectedCount}
+      hiddenCount={hiddenCount}
+      onDeselectHidden={onDeselectHidden}
       allSelected={allSelected}
       onToggleSelectAll={onToggleSelectAll}
       onClose={onClose}

@@ -30,3 +30,20 @@ export function formatShortcut(keys: string[], isMac: boolean = isMacOS()): stri
   }
   return [...mods.map((m) => WIN_LABEL[m]), ...rest].join("+");
 }
+
+/**
+ * 判断按键是否为「主修饰键 + 字母」。Mac 只认 ⌘：⌃ 在 macOS 文本编辑中有自己的含义（如 ⌃B 光标左移），抢占会破坏输入。
+ *
+ * 认 e.key 也认 e.code：非拉丁布局下物理键的 e.key 是本地字符（俄文 B 键为「и」），只看 e.key 会让这些用户按不出快捷键；
+ * 只看 e.code 又会让重映射键位（Dvorak）的用户按不出键帽上标的那个字母。两者取其一命中即可。
+ * @param letter 大写字母，例如 "S"
+ */
+export function isModShortcut(
+  e: Pick<KeyboardEvent, "key" | "code" | "altKey" | "shiftKey" | "metaKey" | "ctrlKey">,
+  letter: string,
+  isMac: boolean = isMacOS()
+): boolean {
+  if (e.code !== `Key${letter}` && e.key.toUpperCase() !== letter) return false;
+  if (e.altKey || e.shiftKey) return false;
+  return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+}

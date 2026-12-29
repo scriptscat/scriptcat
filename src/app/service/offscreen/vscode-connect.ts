@@ -43,6 +43,9 @@ export class VSCodeConnect {
   private epoch = 0; // 用于废弃旧连接的回调
   private currentParams: VSCodeConnectParam | null = null;
 
+  /** 等待首次连接结果的请求方；只回报一次，之后的断线重连不再通知 */
+  private pendingRequest: { resolve: () => void; reject: (e: Error) => void } | null = null;
+
   // 重连策略
   private reconnectDelay: number = CONFIG.BASE_RECONNECT_DELAY;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -59,6 +62,11 @@ export class VSCodeConnect {
     this.messageGroup.on("connect", (params: VSCodeConnectParam) => {
       this.reconnectDelay = CONFIG.BASE_RECONNECT_DELAY;
       this.startSession(params);
+      return new Promise<void>((resolve, reject) => {
+        this.pendingRequest = { resolve, reject };
+        // 没有地址或地址非法时不会有任何 WebSocket 事件，就地回报
+        if (!this.ws) this.settleRequest("WebSocket creation failed");
+      });
     });
   }
 
@@ -73,6 +81,13 @@ export class VSCodeConnect {
     // 开启新一轮连接
     this.epoch++;
     this.connect(this.epoch);
+  }
+
+  private settleRequest(error?: string): void {
+    const request = this.pendingRequest;
+    this.pendingRequest = null;
+    if (error === undefined) request?.resolve();
+    else request?.reject(new Error(error));
   }
 
   /**
@@ -109,6 +124,7 @@ export class VSCodeConnect {
     if (sessionEpoch !== this.epoch) return;
 
     this.logger.info("WebSocket connected");
+    this.settleRequest();
 
     // 清除超时检测
     if (this.connectTimeoutTimer) {
@@ -155,6 +171,7 @@ export class VSCodeConnect {
 
     this.ws = null;
     this.logger.debug("WebSocket connection closed");
+    this.settleRequest("WebSocket connection closed");
 
     // 无论是由 onerror 还是 onclose 触发，scheduleReconnect 会通过 reconnectTimer
     // 判断是否已有重连定时器，避免重复调度。
@@ -214,6 +231,7 @@ export class VSCodeConnect {
    * 销毁当前连接资源
    */
   private dispose(): void {
+    this.settleRequest("Superseded by a new connection");
     // 停止所有定时器
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);

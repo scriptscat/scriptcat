@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 import { render, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { initTestLanguage } from "@Tests/initTestLanguage";
-import type { ChatMessage, AgentModelConfig, MessageContent } from "@App/app/service/agent/core/types";
+import type { ChatMessage, AgentModelConfig, ChatStreamEvent, MessageContent } from "@App/app/service/agent/core/types";
 
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("react-router-dom", () => ({ useNavigate: () => navigate }));
@@ -25,18 +25,22 @@ const repoMock = vi.hoisted(() => ({
 
 vi.mock("@App/app/repo/agent_chat", () => ({ agentChatRepo: repoMock }));
 
+const chatMock = vi.hoisted(() => ({ sendMessage: vi.fn(), loadMessages: vi.fn() }));
+const notifyMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+vi.mock("@App/pages/components/ui/toast", () => ({ notify: notifyMock }));
+
 vi.mock("./hooks", () => ({
   useMessages: () => ({
     messages: hookState.messages,
     setMessages: (update: ChatMessage[] | ((messages: ChatMessage[]) => ChatMessage[])) => {
       hookState.messages = typeof update === "function" ? update(hookState.messages) : update;
     },
-    loadMessages: vi.fn(),
+    loadMessages: chatMock.loadMessages,
   }),
   useStreamingChat: () => ({
     isStreaming: hookState.isStreaming,
     setIsStreaming: vi.fn(),
-    sendMessage: vi.fn(),
+    sendMessage: chatMock.sendMessage,
     stopGeneration: vi.fn(),
     askUserPending: hookState.askUserPending,
     respondToAskUser: vi.fn(),
@@ -54,22 +58,27 @@ vi.mock("./hooks", () => ({
 
 vi.mock("./ChatInput", () => ({
   default: ({ onSend }: { onSend: (content: MessageContent, files?: Map<string, File>) => Promise<void> }) => (
-    <button
-      type="button"
-      data-testid="queue-file"
-      onClick={() => {
-        const file = new File(["image"], "queued.png", { type: "image/png" });
-        void onSend(
-          [
-            { type: "text", text: "queued upload" },
-            { type: "image", attachmentId: "queued.png", mimeType: "image/png", name: "queued.png" },
-          ],
-          new Map([["queued.png", file]])
-        );
-      }}
-    >
-      {"queue file"}
-    </button>
+    <>
+      <button type="button" data-testid="send-compact" onClick={() => void onSend("/compact")}>
+        {"compact"}
+      </button>
+      <button
+        type="button"
+        data-testid="queue-file"
+        onClick={() => {
+          const file = new File(["image"], "queued.png", { type: "image/png" });
+          void onSend(
+            [
+              { type: "text", text: "queued upload" },
+              { type: "image", attachmentId: "queued.png", mimeType: "image/png", name: "queued.png" },
+            ],
+            new Map([["queued.png", file]])
+          );
+        }}
+      >
+        {"queue file"}
+      </button>
+    </>
   ),
 }));
 
@@ -160,6 +169,33 @@ describe("聊天主区域 ChatArea", () => {
       expect(screen.getByTestId("no-model-hint")).toBeInTheDocument();
       fireEvent.click(screen.getByTestId("no-model-configure"));
       expect(navigate).toHaveBeenCalledWith("/agent/provider");
+    });
+  });
+
+  describe("手动 /compact 结束后的反馈", () => {
+    const emitAfterCompact = (event: ChatStreamEvent) => {
+      render(<ChatArea {...baseProps} />);
+      fireEvent.click(screen.getByTestId("send-compact"));
+      const onEvent = chatMock.sendMessage.mock.calls[0][2] as (event: ChatStreamEvent) => void;
+      chatMock.loadMessages.mockClear();
+      onEvent(event);
+    };
+
+    it("压缩失败时应立即提示原因并载入已保存的错误消息", () => {
+      emitAfterCompact({ type: "error", message: "Compact summary was cut off" });
+      expect(notifyMock.error).toHaveBeenCalledWith("Compact summary was cut off");
+      expect(chatMock.loadMessages).toHaveBeenCalledTimes(1);
+    });
+
+    it("用户主动停止压缩时不应弹出错误提示", () => {
+      emitAfterCompact({ type: "error", message: "Conversation cancelled", errorCode: "cancelled" });
+      expect(notifyMock.error).not.toHaveBeenCalled();
+    });
+
+    it("压缩成功时应载入摘要且不提示错误", () => {
+      emitAfterCompact({ type: "compact_done", summary: "摘要", originalCount: 2 });
+      expect(chatMock.loadMessages).toHaveBeenCalledTimes(1);
+      expect(notifyMock.error).not.toHaveBeenCalled();
     });
   });
 

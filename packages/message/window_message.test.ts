@@ -47,55 +47,6 @@ afterEach(() => {
 });
 
 describe("ServiceWorkerMessageSend", () => {
-  describe("offscreen 文档还没建好时", () => {
-    const setup = () => {
-      let resolve!: () => void;
-      let reject!: (error: Error) => void;
-      const ready = new Promise<void>((ok, fail) => ((resolve = ok), (reject = fail)));
-      const offscreen = { url: chrome.runtime.getURL("src/offscreen.html"), postMessage: vi.fn() };
-      const matchAll = vi.fn().mockResolvedValue([]);
-      (self as any).clients = { matchAll };
-      const send = new ServiceWorkerMessageSend(ready);
-      const created = () => {
-        matchAll.mockResolvedValue([offscreen]);
-        resolve();
-      };
-      return { send, created, reject, posted: () => offscreen.postMessage.mock.calls.map(([body]) => body) };
-    };
-    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
-
-    it("消息等文档建好后按发送次序送出，并取得应答", async () => {
-      const { send, created, posted } = setup();
-      const first = send.sendMessage({ action: "first" });
-      const second = send.sendMessage({ action: "second" });
-      await flush();
-      expect(posted()).toEqual([]);
-
-      created();
-      await vi.waitFor(() => expect(posted().map((body) => body.data.action)).toEqual(["first", "second"]));
-      posted().forEach(({ messageId, data }) => send.messageHandle({ messageId, type: "respMessage", data }));
-      expect(await Promise.all([first, second])).toEqual([{ action: "first" }, { action: "second" }]);
-    });
-
-    it("连接也等文档建好后再建立", async () => {
-      const { send, created, posted } = setup();
-      const connection = send.connect({ action: "open" });
-      await flush();
-      expect(posted()).toEqual([]);
-
-      created();
-      await connection;
-      expect(posted()).toEqual([expect.objectContaining({ type: "connect", data: { action: "open" } })]);
-    });
-
-    it("文档创建失败时，以创建失败的原因拒绝", async () => {
-      const { send, reject } = setup();
-      const message = send.sendMessage({ action: "first" });
-      reject(new Error("cannot create"));
-      await expect(message).rejects.toThrow("cannot create");
-    });
-  });
-
   describe("messageHandle 处理来自 Offscreen 的请求", () => {
     it("处理 sendMessage 类型，调用 onMessage 回调并发送响应", () => {
       const swSend = new ServiceWorkerMessageSend();
@@ -177,6 +128,135 @@ describe("ServiceWorkerMessageSend", () => {
       expect(respHandler).toHaveBeenCalled();
       expect(disconnectHandler).toHaveBeenCalled();
       expect(connMsgHandler).toHaveBeenCalledWith("m");
+    });
+  });
+
+  describe("向 offscreen document 发送消息", () => {
+    const offscreenUrl = "chrome-extension://test/src/offscreen.html";
+    let offscreenClient: { url: string; postMessage: ReturnType<typeof vi.fn> };
+    let clients: unknown[];
+    let markReady: () => void;
+    let ready: Promise<void>;
+
+    beforeEach(() => {
+      vi.spyOn(chrome.runtime, "getURL").mockReturnValue(offscreenUrl);
+      offscreenClient = { url: offscreenUrl, postMessage: vi.fn() };
+      // 与真实环境一致：创建完成前 matchAll 找不到 offscreen client
+      clients = [];
+      vi.mocked(self.clients.matchAll).mockImplementation(async () => [...clients] as Client[]);
+      ready = new Promise((resolve) => {
+        markReady = () => {
+          clients.push(offscreenClient);
+          resolve();
+        };
+      });
+    });
+
+    const createSender = (ensureReady: () => Promise<void>) => {
+      const swSend = new ServiceWorkerMessageSend(ensureReady);
+      offscreenClient.postMessage.mockImplementation((body: WindowMessageBody) => {
+        if (body.type !== "sendMessage") return;
+        swSend.messageHandle({ messageId: body.messageId, type: "respMessage", data: "pong" });
+      });
+      return swSend;
+    };
+
+    // 执行完所有已经可以继续的异步步骤
+    const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    it("sendMessage 在创建完成前不查找也不发送，完成后只发送一次并拿到响应", async () => {
+      const swSend = createSender(() => ready);
+
+      const response = swSend.sendMessage({ action: "test", data: "ping" });
+      await flush();
+      expect(self.clients.matchAll).not.toHaveBeenCalled();
+      expect(offscreenClient.postMessage).not.toHaveBeenCalled();
+
+      markReady();
+      await expect(response).resolves.toBe("pong");
+      expect(offscreenClient.postMessage).toHaveBeenCalledTimes(1);
+      expect(offscreenClient.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "sendMessage", data: { action: "test", data: "ping" } })
+      );
+    });
+
+    it("等待期间发出的多条消息按发送次序送出", async () => {
+      const swSend = createSender(() => ready);
+
+      const responses = ["first", "second"].map((action) => swSend.sendMessage({ action }));
+      markReady();
+      await Promise.all(responses);
+
+      expect(offscreenClient.postMessage.mock.calls.map(([body]) => body.data.action)).toEqual(["first", "second"]);
+    });
+
+    it("connect 在创建完成前不查找也不发送，完成后再建立连接", async () => {
+      const swSend = createSender(() => ready);
+
+      const connecting = swSend.connect({ action: "test", data: "hello" });
+      await flush();
+      expect(self.clients.matchAll).not.toHaveBeenCalled();
+      expect(offscreenClient.postMessage).not.toHaveBeenCalled();
+
+      markReady();
+      const con = await connecting;
+      con.sendMessage({ action: "next" });
+      expect(offscreenClient.postMessage.mock.calls.map(([body]) => body.type)).toEqual(["connect", "connectMessage"]);
+    });
+
+    it("创建失败时把原因返回给发送方，之后的请求会重新尝试", async () => {
+      const ensureReady = vi.fn(() => ready).mockRejectedValueOnce(new Error("create offscreen failed"));
+      const swSend = createSender(ensureReady);
+
+      await expect(swSend.sendMessage({ action: "test" })).rejects.toThrow("create offscreen failed");
+      expect(offscreenClient.postMessage).not.toHaveBeenCalled();
+
+      markReady();
+      await expect(swSend.sendMessage({ action: "test" })).resolves.toBe("pong");
+    });
+
+    it("找不到 client 时返回明确的错误且不残留响应监听，client 出现后恢复", async () => {
+      const swSend = createSender(async () => {});
+
+      await expect(swSend.sendMessage({ action: "test" })).rejects.toThrow("Offscreen client not found");
+      await expect(swSend.connect({ action: "test" })).rejects.toThrow("Offscreen client not found");
+      expect(swSend.EE.eventNames()).toEqual([]);
+
+      markReady();
+      await expect(swSend.sendMessage({ action: "test" })).resolves.toBe("pong");
+    });
+
+    it("启动时的 init 与首条消息共用一次查找，较早的结果不会覆盖较新的结果", async () => {
+      // 查找结果在调用时确定，返回时机由测试控制
+      const pending: (() => void)[] = [];
+      vi.mocked(self.clients.matchAll).mockImplementation(() => {
+        const result = [...clients] as Client[];
+        return new Promise((resolve) => pending.push(() => resolve(result)));
+      });
+      const swSend = createSender(() => ready);
+
+      const init = swSend.init();
+      const response = swSend.sendMessage({ action: "test" });
+      await flush();
+      markReady();
+      await flush();
+      // 后发起的查找先返回
+      pending.reverse().forEach((release) => release());
+
+      await expect(response).resolves.toBe("pong");
+      await init;
+      expect(self.clients.matchAll).toHaveBeenCalledTimes(1);
+    });
+
+    it("postMessage 抛错时返回该错误且不残留响应监听", async () => {
+      const swSend = createSender(() => ready);
+      markReady();
+      offscreenClient.postMessage.mockImplementation(() => {
+        throw new Error("could not be cloned");
+      });
+
+      await expect(swSend.sendMessage({ action: "test" })).rejects.toThrow("could not be cloned");
+      expect(swSend.EE.eventNames()).toEqual([]);
     });
   });
 });

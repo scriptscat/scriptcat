@@ -32,6 +32,18 @@ describe("SortMenu 排序下拉", () => {
     expect(screen.getByTestId("sort-menu")).toHaveTextContent("名称");
   });
 
+  it("窄窗口下只剩图标，提示里仍写明当前排序维度与方向", () => {
+    const { rerender } = render(
+      <SortMenu options={[...options]} value={{ key: null, order: "asc" }} onChange={vi.fn()} />
+    );
+    expect(screen.getByTestId("sort-menu")).toHaveAttribute("title", "排序：默认");
+    expect(screen.getByTestId("sort-menu")).toHaveAccessibleName("排序：默认");
+
+    rerender(<SortMenu options={[...options]} value={{ key: "name", order: "desc" }} onChange={vi.fn()} />);
+    expect(screen.getByTestId("sort-menu")).toHaveAttribute("title", "排序：名称 · 降序");
+    expect(screen.getByTestId("sort-menu")).toHaveAccessibleName("排序：名称 · 降序");
+  });
+
   it("点击未激活项按升序排序", () => {
     const onChange = vi.fn();
     render(<SortMenu options={[...options]} value={{ key: null, order: "asc" }} onChange={onChange} />);

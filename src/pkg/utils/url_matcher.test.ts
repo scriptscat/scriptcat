@@ -745,6 +745,15 @@ describe.concurrent("embeddedPatternChecker", () => {
     const code3 = embeddedPatternCheckerString('"https://example.com/secret/data"', JSON.stringify(reduced));
     expect(eval(code3)).toBe(false);
   });
+
+  it.concurrent("glob 最后一个 * 之后含 ? 时，整段匹配结尾", () => {
+    const check = (lines: string[]) => {
+      const reduced = extractUrlPatterns(lines).map(({ ruleType, ruleContent }) => ({ ruleType, ruleContent }));
+      return eval(embeddedPatternCheckerString('"https://example.com/?q=vv?"', JSON.stringify(reduced)));
+    };
+    expect(check(["@include *v?"])).toBe(true);
+    expect(check(["@match https://example.com/*", "@exclude *v?"])).toBe(false);
+  });
 });
 
 describe.concurrent("@exclude-match", () => {

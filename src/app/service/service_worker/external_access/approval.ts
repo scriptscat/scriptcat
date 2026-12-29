@@ -37,8 +37,8 @@ export const APPROVAL_TTL_MS = 5 * 60_000;
 // （响应由持久化的 op.requestId 重建，而非悬挂在 SW 内存里的 Promise）。
 export type SendBridgeResponse = (requestId: string, response: ExternalAccessBridgeResponse) => void;
 
-// 窄接口：ExternalAccessApprovalService 只需要 ScriptService 的三个变更入口，不依赖整个 ScriptService
-// （AGENTS.md「依赖窄接口」）。批准前，这三个方法均不会被调用——这是本文件最核心的不变量。
+// 窄接口：ExternalAccessApprovalService 只需要 ScriptService 的三个变更入口，不依赖整个 ScriptService。
+// 批准前，这三个方法均不会被调用——这是本文件最核心的不变量。
 export interface ExternalAccessScriptMutator {
   installScript(param: TScriptInstallParam): Promise<TScriptInstallReturn>;
   enableScript(param: { uuid: string; enable: boolean }): Promise<unknown>;

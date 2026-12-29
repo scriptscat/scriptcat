@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import {
   ArrowRight,
   BellOff,
@@ -11,10 +11,12 @@ import {
   Loader2,
   PackageCheck,
   RefreshCw,
+  Search,
   ShieldAlert,
   TriangleAlert,
   X,
 } from "lucide-react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { cn } from "@App/pkg/utils/cn";
 import { formatUnixTime } from "@App/pkg/utils/day_format";
@@ -28,6 +30,8 @@ import { DataPanel } from "@App/pages/components/ui/data-panel";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@App/pages/components/ui/tooltip";
 import { Popconfirm } from "@App/pages/components/ui/popconfirm";
 import { formatSimilarity, groupCheckState, splitBySite } from "./logic";
+import type { TBatchUpdateCheckSummary } from "@App/app/service/service_worker/types";
+import { describeFailure } from "@App/pages/options/routes/ScriptList/checkUpdate";
 import type { BatchProgress, RowState, UpdateItem, UpdateRisk } from "./logic";
 
 /** 批量更新视图（桌面/移动共用）所需的数据与回调 */
@@ -36,8 +40,8 @@ export interface BatchUpdateViewProps {
   site: string;
   updates: UpdateItem[];
   ignored: UpdateItem[];
-  /** 本次检查覆盖的脚本总数（用于空状态文案） */
-  totalChecked: number;
+  /** 上一次检查的汇总；null 表示后台还没有检查结果 */
+  checkSummary: TBatchUpdateCheckSummary | null;
   checktime: number;
   checking: boolean;
   loading: boolean;
@@ -527,6 +531,33 @@ export function RecordExpiredNotice({ onCheckNow, className }: { onCheckNow: () 
   );
 }
 
+/** 仍有列表可看时，在上方说明有脚本没检查成功；空列表的失败由 EmptyState 说明 */
+export function CheckFailedNotice({ view, className }: { view: BatchUpdateViewProps; className?: string }) {
+  const { t } = useTranslation();
+  const failed = view.checkSummary?.failures.length ?? 0;
+  if (failed === 0 || view.checking || view.updates.length + view.ignored.length === 0) return null;
+  return (
+    <div
+      data-testid="check-failed-notice"
+      role="status"
+      className={cn(
+        "flex shrink-0 items-center gap-2 border-b border-border bg-warning-bg py-2 text-[13px] text-foreground",
+        className
+      )}
+    >
+      <TriangleAlert className="size-4 shrink-0 text-warning" />
+      <span className="flex-1">
+        {t("install:updatepage.check_failed_count", { count: failed })}
+        {" · "}
+        {t("install:updatepage.empty_failed_desc")}
+      </span>
+      <button type="button" onClick={view.onCheckNow} className="shrink-0 font-medium underline underline-offset-2">
+        {t("install:updatepage.recheck")}
+      </button>
+    </div>
+  );
+}
+
 /**
  * 是否展示骨架。首屏取数期间必然要；此外只有「从未检查过、这次是第一次」才用骨架，
  * 已经给出过空态之后再点检查，保留空态 + 顶部进度条即可，不要整页闪回骨架再闪回来。
@@ -544,6 +575,18 @@ const COL = {
   // 需容纳最宽的行内状态（「更新失败 · 重试」/ 各语言的「已更新 vX.Y.Z」），不能按初始态的两个按钮取宽
   action: "w-[180px] shrink-0",
 };
+
+/** 重试要重放失败的那个动作本身（桌面行与移动卡片共用），忽略失败后再点「重试」不该改成安装 */
+export function retryFailedAction(
+  item: UpdateItem,
+  state: RowState | undefined,
+  ignored: boolean,
+  actions: Partial<Record<"onUpdate" | "onIgnore" | "onRestore", (item: UpdateItem) => void>>
+) {
+  if (state?.kind === "ignore") actions.onIgnore?.(item);
+  else if (ignored) actions.onRestore?.(item);
+  else actions.onUpdate?.(item);
+}
 
 /** 桌面端单行（待更新或已忽略） */
 function DesktopRow({
@@ -573,9 +616,7 @@ function DesktopRow({
 }) {
   const { t } = useTranslation();
   const dim = item.enabled ? "" : "opacity-55";
-  // 重试要重放失败的那个动作本身，忽略失败后再点「重试」不该改成安装
-  const primaryAction = () =>
-    state?.kind === "ignore" ? onIgnore?.(item) : ignoredRow ? onRestore?.(item) : onUpdate?.(item);
+  const retry = () => retryFailedAction(item, state, !!ignoredRow, { onUpdate, onIgnore, onRestore });
   return (
     <div
       className={cn(
@@ -610,7 +651,7 @@ function DesktopRow({
         {item.withNewConnect && <ConnectBadge newConnects={item.newConnects} />}
       </div>
       <div className={cn(COL.action, "flex items-center justify-end gap-2")}>
-        <RowStatus item={item} state={state} onRetry={primaryAction}>
+        <RowStatus item={item} state={state} onRetry={retry}>
           {ignoredRow ? (
             <LinkAction label={t("install:updatepage.restore")} onClick={() => onRestore?.(item)} />
           ) : (
@@ -844,27 +885,65 @@ function SkeletonRows() {
   );
 }
 
+/** 把失败按原因合并成「原因 · 数量」，每行一条 */
+function summarizeFailures(failures: TBatchUpdateCheckSummary["failures"], t: TFunction): string {
+  const counts = new Map<string, number>();
+  for (const failure of failures) {
+    const { title } = describeFailure(failure, t);
+    counts.set(title, (counts.get(title) ?? 0) + 1);
+  }
+  return [...counts].map(([title, count]) => `${title} · ${count}`).join("\n");
+}
+
 /**
- * 空状态。检查入口只在顶栏：这里再放一个按钮是同一个动作出现两次。
- * 没有更新地址或关闭了检查更新的脚本不进检查记录，所以 totalChecked 为 0 表示「没有可检查的脚本」，
- * 不能说成「所有脚本均为最新」。
+ * 空状态。已有明确结论（均为最新 / 没有可检查的脚本）时检查入口只在顶栏，不重复同一个动作；
+ * 没有结论（检查失败 / 还没有检查结果）时就地给出下一步。
  */
-export function EmptyState({ totalChecked }: { totalChecked: number }) {
+export function EmptyState({ view }: { view: BatchUpdateViewProps }) {
   const { t } = useTranslation();
-  const none = totalChecked === 0;
-  return (
-    <StateScreen
-      data-testid="update-empty"
-      icon={none ? CircleSlash : CircleCheckBig}
-      tone={none ? "muted" : "primary"}
-      compact
-      className="py-24"
-      title={none ? t("install:updatepage.empty_none_title") : t("install:updatepage.empty_title")}
-      description={
-        none ? t("install:updatepage.empty_none_desc") : t("install:updatepage.empty_desc", { count: totalChecked })
-      }
-    />
+  const summary = view.checkSummary;
+  const checkButton = (label: string) => (
+    <Button size="sm" disabled={view.checking} onClick={view.onCheckNow}>
+      <RefreshCw className={cn(view.checking && "animate-spin")} />
+      {label}
+    </Button>
   );
+  let state: ComponentProps<typeof StateScreen>;
+  if (!summary) {
+    state = {
+      icon: Search,
+      title: t("install:updatepage.empty_unchecked_title"),
+      description: t("install:updatepage.empty_unchecked_desc"),
+      action: checkButton(t("install:updatepage.main_header")),
+    };
+  } else if (summary.failures.length > 0) {
+    const latest = summary.total - summary.failures.length;
+    state = {
+      icon: TriangleAlert,
+      tone: "error",
+      title: t("install:updatepage.check_failed_count", { count: summary.failures.length }),
+      description:
+        latest > 0
+          ? t("install:updatepage.empty_failed_partial_desc", { count: latest })
+          : t("install:updatepage.empty_failed_desc"),
+      detail: summarizeFailures(summary.failures, t),
+      action: checkButton(t("install:updatepage.recheck")),
+    };
+  } else if (summary.total === 0) {
+    state = {
+      icon: CircleSlash,
+      title: t("install:updatepage.empty_none_title"),
+      description: t("install:updatepage.empty_none_desc"),
+    };
+  } else {
+    state = {
+      icon: CircleCheckBig,
+      tone: "primary",
+      title: t("install:updatepage.empty_title"),
+      description: t("install:updatepage.empty_desc", { count: summary.total }),
+    };
+  }
+  return <StateScreen data-testid="update-empty" compact className="py-24" {...state} />;
 }
 
 /**
@@ -959,6 +1038,7 @@ export function DesktopView({ view }: { view: BatchUpdateViewProps }) {
       </header>
       {view.checking && <TopProgressBar />}
       {view.recordExpired && <RecordExpiredNotice onCheckNow={view.onCheckNow} className="px-6" />}
+      <CheckFailedNotice view={view} className="px-6" />
       {view.batchProgress && (
         <BatchSummary progress={view.batchProgress} onOpenScriptList={view.onOpenScriptList} className="px-6" />
       )}
@@ -973,7 +1053,7 @@ export function DesktopView({ view }: { view: BatchUpdateViewProps }) {
           ) : showSkeleton(view, empty) ? (
             <SkeletonTable />
           ) : empty ? (
-            <EmptyState totalChecked={view.totalChecked} />
+            <EmptyState view={view} />
           ) : (
             <>
               {view.updates.length > 0 && (

@@ -27,6 +27,7 @@
   "allow_action": "سماح",
   "deny_action": "رفض",
   "ignore_action": "تجاهل",
+  "ignore_action_countdown": "تجاهل (تلقائياً خلال {{second}} ثانية)",
   "cancel_action": "إلغاء",
   "loading_confirm": "جارٍ تحميل طلب التفويض…",
   "cookie_warning_title": "صلاحية شديدة الحساسية",

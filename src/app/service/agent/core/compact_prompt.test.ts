@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractSummary, buildCompactUserPrompt } from "./compact_prompt";
+import { extractCompleteSummary, extractSummary, buildCompactUserPrompt } from "./compact_prompt";
 
 describe("extractSummary", () => {
   it("extracts content from <summary> tags", () => {
@@ -18,6 +18,42 @@ describe("extractSummary", () => {
 
   it("handles empty <summary> tags", () => {
     expect(extractSummary("<summary></summary>")).toBe("");
+  });
+});
+
+describe("extractCompleteSummary", () => {
+  it("accepts a closed <summary> even when the provider hit its output limit", () => {
+    expect(extractCompleteSummary("<analysis>ok</analysis><summary>完整摘要</summary>", "output_limit")).toBe(
+      "完整摘要"
+    );
+  });
+
+  it("rejects a truncated response without a closed <summary>", () => {
+    expect(() => extractCompleteSummary("<analysis>The user first asked", "output_limit")).toThrow(
+      "Compact summary was cut off by the output limit; conversation history was kept"
+    );
+  });
+
+  it("reports the output limit when a truncated response has no text at all", () => {
+    expect(() => extractCompleteSummary("", "output_limit")).toThrow(
+      "Compact summary was cut off by the output limit; conversation history was kept"
+    );
+  });
+
+  it("rejects a filtered response even when <summary> is closed", () => {
+    expect(() => extractCompleteSummary("<summary>完整摘要</summary>", "content_filter")).toThrow(
+      "Compact summary was blocked by the provider's content filter; conversation history was kept"
+    );
+  });
+
+  it("rejects an empty summary", () => {
+    expect(() => extractCompleteSummary("<summary></summary>")).toThrow(
+      "Compact summary was empty; conversation history was kept"
+    );
+  });
+
+  it("keeps accepting untagged non-empty content when the response was not truncated", () => {
+    expect(extractCompleteSummary("Plain summary")).toBe("Plain summary");
   });
 });
 

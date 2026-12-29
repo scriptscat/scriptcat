@@ -148,6 +148,14 @@ export type LLMStreamEvent =
   | { type: "content_block_start"; block: Omit<ImageBlock | FileBlock | AudioBlock, "attachmentId"> }
   | { type: "content_block_complete"; block: ImageBlock | FileBlock | AudioBlock; data?: string };
 
+/**
+ * Why a response is incomplete:
+ * - output_limit: hit the output limit or filled the context window (OpenAI length / Anthropic max_tokens,
+ *   model_context_window_exceeded); only the tail is missing.
+ * - content_filter: withheld by the provider (OpenAI content_filter / Anthropic refusal); any part may be missing.
+ */
+export type IncompleteReason = "output_limit" | "content_filter";
+
 // 可被子代理转发的事件（LLM 流式 + 生命周期），非递归
 export type ForwardableEvent =
   | LLMStreamEvent
@@ -160,6 +168,8 @@ export type ForwardableEvent =
         cacheCreationInputTokens?: number;
         cacheReadInputTokens?: number;
       };
+      /** Set when the provider stopped before finishing, so the content is incomplete. */
+      incompleteReason?: IncompleteReason;
       durationMs?: number;
     }
   | {

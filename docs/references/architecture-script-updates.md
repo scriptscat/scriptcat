@@ -21,6 +21,7 @@
   `checkUpdatesAvailable`、`batchUpdateListAction`、`openUpdatePageByUUID`、`installScript`，负责检查、预取、安装与缓存对账触发。
 - [`script_update_check.ts`](../../src/app/service/service_worker/script_update_check.ts)、
   [`types.ts`](../../src/app/service/service_worker/types.ts)：`ScriptUpdateCheck` 的内存缓存、本地对账、轻量记录、消息和结果类型。
+- [`pending_update_code.ts`](../../src/app/repo/pending_update_code.ts)：待更新脚本新版代码的 OPFS 存储，跨检查周期复用。
 - [`client.ts`](../../src/app/service/service_worker/client.ts)、
   [`hooks.ts`](../../src/pages/batchupdate/hooks.ts)、
   [`logic.ts`](../../src/pages/batchupdate/logic.ts)：RPC 客户端、页面交互状态、记录拼装与分组；桌面和移动视图共用该逻辑。
@@ -32,13 +33,19 @@
 - 定时检查由 `onRegularUpdateCheckAlarm` 根据更新周期与上次调度时间（`checkupdate_script_lasttime`，独立于内存结果缓存）触发 `checkScriptUpdate({ checkType: "system" })`。
   后台定时检查发现可提醒的更新后，站点切换入口可以用 `dontCheckNow: true` 打开更新页，直接使用已有结果。
   `getTargetSites` 排除已忽略对应版本、未启用或不检查更新的脚本。页面的 `?site=` 参数仅影响待更新项展示优先级，并不限制检查范围。
-- 普通 `openBatchUpdatePage` 入口优先复用已有页面，再按 `noUpdateCheck: 10 * 60 * 1000` 检查是否可以跳过重复网络检查。
+- 批量更新页全局只开一个：`openBatchUpdatePage` 优先复用已有页面，几个站点同时触发时共用同一次打开。
+  普通入口随后按 `noUpdateCheck: 10 * 60 * 1000` 检查是否可以跳过重复网络检查。
   页面上的“检查更新”则调用 `checkScriptUpdate({ checkType: "user" })`，不传上述跳过窗口。
   并发检查由 `CHECKING_UPDATE` 状态挡住并返回 `reason: "busy"`；命中跳过窗口返回 `fresh: false` 及原检查时间。
 - `_checkScriptUpdate` 根据更新周期、`checkUpdate`、检查地址及是否检查禁用脚本的配置确定资格，并记录检查开始与汇总日志；
   `checkUpdatesAvailable` 对候选脚本进行带延迟和超时的网络检查（超时中止后丢弃迟到结果），`_checkUpdateAvailable` 比较版本；
   仅当下载地址与检查地址不同且 `deriveMetaUrl(downloadUrl) === checkUpdateUrl` 时允许失败回退到下载地址；其他检查地址失败不擅自换源。
-- 发现更新后提前准备新版代码。检查地址与下载地址相同时直接复用检查取得的代码，两者不同时走下载地址。
+- 发现更新后提前准备新版代码。检查实际取自下载地址时（两个地址相同，或已回退到下载地址）直接使用检查取得的代码，否则走下载地址。
+  非静默的候选项下载后写入 `PendingUpdateCodeDAO`（OPFS，每个脚本只留一份）：后续**后台检查**得到的下载地址和元数据（含版本号）
+  都没变时直接复用，用户长期不处理或已忽略的更新不会每个周期重新下载。下载内容的版本与检查结果不一致、或不是脚本时不写入；
+  读写失败只记日志并退回下载。因此元数据不变、只改正文的重新发布，后台检查不会替换已下载的那份；
+  用户主动检查（`checkType: "user"`）总是重新下载并覆盖保存，可以拿到这类重新发布的代码。
+  每轮检查结束时清掉不再待更新的脚本的代码；检查失败的脚本保留。
   系统检查仅在静默更新配置允许、没有新增 `@connect` 且未忽略目标版本时走该批量静默更新分支；
   其余候选项准备新旧代码、相似度、元数据和站点信息，提交给 `setCacheFull`。相似度是展示用的变更提示，不是安全判定。
 - 检查结束写入记录前会重新读取候选脚本，已删除的脚本不入缓存，本地版本变化的候选只保留
@@ -51,6 +58,9 @@
 记录可以包含 `checkUpdate: true` 的候选快照、预取代码、目标元数据等，也可以只包含 UUID 和 `checkUpdate: false` 的标记。
 记录的 `checkUpdate` 是检查结果标记，不是脚本自身的更新资格配置。
 空缓存、没有待更新项和已逐一验证所有脚本均为最新并非等价状态。
+`cacheFull.summary` 记录该次批量检查纳入的脚本数和每个失败的原因（含超时未完成的），随轻量记录传给页面；
+更新成功或本地对账移除条目时保留不变。更新页据此区分「还没有检查结果」「没有可检查的脚本」「检查失败」和「均为最新」，
+不从 `list` 的长度推断。
 
 `setCacheFull` 排序、保存完整记录，并同步生成 `deliveryTexts`：轻量版去掉实际新旧代码内容，
 保留页面列表需要的信息，由 `getBatchUpdateRecordLite` 分段传输、`assembleRecord` 拼装。
@@ -73,6 +83,7 @@
 - `openUpdatePageByUUID` 优先复用缓存的 `newCode`，缺失时按当前脚本地址在打开详情的操作中拉取代码。调用方区分
   `opened`（已打开安装页）、`silent`（已静默更新）和 `failed`，不能将“已打开”当作安装成功。
 - `useBatchUpdate` 负责共享页面状态。更新队列逐条发出 RPC，以按 UUID 返回的结果推进进度，不使用全局广播代表本页面的安装结果。
+  用户主动检查的完成提示要求记录的 `checktime` 已变化：检查中途出错时同样会广播结束，但没有新结果，由 RPC 回执提示失败。
   `onScriptUpdateCheck` 只通知全局检查状态及记录变化；更新操作进行中延后常规记录刷新，避免覆盖行级反馈。
   遇到记录失效时，现有页面对剩余队列自动重新检查一次，再按新记录调整队列；再次失效则中断并保留已完成结果。
 
@@ -134,8 +145,8 @@ Service Worker 负责真实检查、预取、完整缓存、适用性校验与�
 - `cacheFull` 以整批记录为单位，未实现逐脚本新鲜度和覆盖范围跟踪；`refreshPending` 目前调用全量
   `checkScriptUpdate({ checkType: "user" })`，没有检查这次调用的返回状态就读取记录。
   `loadRecord` 也会把缺失列表转为空数组。不能据此断言单条失效必须全量重查，或认为重查后的空列表一定代表脚本已是最新。
-- `checkUpdatesAvailable` 预置 `false` 并用 `Promise.allSettled` 隔离失败，`_checkScriptUpdate` 仅处理发现更新的结果，
-  预取代码失败可能得到空字符串。推算的检查地址回退到下载地址后，预取阶段仍可能再次请求该下载地址。
+- `summary.failures` 只有原因、没有对应脚本，页面无法只重查失败项；失败也不影响 `refreshPending` 的判断，
+  重查失败的待办仍会被当成不再需要更新而出队。预取代码失败可能得到空字符串。
   `checkUpdate: false`、缺失候选或记录的长度不能证明某个脚本已成功检查或是最新。
 - `reconcileInstalledScript` 仅覆盖经由 `installScript` 完成的本地安装对账（未涵盖删除、启停、排序或更新来源变更）；
   现有检查提交与 `UPDATE` 预检主要对比本地版本，详情入口按 UUID 取缓存代码。不能把它们当成已完整覆盖来源变更、

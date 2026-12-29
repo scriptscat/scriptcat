@@ -9,8 +9,8 @@ model in [`architecture.md`](../architecture.md)):
 | --- | --- |
 | CRUD, permissions, routing, chrome API calls | **Service Worker** — `chrome://extensions` → ScriptCat → *Inspect views: service worker* |
 | Script not injecting / GM bridge to page | **Content** + **Inject** — the **target page**'s DevTools console |
-| Background / scheduled script, DOM-needing GM APIs | **Offscreen** — `dist/ext/src/offscreen.html` context |
-| Cron scheduling, `with`-sandboxed execution | **Sandbox** — `dist/ext/src/sandbox.html` context |
+| DOM-needing GM APIs, background-script hosting | **Offscreen** — `dist/ext/src/offscreen.html` context |
+| Background / scheduled script output, cron scheduling | **Sandbox** — `dist/ext/src/sandbox.html` context |
 
 **Firefox note.** Firefox MV3 has no separate Offscreen document — there is no `offscreen.html` to inspect.
 `EventPageOffscreenManager` runs offscreen-equivalent logic (background/scheduled-script DOM work) inside the
@@ -20,12 +20,9 @@ still a separate execution boundary on both browsers. See
 for the full picture.
 
 In a scratch script, capture the page console (`page.on("console", …)`), take screenshots
-(`await page.screenshot({ path: "e2e/scratch/<scenario>/screenshots/…png" })`), and write any manual notes to
-`e2e/scratch/<scenario>/`. Playwright's own failure artifacts land in `test-results/` for both
-[`playwright.config.ts`](../../playwright.config.ts) and
-[`playwright.scratch.config.ts`](../../playwright.scratch.config.ts), and every run wipes that directory,
-which is why your evidence belongs in the scenario directory instead. The local default keeps Playwright video recording
-off; CI records retried failures only.
+(`await page.screenshot({ path: "e2e/scratch/<scenario>/shots/…png" })`), and write any manual notes to
+`e2e/scratch/<scenario>/`. Playwright wipes `test-results/` on every run, so
+keep your evidence in the scenario directory.
 
 ## Key extension URLs
 
@@ -39,10 +36,6 @@ Key extension URLs (replace `<id>` with `extensionId`):
 | Install flow | `chrome-extension://<id>/src/install.html?url=<encoded userscript url>` |
 
 ## Common gotchas
-
-The `E2E_RECORD_VIDEO_DIR` → `recordVideo` wiring lives in the **shared** `e2e/fixtures.ts` only. A Step 3 scratch that copies
-gm-api.spec's inline two-phase fixture does **not** read `E2E_RECORD_VIDEO_DIR` — either add
-`recordVideo: { dir }` to your own `launchPersistentContext(...)`, or rely on screenshots + logs as evidence.
 
 **Don't try to click the rendered popup button.** A standalone popup page resolves *its own* tab as the
 active one (`getCurrentTab()` → `chrome.tabs.query({ active: true, lastFocusedWindow: true })` in

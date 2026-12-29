@@ -55,3 +55,69 @@ describe("日志数据 Hook useLogger 自动刷新", () => {
     expect(fetchLogs).toHaveBeenCalledTimes(3);
   });
 });
+
+describe("日志数据 Hook useLogger 刷新时保留已有内容", () => {
+  const list = (id: number) => [{ id }] as never;
+  const mount = async () => {
+    fetchLogs.mockResolvedValueOnce(list(1));
+    const hook = renderHook(() => useLogger(), { wrapper: MemoryRouter });
+    expect(hook.result.current.loading).toBe(true);
+    await act(async () => {});
+    expect(hook.result.current.loading).toBe(false);
+    return hook;
+  };
+  const deferred = () => {
+    let resolve!: (v: never) => void;
+    let reject!: (e: Error) => void;
+    fetchLogs.mockReturnValueOnce(new Promise<never>((res, rej) => ((resolve = res), (reject = rej))));
+    return { resolve, reject };
+  };
+
+  it("自动刷新期间不回到首次加载态，旧日志保留到新结果返回", async () => {
+    const { result } = await mount();
+    const next = deferred();
+    act(() => result.current.setRefreshInterval("5s"));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)));
+
+    expect(result.current.loading).toBe(false);
+    expect(result.current.refreshing).toBe(true);
+    expect(result.current.logs).toEqual([{ id: 1 }]);
+
+    await act(async () => next.resolve(list(2)));
+    expect(result.current.refreshing).toBe(false);
+    expect(result.current.logs).toEqual([{ id: 2 }]);
+  });
+
+  it("固定时间范围下手动刷新同样保留旧日志", async () => {
+    const { result } = await mount();
+    act(() => result.current.setIsNow(false));
+    const next = deferred();
+    act(() => result.current.reload());
+    expect(result.current.loading).toBe(false);
+    expect(result.current.refreshing).toBe(true);
+    await act(async () => next.resolve(list(2)));
+    expect(result.current.logs).toEqual([{ id: 2 }]);
+  });
+
+  it("用户改选时间范围仍走加载态，不把旧范围的日志当成新范围的结果", async () => {
+    const { result } = await mount();
+    const next = deferred();
+    act(() => result.current.setRange({ start: 0, end: 1 }));
+    expect(result.current.loading).toBe(true);
+    await act(async () => next.resolve(list(3)));
+    expect(result.current.loading).toBe(false);
+    expect(result.current.logs).toEqual([{ id: 3 }]);
+  });
+
+  it("较早的刷新晚返回时不覆盖较新的结果", async () => {
+    const { result } = await mount();
+    const older = deferred();
+    act(() => result.current.reload());
+    const newer = deferred();
+    act(() => result.current.setRange({ start: 0, end: 1 }));
+    await act(async () => newer.resolve(list(3)));
+    await act(async () => older.resolve(list(2)));
+    expect(result.current.logs).toEqual([{ id: 3 }]);
+    expect(result.current.refreshing).toBe(false);
+  });
+});

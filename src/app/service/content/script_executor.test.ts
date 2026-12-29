@@ -86,7 +86,7 @@ describe("ScriptExecutor", () => {
     beforeEach(() => {
       run = vi.fn();
       vi.stubGlobal("run", run);
-      executor = new ScriptExecutor({} as Message);
+      executor = new ScriptExecutor({} as Message, "raw");
     });
 
     it("读取没有存过的值时，得不到页面在 Object.prototype 上定义的同名属性", () => {
@@ -116,7 +116,7 @@ describe("ScriptExecutor", () => {
       });
       const target = makeScript({ value: { saved: "script" } });
       const createScript = vi.fn(() => ({ exec() {} }) as unknown as ExecScript);
-      const executor = new firefox.ScriptExecutor({} as Message);
+      const executor = new firefox.ScriptExecutor({} as Message, "raw");
       executor.register(target.flag, createScript, envInfo);
       executor.startScripts([target], envInfo);
 
@@ -215,6 +215,21 @@ describe("ScriptExecutor", () => {
       expect(run.mock.calls[0][0].GM_info.userLanguage).toBe("ja-JP");
     });
 
+    it.each(["raw", "dom"] as const)("普通脚本和早期脚本的 sandboxMode 都是执行器给定的 %s", (mode) => {
+      const { inject } = openPage();
+      const executor = new ScriptExecutor({} as Message, mode);
+      const other = { ...early, uuid: "early", flag: "early-flag" };
+      executor.listenScripts(bridgeKey, envInfo, "ready");
+      inject(compilePreInjectScript(other, "run(arguments[0].GM_info)", registration));
+      const [[earlyInfo]] = run.mock.calls;
+      expect(earlyInfo.sandboxMode).toBe(mode);
+
+      executor.startScripts([other, script], { ...envInfo, userLanguage: "ja-JP" });
+      inject(compileInjectScript(script, "run(arguments[0].GM_info)", registration));
+      expect(earlyInfo).toMatchObject({ sandboxMode: mode, userLanguage: "ja-JP" });
+      expect(run.mock.calls[1][0].sandboxMode).toBe(mode);
+    });
+
     it("早期脚本按正则规则再次匹配当前网址，不符合时略过", () => {
       const { inject } = openPage({ location: { href: "https://example.com/private" } });
       executor.listenScripts(bridgeKey, envInfo, "ready");
@@ -311,7 +326,7 @@ describe("ScriptExecutor", () => {
         },
       });
 
-      const executor = new ScriptExecutor({} as Message);
+      const executor = new ScriptExecutor({} as Message, "raw");
       executor.execScriptEntry(
         script,
         runLocally(() => undefined),
@@ -344,7 +359,7 @@ describe("ScriptExecutor", () => {
         },
       });
 
-      const executor = new ScriptExecutor({} as Message);
+      const executor = new ScriptExecutor({} as Message, "raw");
       executor.execScriptEntry(
         script,
         runLocally(() => undefined),
@@ -359,7 +374,7 @@ describe("ScriptExecutor", () => {
   it("脚本代码到达前收到的值更新会写进它的初始值", () => {
     vi.stubGlobal("run", vi.fn());
     const { inject } = openPage();
-    const executor = new ScriptExecutor({} as Message);
+    const executor = new ScriptExecutor({} as Message, "raw");
     const script = makeScript({ uuid: "pending", value: { k: "old", removed: 1 } });
     executor.listenScripts(bridgeKey, envInfo, "ready");
     executor.startScripts([script], envInfo);

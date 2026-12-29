@@ -240,7 +240,9 @@ export interface UseInstallData {
   lastSync?: string;
   toggleWatch: () => void | Promise<void>;
   install: (opts?: InstallOptions) => Promise<void>;
-  close: (opts?: { noMoreUpdates?: boolean }) => void;
+  close: (opts?: { noMoreUpdates?: boolean }) => Promise<void>;
+  /** 「关闭且不再检查更新」未能保存的原因；此时页面不离开 */
+  closeError?: string;
   rejectExternalAccess: () => Promise<void>;
   installSkill: () => Promise<void>;
   cancelSkill: () => void;
@@ -255,6 +257,7 @@ export function useInstallData(): UseInstallData {
   const { t } = useTranslation(["install", "common"]);
   const [state, setState] = useState<InstallState>({ status: "loading" });
   const [outcome, setOutcome] = useState<InstallOutcome>({ phase: "idle" });
+  const [closeError, setCloseError] = useState<string>();
   const [enabled, setEnabledState] = useState(false);
   const [localFile, setLocalFile] = useState(false);
   const [watching, setWatching] = useState(false);
@@ -520,10 +523,17 @@ export function useInstallData(): UseInstallData {
     }
   }, []);
 
-  const close = useCallback((opts?: { noMoreUpdates?: boolean }) => {
-    const info = infoRef.current;
-    if (opts?.noMoreUpdates && info && !info.userSubscribe) {
-      void scriptClient.setCheckUpdateUrl(info.uuid, false);
+  const close = useCallback(async (opts?: { noMoreUpdates?: boolean }) => {
+    const action = actionRef.current;
+    if (opts?.noMoreUpdates && action && !infoRef.current?.userSubscribe) {
+      setCloseError(undefined);
+      try {
+        // 必须用已安装脚本的 uuid：从网页链接打开时 info.uuid 只是本页的临时编号，写它不会命中任何脚本
+        await scriptClient.setCheckUpdateUrl((action as Script).uuid, false);
+      } catch (e) {
+        setCloseError((e as Error)?.message || String(e));
+        return;
+      }
     }
     leaveInstallPage();
   }, []);
@@ -648,6 +658,7 @@ export function useInstallData(): UseInstallData {
     toggleWatch,
     install,
     close,
+    closeError,
     rejectExternalAccess,
     installSkill,
     cancelSkill,

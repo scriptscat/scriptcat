@@ -27,6 +27,7 @@
   "allow_action": "Cho phép",
   "deny_action": "Từ chối",
   "ignore_action": "Bỏ qua",
+  "ignore_action_countdown": "Bỏ qua (tự động sau {{second}} giây)",
   "cancel_action": "Hủy",
   "loading_confirm": "Đang tải yêu cầu cấp quyền…",
   "cookie_warning_title": "Quyền có độ nhạy cảm cao",
