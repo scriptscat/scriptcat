@@ -11,26 +11,31 @@ type TNode<T> = {
 
 // 队列（栈）结构，包含头部和尾部节点
 type TStack<T> = {
+  key: string;
   head: TNode<T> | null;
   tail: TNode<T> | null;
+  retained: boolean; // 是否在 retainedStacks 中
 };
 
 // 全局存储不同 key 对应的任务队列
 const stacks = {} as Record<string, TStack<any>>;
 
-// 很多 key 每次请求都不同，留着会一直累积。只在新增 key 时成批移除空闲的队列，反复使用的 key 不必每次重建
-const SWEEP_INTERVAL = 100;
-let createdSinceSweep = 0;
+// 很多 key 每次请求都不同，全部留着会一直累积；用完即删则会使反复使用的 key 每次重建。
+// 因此只留下固定数量，用环形缓冲记录：队列变空时放入，挤出最早的一个。每次只看一个，不需要扫描
+const RETAINED_STACKS = 256;
+const retainedStacks: (TStack<any> | undefined)[] = new Array(RETAINED_STACKS);
+let retainedIndex = 0;
 
-const createStack = (key: string): TStack<any> => {
-  createdSinceSweep += 1;
-  if (createdSinceSweep >= SWEEP_INTERVAL) {
-    createdSinceSweep = 0;
-    for (const k of Object.keys(stacks)) {
-      if (!stacks[k].tail) delete stacks[k];
-    }
+const retainStack = (stack: TStack<any>) => {
+  const oldest = retainedStacks[retainedIndex];
+  retainedStacks[retainedIndex] = stack;
+  retainedIndex = (retainedIndex + 1) % RETAINED_STACKS;
+  stack.retained = true;
+  if (oldest) {
+    oldest.retained = false;
+    // 仍有任务的不能删除，否则同 key 的后续任务会与它并发；它变空时会再次放入
+    if (!oldest.tail) delete stacks[oldest.key];
   }
-  return (stacks[key] = { head: null, tail: null });
 };
 
 /**
@@ -60,6 +65,7 @@ const startAsync = async <T>(stack: TStack<T>) => {
 
   // 当队列为空时，重置 tail
   stack.tail = null;
+  if (!stack.retained) retainStack(stack);
 };
 
 /**
@@ -69,7 +75,7 @@ const startAsync = async <T>(stack: TStack<T>) => {
 export const stackAsyncTask = <T>(key: string, task: TStackFn<T>): Promise<T> => {
   return new Promise((resolve, reject) => {
     // 获取或初始化对应 key 的队列
-    const stack: TStack<T> = stacks[key] || createStack(key);
+    const stack: TStack<T> = (stacks[key] ||= { key, head: null, tail: null, retained: false });
     const newNode: TNode<T> = { task, resolve, reject, next: null };
 
     // 入队逻辑
