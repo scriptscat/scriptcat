@@ -211,16 +211,21 @@ Use `.github/pull_request_template.md` as the starting point. It is intentionall
 
 **Choose one base before branching.** `main` tracks stable and is the default PR base. The active beta branch
 (`release/vX.Y`) can be ahead of stable. Maintainers merge `main` into beta during development and merge beta
-back into `main` only when that version ships as stable. The active beta is the newest `release/vX.Y` that still
-has commits not in `main`; if there is none, use `main`.
+back into `main` only when that version ships as stable. The newest `release/vX.Y` ahead of `main` is a
+candidate. Confirm the active beta against upstream releases or maintainer guidance. If there is no active
+beta, use `main`.
 
-- **Routine fixes affecting stable** go to `main` only, even when both branches are affected. Do not
-  open a second PR for the same fix. If beta's implementation differs, run
-  `git merge-tree --write-tree origin/<beta> HEAD` on the committed fix before claiming a conflict, and look only
-  at the files the fix touches. A clean merge does not prove the behavior is right, so run the affected tests on
-  the merged result too. Describe any adaptation beta needs in the original PR.
+- **Routine fixes affecting stable** go to `main` only, even when both branches are affected. Describe any
+  adaptation beta needs in the original PR. Do not open a second PR for the same fix.
 - **Beta-only bugs** and **changes with broad impact** go to the active beta branch only. For example, a
   change to how GM values are stored needs beta validation first even if it fixes a bug in stable.
+
+When a `main` fix touches code that differs in beta, fetch the upstream refs and enough history to find
+the merge bases. Compare `git merge-tree --write-tree <beta> <base>` with `git merge-tree --write-tree <beta> HEAD`
+using the same beta tip and the committed fix. Use `git merge-base <upstream-main> HEAD` for `<base>` so
+pre-existing conflicts aren't attributed to the fix. `merge-tree` leaves the checkout unchanged. If the
+merge is clean, merge the fix into a detached worktree at `<beta>` and run the affected tests there.
+If conflicts block testing, report what remains unverified.
 
 **Branch synchronization is a separate task.** Unless explicitly asked to sync, do not include a branch
 merge in the fix or open a sync PR. If a problem arises only when combining the branches, report the trigger,
