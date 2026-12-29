@@ -1311,22 +1311,29 @@ export class RuntimeService {
   async updateSites() {
     if (this.sitesLoaded.size === 0 || this.updateSitesBusy) return;
     this.updateSitesBusy = true;
-    const list = [...this.sitesLoaded];
-    this.sitesLoaded.clear();
-    const currentSites = (await this.localStorageDAO.getValue<ScriptSite>("sites")) || ({} as ScriptSite);
-    const sets: Partial<Record<string, Set<string>>> = {};
-    for (const str of list) {
-      const [uuid, domain] = str.split("|");
-      const s = sets[uuid] || (sets[uuid] = new Set([] as string[]));
-      s.add(domain);
+    try {
+      const list = [...this.sitesLoaded];
+      this.sitesLoaded.clear();
+      const currentSites = (await this.localStorageDAO.getValue<ScriptSite>("sites")) || ({} as ScriptSite);
+      const sets: Partial<Record<string, Set<string>>> = {};
+      for (const str of list) {
+        const [uuid, domain] = str.split("|");
+        const s = sets[uuid] || (sets[uuid] = new Set([] as string[]));
+        s.add(domain);
+      }
+      let changed = false;
+      for (const uuid in sets) {
+        const previous = currentSites[uuid] || ([] as string[]);
+        const arr = [...new Set([...sets[uuid]!, ...previous])].slice(0, 50);
+        if (arr.length === previous.length && arr.every((domain, i) => domain === previous[i])) continue;
+        currentSites[uuid] = arr;
+        changed = true;
+      }
+      // 重复打开同一网站时记录不变；整份记录包含所有脚本，写入须完整序列化后交给浏览器
+      if (changed) await this.localStorageDAO.saveValue("sites", currentSites);
+    } finally {
+      this.updateSitesBusy = false;
     }
-    for (const uuid in sets) {
-      const s = new Set([...sets[uuid]!, ...(currentSites[uuid] || ([] as string[]))]);
-      const arr = (currentSites[uuid] = [...s]);
-      if (arr.length > 50) arr.length = 50;
-    }
-    await this.localStorageDAO.saveValue("sites", currentSites);
-    this.updateSitesBusy = false;
     if (this.sitesLoaded.size > 0) {
       Promise.resolve().then(() => this.updateSites());
     }

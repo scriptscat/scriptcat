@@ -34,6 +34,56 @@ import { startRegistrationId } from "./utils";
 
 initTestEnv();
 
+describe("RuntimeService - updateSites 脚本运行过的网站", () => {
+  const setup = () => {
+    const localStorageDAO = new LocalStorageDAO();
+    const group = { use: vi.fn().mockReturnThis() } as unknown as Group;
+    const mq = { group: vi.fn().mockReturnValue(group) } as unknown as IMessageQueue;
+    const runtime = new RuntimeService(
+      {} as SystemConfig,
+      group,
+      {} as ServiceWorkerMessageSend,
+      mq,
+      {} as ValueService,
+      {} as ScriptService,
+      {} as ResourceService,
+      {} as ScriptDAO,
+      localStorageDAO
+    );
+    const visit = (domain: string) => {
+      runtime.sitesLoaded.add(`script|${domain}`);
+      return runtime.updateSites();
+    };
+    return { localStorageDAO, visit };
+  };
+
+  it("最近运行的网站排在最前，最多保留 50 个；记录没有变化时不写入", async () => {
+    const { localStorageDAO, visit } = setup();
+    for (let i = 0; i < 51; i++) await visit(`site${i}.test`);
+    const save = vi.spyOn(localStorageDAO, "saveValue");
+
+    await visit("site50.test");
+    expect(save).not.toHaveBeenCalled();
+
+    await visit("site10.test");
+    expect(save).toHaveBeenCalledOnce();
+    const sites = await localStorageDAO.getValue<Record<string, string[]>>("sites");
+    expect(sites!.script).toHaveLength(50);
+    expect(sites!.script.slice(0, 3)).toEqual(["site10.test", "site50.test", "site49.test"]);
+  });
+
+  it("一次写入失败后仍会继续记录", async () => {
+    const { localStorageDAO, visit } = setup();
+    vi.spyOn(localStorageDAO, "saveValue").mockRejectedValueOnce(new Error("quota"));
+
+    await expect(visit("failed.test")).rejects.toThrow("quota");
+    await visit("next.test");
+
+    const sites = await localStorageDAO.getValue<Record<string, string[]>>("sites");
+    expect(sites!.script[0]).toBe("next.test");
+  });
+});
+
 describe.concurrent("RuntimeService - getPageScriptMatchingResultByUrl 脚本匹配", () => {
   let runtime: RuntimeService;
   let mockSystemConfig: {
