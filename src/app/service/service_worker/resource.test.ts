@@ -15,6 +15,8 @@ initTestEnv();
 const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
+const originalFileReader = globalThis.FileReader;
+
 // 创建文本 blob 和二进制 blob 的辅助函数
 function textBlob(content: string, contentType = "text/plain") {
   return new Blob([content], { type: contentType });
@@ -219,11 +221,15 @@ describe("ResourceService - createResourceByUrlFetch", () => {
       return { ...resource, link: {}, hash: { ...resource.hash, sha512 } };
     };
 
+    const update = (uuid: string, oldResource: Resource) =>
+      service.updateResource(uuid, parseUrlSRI(url), "require", oldResource);
+
     it("内容没变时不写回存储，仍返回读取到的内容", async () => {
+      await service.resourceDAO.save(stored("a"));
       vi.spyOn(service, "createResourceByUrlFetch").mockResolvedValue(fetched("old", "a"));
       const save = vi.spyOn(service.resourceDAO, "save");
 
-      const res = await service.updateResource("user", parseUrlSRI(url), "require", stored("a"));
+      const res = await update("user", stored("a"));
 
       expect(res).toMatchObject({ content: "old", base64: "", hash: { sha512: "a" }, link: { user: true } });
       expect(save).not.toHaveBeenCalled();
@@ -234,12 +240,69 @@ describe("ResourceService - createResourceByUrlFetch", () => {
       ["脚本尚未登记引用", "other", stored("a"), fetched("old", "a")],
       ["旧记录仍带有 base64 副本", "user", { ...stored("a"), base64: btoa("old") }, fetched("old", "a")],
     ])("%s时写入存储", async (_label, uuid, oldResource, resource) => {
+      await service.resourceDAO.save(oldResource);
       vi.spyOn(service, "createResourceByUrlFetch").mockResolvedValue(resource);
       const save = vi.spyOn(service.resourceDAO, "save");
 
-      await service.updateResource(uuid, parseUrlSRI(url), "require", oldResource);
+      await update(uuid, oldResource);
 
       expect(save).toHaveBeenCalledOnce();
+    });
+
+    // 读取文件期间其它操作可能改动同一条记录。返回值会用于列出大小，随后按存储中的记录分块下载，两者必须一致
+    it.each([
+      ["改成等长的其它内容", () => service.resourceDAO.save({ ...stored("b"), content: "xyz" })],
+      ["删除", () => service.resourceDAO.delete(url)],
+      ["移除本脚本的引用", () => service.resourceDAO.save({ ...stored("a"), link: { another: true } })],
+    ])("读取期间记录被%s时，存储与返回的内容一致", async (_label, change) => {
+      await service.resourceDAO.save(stored("a"));
+      vi.spyOn(service, "createResourceByUrlFetch").mockImplementation(async () => {
+        await change();
+        return fetched("old", "a");
+      });
+
+      const res = await update("user", stored("a"));
+
+      const saved = await service.resourceDAO.get(url);
+      expect(res).toMatchObject({ content: "old", hash: { sha512: "a" } });
+      expect(saved).toMatchObject({ content: "old", hash: { sha512: "a" }, link: { user: true } });
+    });
+
+    it("读取期间其它脚本登记的引用不会丢失", async () => {
+      await service.resourceDAO.save(stored("a"));
+      vi.spyOn(service, "createResourceByUrlFetch").mockImplementation(async () => {
+        await service.resourceDAO.save({ ...stored("a"), link: { user: true, another: true } });
+        return fetched("old", "a");
+      });
+
+      const res = await update("user", stored("a"));
+
+      expect(res?.link).toEqual({ user: true, another: true });
+      expect((await service.resourceDAO.get(url))?.link).toEqual({ user: true, another: true });
+    });
+
+    it("去除 base64 副本失败时仍返回读取到的资源", async () => {
+      await service.resourceDAO.save(stored("a"));
+      vi.spyOn(service, "createResourceByUrlFetch").mockResolvedValue(fetched("old", "a"));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.stubGlobal(
+        "FileReader",
+        class {
+          result = null;
+          onloadend?: () => void;
+          readAsDataURL() {
+            queueMicrotask(() => this.onloadend?.());
+          }
+        }
+      );
+
+      try {
+        expect(await update("user", stored("a"))).toMatchObject({ content: "old", hash: { sha512: "a" } });
+        expect(warn).toHaveBeenCalledOnce();
+      } finally {
+        vi.stubGlobal("FileReader", originalFileReader);
+        warn.mockRestore();
+      }
     });
   });
 

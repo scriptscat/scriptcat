@@ -250,20 +250,25 @@ export class ResourceService {
     return this.withResourceLock(async () => {
       const current = await this.resourceDAO.get(resource.url);
       resource.link = { ...current?.link, [uuid]: true };
+      if (current && this.isLocalFileUnchanged(uuid, current, resource)) return current;
       return this.resourceDAO.save(resource);
     });
   }
 
-  // file:// 每次载入页面都会重新读取，内容没变时不必写回整份资源。
-  // 远程资源仍要写入：updatetime 决定何时再次下载。旧版本留下的 base64 副本也要借写入去掉
-  private isLocalFileUnchanged(uuid: string, u: TUrlSRIInfo, stored: Resource, fetched: Resource) {
+  // file:// 每次载入页面都会重新读取，存储中已是同样内容时不必写回整份资源。
+  // 只能与锁内读到的最新记录比较：读取文件期间记录可能已被改写或删除。
+  // 远程资源仍要写入：updatetime 决定何时再次下载
+  private isLocalFileUnchanged(uuid: string, stored: Resource, fetched: Resource) {
     return (
-      u.url.startsWith("file:///") &&
+      fetched.url.startsWith("file:///") &&
       !!fetched.hash.sha512 &&
       stored.hash.sha512 === fetched.hash.sha512 &&
+      !stored.hash.integrity === !fetched.hash.integrity &&
+      stored.type === fetched.type &&
       stored.contentType === fetched.contentType &&
-      !!stored.link[uuid] &&
-      !(stored.content && stored.base64)
+      stored.content === fetched.content &&
+      stored.base64 === fetched.base64 &&
+      !!stored.link[uuid]
     );
   }
 
@@ -291,10 +296,6 @@ export class ResourceService {
             hash: resource.hash,
             updatetime: resource.updatetime,
           };
-          if (this.isLocalFileUnchanged(uuid, u, oldResources, resource)) {
-            await this.dropRedundantBase64(result);
-            return result;
-          }
           await this.saveAndLink(result, uuid).catch(console.warn);
           this.logger.info("reload resource success", { url: u.url });
         }
