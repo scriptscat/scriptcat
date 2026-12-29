@@ -85,6 +85,7 @@ import {
   type IWebRequestDetails,
 } from "./mv3_utils";
 import { INTERNAL_DNR_PRIORITY } from "../dnr_rule_ids";
+import { OnDemandListeners } from "./on_demand_listeners";
 
 let generatedUniqueMarkerIDs = "";
 let generatedUniqueMarkerIDWhen = "";
@@ -358,6 +359,9 @@ export default class GMApi {
   subscribeDAO: SubscribeDAO = new SubscribeDAO();
 
   agentService?: AgentService;
+
+  // GM_xmlhttpRequest 进行期间才需要的 webRequest 监听
+  private readonly xhrListeners = new OnDemandListeners(5_000);
 
   constructor(
     private systemConfig: SystemConfig,
@@ -1040,6 +1044,9 @@ export default class GMApi {
 
     const details = request.params[0];
 
+    // 须在请求发出前注册；buildDNRRule 会等待浏览器 API，那时注册已经生效
+    const releaseListeners = this.xhrListeners.acquire();
+
     try {
       /*
         There are TM-specific parameters:
@@ -1087,6 +1094,7 @@ export default class GMApi {
         scXhrRequests.delete(markerID);
         headersReceivedMap.delete(markerID);
         headersSettled(markerID); // 处理完毕
+        releaseListeners();
       };
       let strategy: GMXhrStrategy | undefined = undefined;
       if (useFetch) {
@@ -1135,6 +1143,7 @@ export default class GMApi {
       }
     } catch (e: any) {
       headersSettled(markerID);
+      releaseListeners();
       const errorMsg = `GM_xmlhttpRequest ERROR: ${e?.message || e || "Unknown Error"}`;
       if (!isConnDisconnected) {
         msgConn.sendMessage({
@@ -1653,7 +1662,8 @@ export default class GMApi {
     const isInitiatedBySC = (details: IWebRequestDetails) => {
       return details.tabId === -1 && isRequestInitiatorOriginMatched(details, currentOrigin);
     };
-    chrome.webRequest.onBeforeRedirect.addListener(
+    this.xhrListeners.add(
+      chrome.webRequest.onBeforeRedirect,
       (details) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
@@ -1682,7 +1692,8 @@ export default class GMApi {
       respOpt.push("extraHeaders");
     }
 
-    chrome.webRequest.onErrorOccurred.addListener(
+    this.xhrListeners.add(
+      chrome.webRequest.onErrorOccurred,
       (details) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
@@ -1707,7 +1718,8 @@ export default class GMApi {
       }
     );
 
-    chrome.webRequest.onBeforeSendHeaders.addListener(
+    this.xhrListeners.add(
+      chrome.webRequest.onBeforeSendHeaders,
       (details) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
@@ -1744,7 +1756,8 @@ export default class GMApi {
 
     // 请求头发出后规则就不再需要：移除规则并放行同 URL 的后续请求，只在请求头发出的瞬间串行。
     // 跟随重定向时保留 ruleId 与规则内容（不调用 headersSettled），收到重定向时在 onHeadersReceived 中为目标 URL 重新加回
-    chrome.webRequest.onSendHeaders.addListener(
+    this.xhrListeners.add(
+      chrome.webRequest.onSendHeaders,
       (details) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
@@ -1776,7 +1789,8 @@ export default class GMApi {
       }
     );
 
-    chrome.webRequest.onHeadersReceived.addListener(
+    this.xhrListeners.add(
+      chrome.webRequest.onHeadersReceived,
       (details) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
@@ -1855,11 +1869,13 @@ export default class GMApi {
       {
         urls: ["<all_urls>"],
         types: ["xmlhttprequest"],
+        tabId: chrome.tabs.TAB_ID_NONE, // 只限于后台 service_worker / offscreen
       },
       respOpt
     );
 
-    chrome.webRequest.onResponseStarted.addListener(
+    this.xhrListeners.add(
+      chrome.webRequest.onResponseStarted,
       (details) => {
         // onResponseStarted 触发后，headers 不会再有改动
         const lastError = chrome.runtime.lastError;
@@ -1887,9 +1903,14 @@ export default class GMApi {
       {
         urls: ["<all_urls>"],
         types: ["xmlhttprequest"],
+        tabId: chrome.tabs.TAB_ID_NONE, // 只限于后台 service_worker / offscreen
       },
       respOpt
     );
+
+    // Firefox 的 filter 能按 tabId 只取后台请求，常驻注册没有代价
+    if (isFirefox()) this.xhrListeners.acquire();
+    else this.xhrListeners.clearLeftover();
   }
 
   start() {
