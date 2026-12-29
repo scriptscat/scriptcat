@@ -1491,6 +1491,63 @@ describe("ScriptService._checkScriptUpdate —— 检查期间脚本被更新", 
     expect(entryOf(service)?.checkUpdate).not.toBe(true);
   });
 
+  describe("下载期间的脚本变更", () => {
+    beforeEach(async () => {
+      await chrome.storage.local.clear();
+    });
+    afterEach(async () => {
+      await chrome.storage.local.clear();
+    });
+
+    it("下载期间删除脚本及其代码时仍保留其他更新", async () => {
+      const { service, scriptDAO, codeDAO } = buildService();
+      await saveCheckable(service, scriptDAO);
+      const script = await scriptDAO.get("u-race");
+      if (!script) throw new Error("missing test script");
+      await scriptDAO.save({ ...script, uuid: "u-stable", sort: 1 });
+      await codeDAO.save({ uuid: "u-stable", code: userscript("1.0.0") });
+      vi.spyOn(service, "checkUpdatesAvailable").mockImplementation(async () => {
+        await scriptDAO.delete("u-race");
+        await codeDAO.delete("u-race");
+        const result = {
+          updateAvailable: true as const,
+          code: userscript("2.0.0"),
+          codeUrl: URL,
+          metadata: { version: ["2.0.0"] },
+        };
+        return [result, result];
+      });
+
+      await expect(service.checkScriptUpdate({ checkType: "user" })).resolves.toMatchObject({ ok: true });
+      const entries = service["scriptUpdateCheck"].cacheFull?.list;
+      expect(entries?.find((e) => e.uuid === "u-race")).toBeUndefined();
+      expect(entries?.find((e) => e.uuid === "u-stable")?.checkUpdate).toBe(true);
+    });
+
+    it.each(["user", "system"] as const)("检查期间移除本地权限时按当前脚本显示新增权限（%s）", async (checkType) => {
+      const { service, scriptDAO, systemConfig } = buildService();
+      systemConfig.setSilenceUpdateScript(false);
+      await saveCheckable(service, scriptDAO);
+      const metadata = { name: ["竞态目标"], namespace: ["scriptcat-test"], version: ["1.0.0"], connect: ["api.test"] };
+      await scriptDAO.update("u-race", { metadata });
+      const code = userscript("2.0.0").replace("// ==/UserScript==", "// @connect api.test\n// ==/UserScript==");
+      vi.spyOn(service, "checkUpdatesAvailable").mockImplementation(async () => {
+        await scriptDAO.update("u-race", { metadata: { ...metadata, connect: [] }, ignoreVersion: "1.5.0" });
+        return [
+          {
+            updateAvailable: true as const,
+            code,
+            codeUrl: URL,
+            metadata: { version: ["2.0.0"], connect: ["api.test"] },
+          },
+        ];
+      });
+
+      await expect(service.checkScriptUpdate({ checkType })).resolves.toMatchObject({ ok: true });
+      expect(entryOf(service)).toMatchObject({ withNewConnect: true, script: { ignoreVersion: "1.5.0" } });
+    });
+  });
+
   it("部分脚本在检查期间变更时,无脚本的退化记录也不应导致缓存排序崩溃", async () => {
     const { service, scriptDAO } = buildService();
     const stableUrl = "https://example.test/stable.user.js";

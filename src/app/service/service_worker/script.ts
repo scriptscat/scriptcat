@@ -1485,7 +1485,7 @@ export class ScriptService {
       checkResults.map(async (entry, i) => {
         let oldCode: any = checkScriptsOldCode[i];
         if (typeof oldCode === "object" && typeof oldCode.code === "string") oldCode = oldCode.code;
-        const score = await getSimilarityScore(oldCode, checkScriptsNewCode[i]);
+        const score = await getSimilarityScore(oldCode ?? "", checkScriptsNewCode[i]);
         return +(Math.floor(score * 1000) / 1000);
       })
     );
@@ -1525,9 +1525,9 @@ export class ScriptService {
         newMeta: {
           ...(result.metadata || {}),
         },
-        script: script,
+        script: current,
         sites: currentSites[script.uuid] || ([] as string[]),
-        withNewConnect: entry.withNewConnect,
+        withNewConnect: !checkSilenceUpdate(current.metadata, result.metadata),
       } as TBatchUpdateRecord);
     }
 
