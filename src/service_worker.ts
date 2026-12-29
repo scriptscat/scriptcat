@@ -21,8 +21,6 @@ function registerMigrationApi(server: Server) {
 
 const OFFSCREEN_DOCUMENT_PATH = "src/offscreen.html";
 
-let creating: Promise<void> | null | boolean = null;
-
 async function hasDocument() {
   const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH);
   const existingContexts = await chrome.runtime.getContexts({
@@ -38,35 +36,18 @@ async function setupOffscreenDocument() {
     console.error("Your browser does not support chrome.offscreen.createDocument");
     return;
   }
-  //if we do not have a document, we are already setup and can skip
+  // 仅由 ServiceWorkerMessageSend 调用，并发请求已在那里合并为一次，不会重复创建
   if (!(await hasDocument())) {
-    // create offscreen document
-    if (!creating) {
-      const promise = chrome.offscreen
-        .createDocument({
-          url: OFFSCREEN_DOCUMENT_PATH,
-          reasons: [
-            chrome.offscreen.Reason.BLOBS,
-            chrome.offscreen.Reason.CLIPBOARD,
-            chrome.offscreen.Reason.DOM_SCRAPING,
-            chrome.offscreen.Reason.LOCAL_STORAGE,
-          ],
-          justification: "offscreen page",
-        })
-        .then(() => {
-          if (creating !== promise) {
-            console.log("setupOffscreenDocument() calling is invalid.");
-            return;
-          }
-          creating = true; // chrome.offscreen.createDocument 只执行一次
-        })
-        .catch((error) => {
-          creating = null; // 创建失败后允许重新创建
-          throw error;
-        });
-      creating = promise;
-    }
-    await creating;
+    await chrome.offscreen.createDocument({
+      url: OFFSCREEN_DOCUMENT_PATH,
+      reasons: [
+        chrome.offscreen.Reason.BLOBS,
+        chrome.offscreen.Reason.CLIPBOARD,
+        chrome.offscreen.Reason.DOM_SCRAPING,
+        chrome.offscreen.Reason.LOCAL_STORAGE,
+      ],
+      justification: "offscreen page",
+    });
   }
 }
 
