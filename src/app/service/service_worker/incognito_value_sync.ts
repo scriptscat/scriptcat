@@ -1,6 +1,6 @@
 import LoggerCore from "@App/app/logger/core";
 import Logger from "@App/app/logger/logger";
-import { encodeRValue } from "@App/pkg/utils/message_value";
+import { encodeRValue, R_UNDEFINED } from "@App/pkg/utils/message_value";
 import type { ValueUpdateDataEncoded, ValueUpdateDataREntry, ValueUpdateSender } from "../content/types";
 import type { ValueService } from "./value";
 import type { ValueUpdateDelivery } from "./value_delivery";
@@ -39,6 +39,8 @@ export class IncognitoValueSync {
   private readonly pending = new Map<string, ChangedValues>();
   // 本 SW 写过的 key。值按 storageName 整包保存，另一方可能用不含这些写入的旧数据把它们盖掉
   private readonly ownKeys = new Map<string, Set<string>>();
+  // 写过的 key 曾被挤出缓存、之后又从存储读回的 storageName：读回的可能已是被盖掉后的值，不能当作页面持有的旧值
+  private readonly rereadNames = new Set<string>();
   // 本 SW 写入前重新读取存储时发现已变化、还没推给页面的 key。改动它们的一方随后会发来通知，届时一并推送
   private readonly refreshedKeys = new Map<string, Set<string>>();
 
@@ -51,6 +53,9 @@ export class IncognitoValueSync {
     if (!this.isSplit()) return;
     this.value.valueDAO.sharedWithPeer = () => this.isEnabled();
     this.value.valueDAO.onRefreshed = this.onRefreshed;
+    this.value.valueDAO.onCacheMiss = (storageName) => {
+      if (this.ownKeys.has(storageName)) this.rereadNames.add(storageName);
+    };
     // 必须同步注册，SW 才能被另一方的通知唤醒；查出未允许隐身模式后再移除，避免每次存储变化都投递到 SW
     chrome.storage.local.onChanged.addListener(this.onStorageChanged);
     this.isEnabled().then((enabled) => {
@@ -129,13 +134,15 @@ export class IncognitoValueSync {
   ) {
     // 不知道旧值时无从判断写过的 key 有没有被盖掉，全部推送。
     // 通知里的 key 不论缓存是否变化都推送：SW 刚被唤醒时缓存已是新值，而页面还是旧值，由页面自行忽略没有变化的
+    const previous = this.rereadNames.delete(storageName) ? undefined : before;
     const overwritten = [...(this.ownKeys.get(storageName) ?? [])].filter(
-      (key) => !before || !isSameValue(before[key], after[key])
+      (key) => !previous || !isSameValue(previous[key], after[key])
     );
     const refreshed = this.refreshedKeys.get(storageName) ?? [];
     this.refreshedKeys.delete(storageName);
+    // resync 时页面以自己持有的值为旧值，这里不带旧值，免得消息体积翻倍
     const entries = [...new Set([...keys, ...refreshed, ...overwritten])].map(
-      (key): ValueUpdateDataREntry => [key, encodeRValue(after[key]), encodeRValue((before ?? after)[key])]
+      (key): ValueUpdateDataREntry => [key, encodeRValue(after[key]), R_UNDEFINED]
     );
     return this.delivery.push({ uuid, storageName, entries, sender, valueUpdated: true, resync: true });
   }

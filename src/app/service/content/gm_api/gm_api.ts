@@ -80,6 +80,26 @@ const settleValueWrite = (id: string) => {
   write.resolve();
 };
 
+const isSameParsed = (a: any, b: any): boolean => {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => Object.hasOwn(b, key) && isSameParsed(a[key], b[key]));
+};
+
+/** 按 JSON 能表示的内容比较。chrome.storage 会重新排列对象的键，因此键序不同仍视为相同 */
+const isSameJSON = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  const jsonA = JSON.stringify(a);
+  const jsonB = JSON.stringify(b);
+  if (jsonA === jsonB) return true;
+  // 仅键序不同时长度必然相等，其余情况不必解析
+  if (!jsonA || !jsonB || jsonA.length !== jsonB.length) return false;
+  return isSameParsed(JSON.parse(jsonA), JSON.parse(jsonB));
+};
+
 const execEnvInit = (execEnv: GMApi) => {
   if (!execEnv.contentEnvKey) {
     execEnv.contentEnvKey = randomMessageFlag(); // 不重复识别字串。用于区分 mainframe subframe 等执行环境
@@ -247,7 +267,7 @@ class GM_Base implements IGM_Base {
           const key = entry[0];
           const value = decodeRValue(entry[1]);
           const oldValue = resync ? valueStore[key] : decodeRValue(entry[2]);
-          if (resync && JSON.stringify(oldValue) === JSON.stringify(value)) continue;
+          if (resync && isSameJSON(oldValue, value)) continue;
           // 触发,并更新值
           this.writeValue(key, value);
           this.notifyValueChange(key, oldValue, value, remote, sender.tabId);
@@ -268,7 +288,7 @@ class GM_Base implements IGM_Base {
     for (const key of keys) {
       const oldValue = valueStore[key];
       const newValue = value[key];
-      if (oldValue === newValue || JSON.stringify(oldValue) === JSON.stringify(newValue)) continue;
+      if (isSameJSON(oldValue, newValue)) continue;
       this.writeValue(key, newValue);
       this.notifyValueChange(key, oldValue, newValue, true);
     }

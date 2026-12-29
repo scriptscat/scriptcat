@@ -477,6 +477,8 @@ function dataUriResource(): Resource {
 
 describe("ResourceService - resource list and chunks", () => {
   let service: ResourceService;
+  const listScript = (resources: Record<string, string>) =>
+    normalScript("old-script", { resource: Object.entries(resources).map(([name, url]) => `${name} ${url}`) });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -485,11 +487,9 @@ describe("ResourceService - resource list and chunks", () => {
 
   it("returns paged resource metadata without transferring content or base64", async () => {
     const resource = { ...resourceModel("https://example.com/data.txt", "text"), content: "你好", base64: "" };
-    vi.spyOn(service, "getScriptResourceValue").mockResolvedValue({
-      alias: resource,
-    });
+    await service.resourceDAO.save(resource);
 
-    const page = await service.getScriptResourcePage(normalScript("script-page", {}), 0, 1);
+    const page = await service.getScriptResourcePage(listScript({ alias: resource.url }), 0, 1);
 
     expect(page).toEqual({
       items: [
@@ -526,11 +526,12 @@ describe("ResourceService - resource list and chunks", () => {
   });
 
   it("measures data-URI byteSize without decoding the full resource", async () => {
-    vi.spyOn(service, "getScriptResourceValue").mockResolvedValue({ logo: dataUriResource() });
+    const logo = dataUriResource();
+    await service.resourceDAO.save(logo);
     const decode = vi.spyOn(globalThis, "atob");
 
     try {
-      const page = await service.getScriptResourcePage(normalScript("script-binary", {}), 0, 1);
+      const page = await service.getScriptResourcePage(listScript({ logo: logo.url }), 0, 1);
 
       expect(page.items[0]).toMatchObject({ key: "logo", contentType: "image/png", byteSize: 10 });
       expect(decode).not.toHaveBeenCalled();
@@ -575,8 +576,8 @@ describe("ResourceService - resource list and chunks", () => {
   it("keeps advancing nextOffset until the last page", async () => {
     const first = { ...resourceModel("https://example.com/a.txt", "a"), base64: "" };
     const second = { ...resourceModel("https://example.com/b.txt", "b"), base64: "" };
-    vi.spyOn(service, "getScriptResourceValue").mockResolvedValue({ a: first, b: second });
-    const script = normalScript("script-pages", {});
+    await Promise.all([first, second].map((resource) => service.resourceDAO.save(resource)));
+    const script = listScript({ a: first.url, b: second.url });
 
     const page0 = await service.getScriptResourcePage(script, 0, 1);
     const page1 = await service.getScriptResourcePage(script, page0.nextOffset!, 1);
@@ -587,8 +588,70 @@ describe("ResourceService - resource list and chunks", () => {
     expect(page1.items.map((item) => item.url)).toEqual([second.url]);
   });
 
+  // 完整性校验失败时执行的是一段警告代码，不能拿它当作资源的大小，否则预览与下载会因大小不符而报错（#1920）
+  it("完整性校验失败的资源，列表大小与分块下载的大小一致", async () => {
+    const url = "https://example.com/sri.js";
+    await service.resourceDAO.save({ ...resourceModel(url, "abc"), base64: "" });
+    const script = normalScript("old-script", { require: [`${url}#md5=0123456789abcdef0123456789abcdef`] });
+
+    const [{ require }, page] = await Promise.all([
+      service.getScriptResourceValueByType(script),
+      service.getScriptResourcePage(script),
+    ]);
+    const chunk = await service.getResourceChunk({ uuid: "old-script", url, offset: 0, length: 100 });
+
+    expect(Object.values(require)[0].content).toContain("SRI error");
+    expect(page.items.map(({ byteSize }) => byteSize)).toEqual([3]);
+    expect(chunk).toMatchObject({ total: 3, base64: btoa("abc") });
+  });
+
+  it("类型取自当前脚本的声明，不受共用同一 URL 的其他脚本影响", async () => {
+    const url = "https://example.com/shared-type.js";
+    await service.resourceDAO.save({ ...resourceModel(url, "a"), type: "resource" });
+
+    const page = await service.getScriptResourcePage(normalScript("old-script", { require: [url] }));
+
+    expect(page.items.map(({ type }) => type)).toEqual(["require"]);
+  });
+
+  it("每页只读取本页的资源，读取完成的先后不影响顺序", async () => {
+    const urls = Array.from({ length: 5 }, (_, i) => `https://example.com/order-${i}.js`);
+    await Promise.all(urls.map((url) => service.resourceDAO.save({ ...resourceModel(url, url), type: "require" })));
+    const read = service.resourceDAO.get.bind(service.resourceDAO);
+    let calls = 0;
+    const get = vi.spyOn(service.resourceDAO, "get").mockImplementation(async (url) => {
+      // 越晚发起的读取越早完成
+      await new Promise((resolve) => setTimeout(resolve, 20 - 3 * calls++));
+      return read(url);
+    });
+    const script = normalScript("old-script", { require: urls });
+
+    const first = await service.getScriptResourcePage(script, 0, 3);
+    expect(first.items.map(({ url }) => url)).toEqual(urls.slice(0, 3));
+    expect(get).toHaveBeenCalledTimes(3);
+    const second = await service.getScriptResourcePage(script, first.nextOffset, 3);
+    expect(second.items.map(({ url }) => url)).toEqual(urls.slice(3));
+    expect(get).toHaveBeenCalledTimes(5);
+
+    calls = 0;
+    const [required] = await service.getResourceByTypes(script, ["require"]);
+    expect(Object.keys(required)).toEqual(urls);
+  });
+
+  it("下载失败的资源不列出，也不影响之后的分页", async () => {
+    const [failed, ok] = ["https://example.com/list-failed.js", "https://example.com/list-ok.js"];
+    await service.resourceDAO.save({ ...resourceModel(failed, ""), contentType: "", base64: "" });
+    await service.resourceDAO.save(resourceModel(ok, "ok"));
+    const script = normalScript("old-script", { require: [failed, ok] });
+
+    const first = await service.getScriptResourcePage(script, 0, 1);
+    expect(first).toMatchObject({ items: [], nextOffset: 1 });
+    expect((await service.getScriptResourcePage(script, first.nextOffset, 1)).items.map(({ url }) => url)).toEqual([
+      ok,
+    ]);
+  });
+
   it("accepts the exact page-size limit and rejects a larger one", async () => {
-    vi.spyOn(service, "getScriptResourceValue").mockResolvedValue({});
     const script = normalScript("script-limit", {});
 
     await expect(service.getScriptResourcePage(script, 0, RESOURCE_LIST_PAGE_SIZE)).resolves.toMatchObject({
@@ -765,27 +828,29 @@ describe("ResourceService - base64 存储", () => {
     return [...atob(chunk.base64)].map((char) => char.charCodeAt(0));
   };
 
-  it.each(["require", "require-css"] as const)("@%s 的 UTF-8 文本只保存 content，仍能还原出原始字节", async (type) => {
-    const text = "/* 你好 😀 */";
-    const saved = await download(type, textBlob(text), "text/plain; charset=utf-8");
+  it.each(["require", "require-css", "resource"] as const)(
+    "@%s 的 UTF-8 文本只保存 content，仍能还原出原始字节",
+    async (type) => {
+      const text = "/* 你好 😀 */";
+      const saved = await download(type, textBlob(text), "text/plain; charset=utf-8");
 
-    expect(saved.content).toBe(text);
-    expect(saved.base64).toBe("");
-    expect(await readBytes()).toEqual([...new TextEncoder().encode(text)]);
+      expect(saved.content).toBe(text);
+      expect(saved.base64).toBe("");
+      expect(await readBytes()).toEqual([...new TextEncoder().encode(text)]);
+    }
+  );
+
+  it("@resource 带 BOM 的文本还原不出原始字节，保留 base64", async () => {
+    const bytes = [0xef, 0xbb, 0xbf, 0x68, 0x69];
+    const saved = await download("resource", binaryBlob(bytes), "text/plain");
+
+    expect(saved.content).toBe("hi");
+    expect(await readBytes()).toEqual(bytes);
   });
 
-  it("@resource 的文本与图片都保留 base64", async () => {
-    expect((await download("resource", textBlob("hello"), "text/plain")).base64).toContain("base64,aGVsbG8=");
-
-    const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d];
-    const image = await download("resource", binaryBlob(png), "image/png");
-    expect(image.content).toBe("");
-    expect(await readBytes()).toEqual(png);
-  });
-
-  it("@require 指向二进制内容时保留 base64", async () => {
+  it.each(["require", "resource"] as const)("@%s 指向二进制内容时保留 base64", async (type) => {
     const bytes = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d];
-    const saved = await download("require", binaryBlob(bytes), "image/png");
+    const saved = await download(type, binaryBlob(bytes), "image/png");
 
     expect(saved.content).toBe("");
     expect(await readBytes()).toEqual(bytes);
@@ -800,33 +865,31 @@ describe("ResourceService - base64 存储", () => {
     expect(await readBytes()).toEqual(gbk);
   });
 
-  it("同一 URL 已被 @resource 使用时，@require 刷新后仍保留 base64", async () => {
-    await download("resource", textBlob("v1"), "text/plain");
-    const saved = await download("require", textBlob("v2"), "text/plain");
+  // 资源按 URL 共用，保存的内容不能取决于哪种声明先下载（#1920）
+  it.each([
+    ["require", "resource"],
+    ["resource", "require"],
+  ] as const)("同一 URL 先后以 @%s、@%s 使用，保存结果相同", async (first, second) => {
+    await download(first, textBlob("v1"), "text/plain");
+    const saved = await download(second, textBlob("v2"), "text/plain");
 
-    expect(saved.content).toBe("v2");
-    expect(saved.base64).toContain("base64,djI=");
+    expect(saved).toMatchObject({ content: "v2", base64: "" });
+    expect(await readBytes()).toEqual([...new TextEncoder().encode("v2")]);
   });
 
-  it("同一 URL 先被 @require 保存，之后以 @resource 下载时补回 base64", async () => {
-    expect((await download("require", textBlob("v1"), "text/plain")).base64).toBe("");
-    const saved = await download("resource", textBlob("v1"), "text/plain");
+  it.each(["require", "resource"] as const)("从备份导入 @%s 时不保存重复的 base64", async (type) => {
+    const target = `https://example.com/backup-${type}`;
+    await service.importResource(
+      "script",
+      {
+        meta: { name: "a", url: target, ts: 0, mimetype: "text/plain" },
+        source: "hello",
+        base64: "data:text/plain;base64,aGVsbG8=",
+      },
+      type
+    );
 
-    expect(saved.type).toBe("resource");
-    expect(saved.base64).toContain("base64,djE=");
-  });
-
-  it("从备份导入 @require 时不保存重复的 base64，@resource 保留", async () => {
-    const backup = (target: string) => ({
-      meta: { name: "a", url: target, ts: 0, mimetype: "text/plain" },
-      source: "hello",
-      base64: "data:text/plain;base64,aGVsbG8=",
-    });
-    await service.importResource("script", backup("https://example.com/a.js"), "require");
-    await service.importResource("script", backup("https://example.com/a.txt"), "resource");
-
-    expect(await service.resourceDAO.get("https://example.com/a.js")).toMatchObject({ content: "hello", base64: "" });
-    expect((await service.resourceDAO.get("https://example.com/a.txt"))!.base64).toContain("base64,aGVsbG8=");
+    expect(await service.resourceDAO.get(target)).toMatchObject({ content: "hello", base64: "" });
   });
 });
 
@@ -859,6 +922,28 @@ describe("ResourceService - 多个脚本共用资源", () => {
 
     expect((await service.resourceDAO.get(url))?.content).toBe("new content");
     expect(await linkOf(service, url)).toEqual({ a: true, b: true });
+  });
+
+  it("登记引用期间删除资源，删除后不会被重新写回", async () => {
+    const service = new ResourceService({} as Group, {} as IMessageQueue);
+    const url = "https://shared.example.com/delete.js";
+    await seed(service, url, { a: true });
+    const update = service.resourceDAO.update.bind(service.resourceDAO);
+    let deleting!: Promise<void>;
+    vi.spyOn(service.resourceDAO, "update").mockImplementation(async (key, value) => {
+      const set = chrome.storage.local.set.bind(chrome.storage.local) as (...args: any[]) => any;
+      vi.spyOn(chrome.storage.local, "set").mockImplementationOnce(((items: unknown, callback: () => void) => {
+        // 已读出旧记录、尚未写回时用户点了删除
+        deleting = service.deleteResource(url);
+        setTimeout(() => set(items, callback), 10);
+      }) as any);
+      return update(key, value);
+    });
+
+    await service.getResource("b", url, "require");
+    await deleting;
+
+    expect(await service.resourceDAO.get(url)).toBeUndefined();
   });
 
   it("批量删除脚本只扫描一次资源，仍被引用的资源保留", async () => {

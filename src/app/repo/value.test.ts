@@ -269,6 +269,25 @@ describe("ValueDAO", () => {
       expect((await dao.get(NAME))?.data).toEqual({ a: 1 });
     });
 
+    // 同页脚本数超过上限时，若读取一开始就占用位置，后面的条目会在用到之前逐个被挤出，命中率变为 0（#1920）
+    it("同时读取的条目数超过上限时，已缓存的条目仍能命中", async () => {
+      const names = ["n-0", "n-1", "n-2"];
+      const loadAll = () => Promise.all(names.map((name) => dao.get(name)));
+      await chrome.storage.local.set(Object.fromEntries(names.map((name) => [`value:${name}`, makeValue({ name })])));
+      await loadAll();
+      const get = vi.spyOn(chrome.storage.local, "get");
+
+      expect((await loadAll()).map((value) => value?.data.name)).toEqual(names);
+      expect(get).toHaveBeenCalledTimes(1);
+    });
+
+    it("同时读取同一个条目只访问一次存储", async () => {
+      await chrome.storage.local.set({ [HEAD]: makeValue({ a: 1 }) });
+      const get = vi.spyOn(chrome.storage.local, "get");
+      await Promise.all([dao.get(NAME), dao.get(NAME)]);
+      expect(get).toHaveBeenCalledTimes(1);
+    });
+
     it("读取未返回时发生的写入不会被旧的读取结果覆盖", async () => {
       let finishRead!: () => void;
       vi.spyOn(chrome.storage.local, "get").mockImplementationOnce(((_: string, callback: (r: unknown) => void) => {

@@ -184,10 +184,12 @@ export abstract class Repo<T> {
     return joinedKeys.map((key) => cloneItem(record[key]));
   }
 
+  /** 以存储 key 为键，不存在的条目不出现在结果里 */
   public async getRecord(keys: string[]): Promise<Partial<Record<string, T>>> {
     const joinedKeys = keys.map((key) => this.joinKey(key));
     const record = await this.readRecord(joinedKeys);
-    return Object.fromEntries(joinedKeys.map((key) => [key, cloneItem(record[key])]));
+    const existing = joinedKeys.filter((key) => record[key] !== undefined);
+    return Object.fromEntries(existing.map((key) => [key, cloneItem(record[key])]));
   }
 
   /** 未开启整类缓存时每次都要列出全部 key 并读取该类型的所有数据，不要用在高频路径上 */

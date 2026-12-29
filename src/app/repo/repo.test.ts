@@ -174,6 +174,12 @@ describe("Repo", () => {
       expect(record["test:1"]).toEqual(item1);
       expect(record["test:2"]).toEqual(item2);
     });
+
+    it("结果只包含存在的 key", async () => {
+      await repo.save("1", { id: "1", name: "项1", value: 1 });
+
+      expect(Object.keys(await repo.getRecord(["1", "missing"]))).toEqual(["test:1"]);
+    });
   });
 
   describe("find", () => {
