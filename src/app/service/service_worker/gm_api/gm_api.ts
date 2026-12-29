@@ -1032,8 +1032,11 @@ export default class GMApi {
     }
 
     let isConnDisconnected = false;
+    let onPageClosed: (() => void) | undefined;
+    // 只在这里登记：准备请求期间页面可能已关闭，对已断开的连接再登记会抛出错误
     msgConn.onDisconnect(() => {
       isConnDisconnected = true;
+      onPageClosed?.();
     });
 
     // 关联自己生成的请求id与chrome.webRequest的请求id
@@ -1045,6 +1048,33 @@ export default class GMApi {
     const details = request.params[0];
 
     let releaseListeners: (() => void) | undefined;
+
+    const loadendCleanUp = () => {
+      redirectedUrls.delete(markerID);
+      nwErrorResults.delete(markerID);
+      nwErrorResultPromises.delete(markerID);
+      const reqId = scXhrRequests.get(markerID);
+      if (reqId) scXhrRequests.delete(reqId);
+      scXhrRequests.delete(markerID);
+      headersReceivedMap.delete(markerID);
+      headersSettled(markerID); // 处理完毕
+      releaseListeners?.();
+    };
+
+    // 请求没有自己的结束事件时，由这里收尾并通知脚本。
+    // 必须成对发送：脚本端收到 onerror 后会等 onloadend 才结束 Promise，其后的 code: -1 不再处理
+    const failRequest = (error: string) => {
+      loadendCleanUp();
+      if (isConnDisconnected) return;
+      const data = {
+        status: resultParam.statusCode,
+        responseHeaders: resultParam.responseHeaders,
+        error,
+        readyState: 4, // ERROR. DONE.
+      };
+      msgConn.sendMessage({ action: "onerror", data });
+      msgConn.sendMessage({ action: "onloadend", data });
+    };
 
     try {
       // 须在请求发出前注册；buildDNRRule 会等待浏览器 API，那时注册已经生效
@@ -1087,17 +1117,6 @@ export default class GMApi {
 
         useFetch = isFetch || !!redirect || anonymous || isBufferStream;
       }
-      const loadendCleanUp = () => {
-        redirectedUrls.delete(markerID);
-        nwErrorResults.delete(markerID);
-        nwErrorResultPromises.delete(markerID);
-        const reqId = scXhrRequests.get(markerID);
-        if (reqId) scXhrRequests.delete(reqId);
-        scXhrRequests.delete(markerID);
-        headersReceivedMap.delete(markerID);
-        headersSettled(markerID); // 处理完毕
-        releaseListeners?.();
-      };
       let strategy: GMXhrStrategy | undefined = undefined;
       if (useFetch) {
         strategy = new GMXhrFetchStrategy(details, resultParam);
@@ -1113,6 +1132,18 @@ export default class GMApi {
       } else {
         // 再发送到offscreen, 处理请求
         const offscreenCon = await connect(this.msgSender, "offscreen/gmApi/xmlHttpRequest", details);
+        let isFinished = false; // 已收到 onloadend 或页面已关闭，之后的断开属于正常
+        // 关闭连接。断开后 offscreen 的 onloadend 不会再传回来，在这里收尾，否则同 URL 的后续请求会一直等它的 gate 占位
+        // 建立连接前页面已关闭时不会执行：请求照常发出，由 onloadend 收尾
+        onPageClosed = () => {
+          isFinished = true;
+          loadendCleanUp();
+          offscreenCon.disconnect(true);
+        };
+        // offscreen 先断开时不会再有 onloadend，不能等到页面关闭才收尾
+        offscreenCon.onDisconnect(() => {
+          if (!isFinished) failRequest("GM_xmlhttpRequest ERROR: offscreen disconnected");
+        });
         offscreenCon.onMessage((msg) => {
           // 发送到content
           let data = msg.data;
@@ -1131,33 +1162,17 @@ export default class GMApi {
             data: data,
           } as TMessageCommAction;
           if (msg.action === "onloadend") {
+            isFinished = true;
             loadendCleanUp();
           }
           if (!isConnDisconnected) {
             msgConn.sendMessage(msg);
           }
         });
-        // 关闭连接。断开后 offscreen 的 onloadend 不会再传回来，在这里收尾，否则同 URL 的后续请求会一直等它的 gate 占位
-        msgConn.onDisconnect(() => {
-          loadendCleanUp();
-          offscreenCon.disconnect(true);
-        });
       }
     } catch (e: any) {
-      headersSettled(markerID);
-      releaseListeners?.();
       const errorMsg = `GM_xmlhttpRequest ERROR: ${e?.message || e || "Unknown Error"}`;
-      if (!isConnDisconnected) {
-        msgConn.sendMessage({
-          action: "onerror",
-          data: {
-            status: resultParam.statusCode,
-            responseHeaders: resultParam.responseHeaders,
-            error: errorMsg,
-            readyState: 4, // ERROR. DONE.
-          },
-        });
-      }
+      failRequest(errorMsg);
       throw new Error(errorMsg);
     }
   }
