@@ -221,23 +221,33 @@ describe("ResourceService - createResourceByUrlFetch", () => {
       return { ...resource, link: {}, hash: { ...resource.hash, sha512 } };
     };
 
+    const withHash = (hash: object) => ({ ...stored("a"), hash: { ...stored("a").hash, ...hash } }) as Resource;
+
+    const withIntegrity = (resource: Resource): Resource => {
+      const { md5, sha1, sha256, sha384, sha512 } = resource.hash;
+      return { ...resource, hash: { ...resource.hash, integrity: { md5, sha1, sha256, sha384, sha512 } } };
+    };
+
     const update = (uuid: string, oldResource: Resource) =>
       service.updateResource(uuid, parseUrlSRI(url), "require", oldResource);
 
-    it("内容没变时不写回存储，仍返回读取到的内容", async () => {
+    it("内容没变时不写回存储，返回的记录与存储一致", async () => {
       await service.resourceDAO.save(stored("a"));
       vi.spyOn(service, "createResourceByUrlFetch").mockResolvedValue(fetched("old", "a"));
       const save = vi.spyOn(service.resourceDAO, "save");
 
       const res = await update("user", stored("a"));
 
-      expect(res).toMatchObject({ content: "old", base64: "", hash: { sha512: "a" }, link: { user: true } });
+      expect(res).toEqual(await service.resourceDAO.get(url));
+      expect(res).toMatchObject({ content: "old", updatetime: 1000 });
       expect(save).not.toHaveBeenCalled();
     });
 
     it.each([
       ["内容改变", "user", stored("a"), fetched("new", "b")],
       ["脚本尚未登记引用", "other", stored("a"), fetched("old", "a")],
+      ["旧记录的校验值不完整", "user", withHash({ md5: "" }), fetched("old", "a")],
+      ["旧记录的 SRI 校验值不完整", "user", withHash({ integrity: {} }), withIntegrity(fetched("old", "a"))],
       ["旧记录仍带有 base64 副本", "user", { ...stored("a"), base64: btoa("old") }, fetched("old", "a")],
     ])("%s时写入存储", async (_label, uuid, oldResource, resource) => {
       await service.resourceDAO.save(oldResource);
