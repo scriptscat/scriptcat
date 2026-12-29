@@ -53,29 +53,28 @@ export class IncognitoValueSync {
     if (!this.isSplit()) return;
     this.value.valueDAO.sharedWithPeer = () => this.isEnabled();
     this.value.valueDAO.onRefreshed = this.onRefreshed;
+    this.value.onCommitted = this.onCommitted;
     this.value.valueDAO.onCacheMiss = (storageName) => {
       if (this.ownKeys.has(storageName)) this.rereadNames.add(storageName);
     };
     // 必须同步注册，SW 才能被另一方的通知唤醒；查出未允许隐身模式后再移除，避免每次存储变化都投递到 SW
     chrome.storage.local.onChanged.addListener(this.onStorageChanged);
     this.isEnabled().then((enabled) => {
-      if (!enabled) chrome.storage.local.onChanged.removeListener(this.onStorageChanged);
+      if (enabled) return;
+      chrome.storage.local.onChanged.removeListener(this.onStorageChanged);
+      this.value.onCommitted = () => {};
     });
   }
 
   /** 本 SW 写入并推送给自己的页面之后，通知另一个 SW */
   async announce({ uuid, storageName, entries, sender, valueUpdated }: ValueUpdateDataEncoded) {
     if (!valueUpdated || !(await this.isEnabled())) return;
-    const keys = entries.map(([key]) => key);
-    const ownKeys = this.ownKeys.get(storageName) ?? new Set();
-    keys.forEach((key) => ownKeys.add(key));
-    this.ownKeys.set(storageName, ownKeys);
     const relay: Relay = {
       id: crypto.randomUUID(),
       incognito: chrome.extension.inIncognitoContext,
       uuid,
       storageName,
-      keys,
+      keys: entries.map(([key]) => key),
       // 不带 frameId / documentId：另一个 SW 连不到发起写入的页面
       sender: { runFlag: sender.runFlag, tabId: sender.tabId },
     };
@@ -95,6 +94,13 @@ export class IncognitoValueSync {
     this.enabled ??= this.isSplit() ? chrome.extension.isAllowedIncognitoAccess() : Promise.resolve(false);
     return this.enabled;
   }
+
+  // 不能等推给页面之后再登记：SW 刚启动时推送要等投递表恢复，期间收到的通知会漏掉刚写过、又被另一方盖掉的 key
+  private readonly onCommitted = (storageName: string, keys: Iterable<string>) => {
+    const ownKeys = this.ownKeys.get(storageName) ?? new Set();
+    for (const key of keys) ownKeys.add(key);
+    this.ownKeys.set(storageName, ownKeys);
+  };
 
   private readonly onRefreshed = (
     storageName: string,

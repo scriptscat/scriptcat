@@ -122,8 +122,10 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
   checks the stored count before a write and old shards are removed after a delay. A missing or unsharded record is
   re-read instead, because writing it replaces everything. Re-reading replaces the cached values that
   `IncognitoValueSync` compares against, so `open` reports the old and new values through `onRefreshed`. This narrows
-  the race but is not a lock: a write that stalls between that check and its `set` can still overwrite the other
-  worker's changes, and if it stalls past the cleanup delay it can leave the header pointing at removed shards.
+  the race but is not a lock: when the shard count is unchanged, the write starts from cached shards, so it can restore
+  old values of other keys in the same shard; a write that stalls between that check and its `set` can still overwrite
+  the other worker's changes, and if it stalls past the cleanup delay it can leave the header pointing at removed
+  shards.
 
 ### Adding an entity
 

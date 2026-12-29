@@ -5,10 +5,11 @@ import { MockMessage } from "@Packages/message/mock_message";
 import { MessageQueue } from "@Packages/message/message_queue";
 import { Server } from "@Packages/message/server";
 import EventEmitter from "eventemitter3";
-import { encodeRValue, R_UNDEFINED } from "@App/pkg/utils/message_value";
+import { decodeRValue, encodeRValue, R_UNDEFINED } from "@App/pkg/utils/message_value";
 import { deferred } from "@App/pkg/utils/utils";
 import type { ValueUpdateDataEncoded } from "../content/types";
 import { IncognitoValueSync } from "./incognito_value_sync";
+import { ValueDAO } from "@App/app/repo/value";
 import { ValueService } from "./value";
 
 initTestEnv();
@@ -40,6 +41,13 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
   // 等该 storageName 的队列处理完已排入的任务
   const settled = () =>
     value.deliverCurrentValue({ uuid: "u", metadata: { storagename: [storageName] } } as any, async () => {});
+  // 本 SW 的写入：与 RuntimeService 一样，先推给自己的页面，再通知另一个 SW
+  const write = (data: Record<string, unknown>) =>
+    value.setValues({
+      uuid: "u",
+      keyValuePairs: Object.entries(data).map(([key, v]) => [key, encodeRValue(v)]),
+      isReplace: false,
+    });
   const update = (): ValueUpdateDataEncoded => ({
     id: "id-1",
     uuid: "u",
@@ -64,6 +72,8 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
     push = vi.fn(async (_data: ValueUpdateDataEncoded) => {});
     sync = new IncognitoValueSync(value, { push });
     sync.init();
+    vi.spyOn(value.scriptDAO, "get").mockResolvedValue({ uuid: "u", metadata: { storagename: [storageName] } } as any);
+    vi.spyOn(value, "pushValueUpdate").mockImplementation(async (_script, data) => sync.announce(data));
   });
 
   afterEach(async () => {
@@ -111,11 +121,7 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
   // 值按 storageName 整包保存：两边同时写不同的 key，后写入的一方会把另一方刚写的 key 盖回旧值
   it("本 SW 写过的 key 被另一个 SW 整包盖掉时，页面对齐到存储；内容相同仅键序不同的 key 不算变化", async () => {
     const mine = { mine: "mine-new", added: 1, obj: { b: 1, a: [{ d: 1, c: 2 }] } };
-    await save(mine);
-    await sync.announce({
-      ...update(),
-      entries: Object.entries(mine).map(([key, v]) => [key, encodeRValue(v), R_UNDEFINED]),
-    });
+    await write(mine);
 
     await peerWrite({ mine: "mine-old", obj: { a: [{ c: 2, d: 1 }], b: 1 }, theirs: 1 }, ["theirs"]);
 
@@ -129,19 +135,15 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
 
   // 写入前会重新读取存储并换掉缓存：排队中的写入先于通知执行时，收到通知后已比较不出哪些 key 被盖掉
   it("本 SW 的改动被盖掉后又写入了别的 key，再收到通知时页面仍对齐到存储", async () => {
-    vi.spyOn(value.scriptDAO, "get").mockResolvedValue({ uuid: "u", metadata: { storagename: [storageName] } } as any);
-    vi.spyOn(value, "pushValueUpdate").mockImplementation(async (_script, data) => sync.announce(data));
-    const write = (key: string, v: unknown) =>
-      value.setValues({ uuid: "u", keyValuePairs: [[key, encodeRValue(v)]], isReplace: false });
     const overwritten = { removed: "old", theirs: 1 };
     await save({ removed: "old" });
-    await write("mine", 1);
-    await write("removed", undefined);
+    await write({ mine: 1 });
+    await write({ removed: undefined });
 
     await chrome.storage.local.set({
       [`value:${storageName}`]: { uuid: "u", storageName, data: overwritten, createtime: 1, updatetime: 2 },
     });
-    await write("next", 1);
+    await write({ next: 1 });
     await peerWrite({ ...overwritten, next: 1 }, ["theirs"]);
 
     await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
@@ -161,8 +163,7 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
 
   // 缓存只保留最近用到的 storageName：旧值已被挤出时无从比较，要把写过的 key 都交给页面自行对齐
   it("本 SW 的旧值已不在缓存时，写过的 key 仍会推送", async () => {
-    await save({ mine: "mine-new" });
-    await sync.announce({ ...update(), entries: [["mine", encodeRValue("mine-new"), R_UNDEFINED]] });
+    await write({ mine: "mine-new" });
     for (let i = 0; i < 100; i++) await value.valueDAO.get(`${storageName}-${i}`);
 
     await peerWrite({ mine: "mine-old", theirs: 1 }, ["theirs"]);
@@ -176,8 +177,7 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
 
   // 挤出后又被页面载入重新读回：缓存里已是被盖掉之后的值，与存储相同，但早先打开的页面仍是旧值（#1920）
   it("旧值被挤出缓存、又在通知到达前重新读入时，写过的 key 仍会推送一次", async () => {
-    await save({ mine: "mine-new" });
-    await sync.announce({ ...update(), entries: [["mine", encodeRValue("mine-new"), R_UNDEFINED]] });
+    await write({ mine: "mine-new" });
     for (let i = 0; i < 100; i++) await value.valueDAO.get(`${storageName}-${i}`);
     const overwritten = { mine: "mine-old", theirs: 1 };
     await chrome.storage.local.set({
@@ -197,6 +197,69 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
     await peerWrite({ ...overwritten, theirs: 2 }, ["theirs"]);
     await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(2));
     expect(push.mock.calls[1][0].entries.map(([key]) => key)).toEqual(["theirs"]);
+  });
+
+  // SW 刚启动时，本地写入要等投递表恢复才推给页面。期间收到的通知也要核对刚写过的 key，否则页面停在旧值
+  describe("本 SW 的写入落盘后、推给页面之前收到通知", () => {
+    const filler = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`key_${i}`, "x".repeat(1024)]));
+
+    /** 按分片取一个与 mine 同片 / 不同片的 key */
+    const keyInShard = async (same: boolean) => {
+      const stored = await chrome.storage.local.get(null);
+      const shards = Object.entries(stored)
+        .filter(([key]) => key.startsWith("valueShard:") && key.endsWith(storageName))
+        .map(([, shard]) => Object.keys(shard as object));
+      expect(shards.length).toBeGreaterThan(1);
+      return shards.find((keys) => keys.includes("mine") === same)!.find((key) => key !== "mine")!;
+    };
+
+    it.each([
+      ["未分片", "提交后", "保留", 2],
+      ["未分片", "提交前", "保留", 1],
+      ["未分片", "提交前", "被挤出后读回", 1],
+      // 片数没变时，对方沿用缓存里的旧分片，不需要读写交错也会盖掉同一片里的 key
+      ["同一分片", "提交后", "保留", 1],
+      ["同一分片", "提交前", "保留", 1],
+      ["同一分片", "提交前", "被挤出后读回", 1],
+      ["不同分片", "提交后", "保留", 2],
+      ["不同分片", "提交前", "保留", 2],
+    ] as const)("%s，另一方在本地%s读取，本地缓存%s，页面与存储一致", async (layout, peerReads, localCache, stored) => {
+      await save({ mine: 1, ...(layout === "未分片" ? {} : filler) });
+      const theirs = layout === "未分片" ? "theirs" : await keyInShard(layout === "同一分片");
+      const peer = new ValueDAO();
+      peer.enableEntryCache(32);
+      peer.sharedWithPeer = async () => true;
+      await peer.get(storageName);
+      const restored = deferred<void>();
+      vi.mocked(value.pushValueUpdate).mockImplementation(async (_script, data) => {
+        await push(data);
+        await sync.announce(data);
+      });
+      push.mockImplementation(() => restored.promise);
+
+      const early = peerReads === "提交前" ? await peer.open(storageName) : undefined;
+      await write({ mine: 2 });
+      const record = early ?? (await peer.open(storageName));
+      await peer.commit(storageName, record!, new Map([[theirs, "peer"]]));
+      if (localCache === "被挤出后读回") {
+        for (let i = 0; i < 32; i++) await value.valueDAO.get(`${storageName}-${i}`);
+        await value.valueDAO.get(storageName);
+      }
+      const relay = (id: string) => ({ id, incognito: true, uuid: "u", storageName, keys: [theirs], sender });
+      await chrome.storage.local.set({ [RELAY_KEY]: relay("first") });
+      await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(2));
+
+      const page: Record<string, unknown> = { mine: 1 };
+      push.mock.calls.forEach(([{ entries }]) => entries.forEach(([key, v]) => (page[key] = decodeRValue(v))));
+      expect((await new ValueDAO().get(storageName))?.data.mine).toBe(stored);
+      expect(page).toEqual({ mine: stored, [theirs]: "peer" });
+
+      // 已经对齐过，之后无关的通知不再重复推送
+      restored.resolve();
+      await chrome.storage.local.set({ [RELAY_KEY]: relay("second") });
+      await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(3));
+      expect(push.mock.calls[2][0].entries.map(([key]) => key)).toEqual([theirs]);
+    });
   });
 
   it("处理前连续到达的多次通知合并成一次推送", async () => {
