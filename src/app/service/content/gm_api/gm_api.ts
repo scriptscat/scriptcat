@@ -283,6 +283,11 @@ class GM_Base implements IGM_Base {
   @GMContext.protected()
   public valueSnapshot(value: Record<string, unknown>) {
     if (!this.scriptRes || !this.valueChangeListener) return;
+    // 进入 bfcache 时消息通道关闭，此前写入的应答与回执都不会再来。
+    // 必须先于触发监听：监听里新发起的写入有自己的回执，不能在这里一并完成
+    pendingValueWrites.forEach(({ runFlag }, id) => {
+      if (runFlag === this.runFlag) settleValueWrite(id);
+    });
     const valueStore = this.scriptRes.value;
     const keys = new Set([...Object.keys(valueStore), ...Object.keys(value)]);
     for (const key of keys) {
@@ -292,10 +297,6 @@ class GM_Base implements IGM_Base {
       this.writeValue(key, newValue);
       this.notifyValueChange(key, oldValue, newValue, true);
     }
-    // 进入 bfcache 时消息通道关闭，此前写入的应答与回执都不会再来
-    pendingValueWrites.forEach(({ runFlag }, id) => {
-      if (runFlag === this.runFlag) settleValueWrite(id);
-    });
   }
 
   @GMContext.protected()

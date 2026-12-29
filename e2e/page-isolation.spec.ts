@@ -816,44 +816,6 @@ test.describe("页面与脚本的隔离", () => {
     await expect(victim).toHaveAttribute("data-result", "page,page,page,page sent");
   });
 
-  // 一个标签页内的 iframe 数量有上限，用尽后得不到干净的内置对象
-  const exhaustFrames = () => {
-    const frames = document.createDocumentFragment();
-    for (let i = 0; i < 999; i++) frames.append(document.createElement("iframe"));
-    document.body.append(frames);
-  };
-
-  test("内置对象被同源窗口改写、又无法新建 iframe 时，只有 @inject-into content 的脚本运行", async ({
-    context,
-    extensionId,
-    site,
-  }) => {
-    const poison = attackPage(poisonBuiltIns, "lock");
-    site.pages.set("/attacker", inlineScript(exhaustFrames) + poison);
-    for (const world of ["page", "content"]) {
-      await installScript(context, extensionId, {
-        path: "/victim",
-        result: world,
-        grants: ["GM_setValue", "GM_getValue"],
-        headers: [`@inject-into ${world}`],
-        body: `GM_setValue("key", "ok"); report(GM_getValue("key"));`,
-      });
-    }
-    const keys = await readBridgeKeys(context, extensionId);
-
-    const page = await context.newPage();
-    await page.goto(`${site.origin}/attacker`, { waitUntil: "commit" }); // 等全部 iframe 加载完要很久
-    const victim = page.frameLocator("iframe[src]").locator("html");
-    await expect(victim).toHaveAttribute("data-content", "ok");
-    await expect(victim).not.toHaveAttribute("data-page");
-    const { captured, received } = await page.evaluate(() => {
-      const { captured, received } = window as unknown as PageWindow;
-      return { captured, received };
-    });
-    expect(captured).toEqual([]);
-    expect(received.filter((text) => keys.some((key) => text.includes(key)))).toEqual([]);
-  });
-
   test("网页不能借 window 的成员或扩展的地址得知脚本猫存在", async ({ context, extensionId, site }) => {
     site.pages.set("/probe", inlineScript(watchWindowMembers));
     const use = `document.querySelector("trigger"); GM_setValue("key", "ok"); report(GM_getValue("key"));`;

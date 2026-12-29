@@ -6,6 +6,7 @@ import { MessageQueue } from "@Packages/message/message_queue";
 import { Server } from "@Packages/message/server";
 import EventEmitter from "eventemitter3";
 import { encodeRValue, R_UNDEFINED } from "@App/pkg/utils/message_value";
+import { deferred } from "@App/pkg/utils/utils";
 import type { ValueUpdateDataEncoded } from "../content/types";
 import { IncognitoValueSync } from "./incognito_value_sync";
 import { ValueService } from "./value";
@@ -36,6 +37,9 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
       [RELAY_KEY]: { id: randomUUID(), incognito, uuid: "u", storageName, keys, sender },
     });
   };
+  // 等该 storageName 的队列处理完已排入的任务
+  const settled = () =>
+    value.deliverCurrentValue({ uuid: "u", metadata: { storagename: [storageName] } } as any, async () => {});
   const update = (): ValueUpdateDataEncoded => ({
     id: "id-1",
     uuid: "u",
@@ -201,12 +205,77 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
     await Promise.all([peerWrite({ a: 1, b: 0 }, ["a"]), peerWrite({ a: 1, b: 2 }, ["b"])]);
 
     await vi.waitFor(() => expect(push).toHaveBeenCalled());
-    await value.deliverCurrentValue({ uuid: "u", metadata: { storagename: [storageName] } } as any, async () => {});
+    await settled();
     expect(push).toHaveBeenCalledTimes(1);
     expect(push.mock.calls[0][0].entries).toEqual([
       ["a", encodeRValue(1), R_UNDEFINED],
       ["b", encodeRValue(2), R_UNDEFINED],
     ]);
+  });
+
+  // 读取已取到旧数据、结果还没返回时又来了新通知：这次读到的不含新值，必须再读一次
+  it("读取存储期间到达的通知会再读一次，页面与缓存都得到最新值", async () => {
+    await save({ a: 0, b: 0 });
+    const reload = value.valueDAO.reload.bind(value.valueDAO);
+    let releaseRead!: () => void;
+    const held = new Promise<void>((resolve) => (releaseRead = resolve));
+    const reloadSpy = vi.spyOn(value.valueDAO, "reload").mockImplementationOnce(async (key) => {
+      const stored = await reload(key);
+      await held;
+      return stored;
+    });
+
+    await peerWrite({ a: 1, b: 0 }, ["a"]);
+    await vi.waitFor(() => expect(reloadSpy).toHaveBeenCalledTimes(1));
+    await vi.waitFor(async () => expect((await value.valueDAO.peek(storageName))?.data).toEqual({ a: 1, b: 0 }));
+    const notified = new Promise<void>((resolve) => {
+      const listener = (changes: Record<string, chrome.storage.StorageChange>) => {
+        if (!changes[RELAY_KEY]) return;
+        chrome.storage.local.onChanged.removeListener(listener);
+        resolve();
+      };
+      chrome.storage.local.onChanged.addListener(listener);
+    });
+    await peerWrite({ a: 1, b: 2 }, ["b"]);
+    await notified;
+    releaseRead();
+    await settled();
+
+    expect(push.mock.calls.map(([data]) => data.entries.map(([key, current]) => [key, current]))).toEqual([
+      [["a", encodeRValue(1)]],
+      [["b", encodeRValue(2)]],
+    ]);
+    expect((await value.valueDAO.get(storageName))?.data).toEqual({ a: 1, b: 2 });
+  });
+
+  it("前一次读取失败时，读取期间到达的通知仍会推送", async () => {
+    await save({ a: 0, b: 0 });
+    const started = deferred<void>();
+    const failed = deferred<undefined>();
+    vi.spyOn(value.valueDAO, "reload").mockImplementationOnce(() => {
+      started.resolve();
+      return failed.promise;
+    });
+    await peerWrite({ a: 1, b: 0 }, ["a"]);
+    await started.promise;
+
+    await peerWrite({ a: 1, b: 2 }, ["b"]);
+    failed.reject(new Error("read failed"));
+
+    await settled();
+    expect(push.mock.calls.map(([data]) => data.entries)).toEqual([[["b", encodeRValue(2), R_UNDEFINED]]]);
+  });
+
+  it("开始读取之前就失败时，不影响之后的通知", async () => {
+    await save({ a: 0, b: 0 });
+    vi.spyOn(value.valueDAO, "peek").mockRejectedValueOnce(new Error("cached read failed"));
+    await peerWrite({ a: 1, b: 0 }, ["a"]);
+    await settled();
+
+    await peerWrite({ a: 1, b: 2 }, ["b"]);
+
+    await settled();
+    expect(push.mock.calls.map(([data]) => data.entries.map(([key]) => key))).toEqual([["b"]]);
   });
 
   it("本 SW 写入后发出通知：只带 key 不带值，自己不处理自己的通知", async () => {
