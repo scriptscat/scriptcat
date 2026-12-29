@@ -5,13 +5,17 @@ import { type Group } from "@Packages/message/server";
 import { type IMessageQueue } from "@Packages/message/message_queue";
 import { type ValueService } from "./value";
 import { type ResourceService } from "./resource";
-import { type Script, type ScriptDAO } from "@App/app/repo/scripts";
+import type { SCMetadata, Script, ScriptDAO } from "@App/app/repo/scripts";
 import { checkSilenceUpdate } from "@App/pkg/utils/utils";
 import { ltever } from "@App/pkg/utils/semver";
 import type { TCheckScriptUpdateOption, TCheckUpdateFailure } from "./script";
 import { parseMetadata } from "@App/pkg/utils/script";
 
 class ScriptUpdateCheck {
+  static matchesDownload(m: SCMetadata | null, expected: SCMetadata): m is SCMetadata {
+    return !!m?.name?.[0] && !m.usersubscribe && !!m.version?.[0] && m.version[0] === expected.version?.[0];
+  }
+
   // 原地保留有效下载。静默候选新增权限时，连同全文转入待确认列表。
   static reconcile<T extends { script: Script; result: { metadata: Script["metadata"] }; withNewConnect: boolean }>(
     entries: T[],
@@ -24,11 +28,13 @@ class ScriptUpdateCheck {
       const code = codes[i];
       if (!code) continue;
       const metadata = parseMetadata(code);
-      if (!metadata?.name?.[0] || metadata.version?.[0] !== entry.result.metadata.version?.[0]) {
+      if (!this.matchesDownload(metadata, entry.result.metadata)) {
         failures.push({ kind: "invalid", message: "downloaded script does not match update metadata" });
         continue;
       }
-      entry.result = { ...entry.result, metadata };
+      const codeUrl = entry.script.downloadUrl || entry.script.checkUpdateUrl;
+      const result = { ...entry.result, code, codeUrl, metadata };
+      entry.result = result;
       entry.withNewConnect = !checkSilenceUpdate(entry.script.metadata, metadata);
       if (pending && entry.withNewConnect) {
         pending[0].push(entry);
