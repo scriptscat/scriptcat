@@ -28,11 +28,11 @@ export class OnDemandListeners {
     });
   }
 
-  /** 使用期间保持注册；返回释放函数，可重复调用 */
+  /** 使用期间保持注册；返回释放函数，可重复调用。任何一个注册失败时抛出，且不留下已注册的部分 */
   acquire(): () => void {
-    this.users += 1;
-    clearTimeout(this.timer);
     this.register();
+    clearTimeout(this.timer);
+    this.users += 1;
     let released = false;
     return () => {
       if (released) return;
@@ -54,8 +54,13 @@ export class OnDemandListeners {
 
   private register() {
     if (this.registered) return;
+    try {
+      for (const { add } of this.listeners) add();
+    } catch (e) {
+      this.unregister();
+      throw e;
+    }
     this.registered = true;
-    for (const { add } of this.listeners) add();
   }
 
   private unregister() {

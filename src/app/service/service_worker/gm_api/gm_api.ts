@@ -1044,10 +1044,12 @@ export default class GMApi {
 
     const details = request.params[0];
 
-    // 须在请求发出前注册；buildDNRRule 会等待浏览器 API，那时注册已经生效
-    const releaseListeners = this.xhrListeners.acquire();
+    let releaseListeners: (() => void) | undefined;
 
     try {
+      // 须在请求发出前注册；buildDNRRule 会等待浏览器 API，那时注册已经生效
+      releaseListeners = this.xhrListeners.acquire();
+
       /*
         There are TM-specific parameters:
           - cookie a cookie to be patched into the sent cookie set
@@ -1094,7 +1096,7 @@ export default class GMApi {
         scXhrRequests.delete(markerID);
         headersReceivedMap.delete(markerID);
         headersSettled(markerID); // 处理完毕
-        releaseListeners();
+        releaseListeners?.();
       };
       let strategy: GMXhrStrategy | undefined = undefined;
       if (useFetch) {
@@ -1137,13 +1139,13 @@ export default class GMApi {
         });
         // 关闭连接。断开后 offscreen 的 onloadend 不会再传回来，在这里收尾，否则同 URL 的后续请求会一直等它的 gate 占位
         msgConn.onDisconnect(() => {
-          offscreenCon.disconnect();
           loadendCleanUp();
+          offscreenCon.disconnect(true);
         });
       }
     } catch (e: any) {
       headersSettled(markerID);
-      releaseListeners();
+      releaseListeners?.();
       const errorMsg = `GM_xmlhttpRequest ERROR: ${e?.message || e || "Unknown Error"}`;
       if (!isConnDisconnected) {
         msgConn.sendMessage({
