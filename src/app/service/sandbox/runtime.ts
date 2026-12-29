@@ -38,7 +38,9 @@ export class Runtime {
     retryTime: number;
   }[] = [];
 
-  private retryTimer: ReturnType<typeof setInterval> | undefined;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  private readonly retryClockStart = performance.now();
 
   // 供 GM_info.userLanguage 使用，由 SW 经 setSandboxLanguage 同步；收到之前未知，为空串
   userLanguage = "";
@@ -51,13 +53,19 @@ export class Runtime {
     this.logger = LoggerCore.getInstance().logger({ component: "sandbox" });
   }
 
-  // 重试队列,5s检查一次，队列为空时停止
-  private checkRetryList() {
-    if (!this.retryList.length) {
-      clearInterval(this.retryTimer);
+  // 重试队列,5s检查一次，队列为空时停止。检查时间点从创建时起固定，不随脚本加入的时间改变，
+  // 否则加入时已到期的脚本也要再等满 5s。不直接等到到期时间：系统休眠会使长定时器推迟
+  private scheduleRetryCheck() {
+    if (this.retryTimer !== undefined || !this.retryList.length) return;
+    const delay = 5000 - ((performance.now() - this.retryClockStart) % 5000);
+    this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
-      return;
-    }
+      this.checkRetryList();
+      this.scheduleRetryCheck();
+    }, delay);
+  }
+
+  private checkRetryList() {
     const now = Date.now();
     const retryList = [];
     for (let i = 0; i < this.retryList.length; i += 1) {
@@ -81,7 +89,7 @@ export class Runtime {
         retryTime: script.nextruntime,
       });
       this.retryList.sort((a, b) => a.retryTime - b.retryTime);
-      this.retryTimer ??= setInterval(() => this.checkRetryList(), 5000);
+      this.scheduleRetryCheck();
     }
   }
 

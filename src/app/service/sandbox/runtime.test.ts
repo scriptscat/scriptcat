@@ -258,7 +258,33 @@ describe("Runtime.execScript 被停止的旧运行迟到结束", () => {
     expect(runtime.retryList).toEqual([]);
   });
 
-  it("重试队列为空时不留定时器，到期的脚本重试后停止检查", async () => {
+  // 检查时间点从 sandbox 创建时起每 5s 一个。若改从脚本加入时计时，重试会额外推迟近 5s
+  it.each([
+    { label: "1s 后到期", joinAt: 3_900, delay: 1_000, runAt: 5_000 },
+    { label: "即将到期", joinAt: 4_900, delay: 50, runAt: 5_000 },
+    { label: "加入时已过期", joinAt: 4_900, delay: -50, runAt: 5_000 },
+    { label: "5s 后到期", joinAt: 4_900, delay: 5_000, runAt: 10_000 },
+    { label: "恰好在检查时间点到期", joinAt: 5_100, delay: 4_900, runAt: 15_000 },
+    { label: "闲置多个周期后加入", joinAt: 61_000, delay: 1_000, runAt: 65_000 },
+  ])("重试按固定的 5s 时间点检查：$label", async ({ joinAt, delay, runAt }) => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const runtime = setup({ inIncognitoContext: false });
+      const ranAt: number[] = [];
+      vi.spyOn(runtime, "execScript").mockImplementation(async () => void ranAt.push(Date.now() - start));
+
+      await vi.advanceTimersByTimeAsync(joinAt);
+      runtime.joinRetryList({ ...buildScript(undefined, SCRIPT_TYPE_CRONTAB), nextruntime: Date.now() + delay });
+      await vi.advanceTimersByTimeAsync(20_000);
+
+      expect(ranAt).toEqual([runAt]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("重试队列为空时不留定时器，最后一个脚本重试后即停止检查", async () => {
     vi.useFakeTimers();
     try {
       const runtime = setup({ inIncognitoContext: false });
@@ -271,8 +297,6 @@ describe("Runtime.execScript 被停止的旧运行迟到结束", () => {
       expect(execScript).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(5_000);
       expect(execScript).toHaveBeenCalledExactlyOnceWith(script);
-
-      await vi.advanceTimersByTimeAsync(5_000);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
