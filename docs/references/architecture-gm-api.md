@@ -93,9 +93,11 @@ consistent:
   notice naming the changed keys to `storage.local`. The other SW reloads the values inside the storage name's write
   queue, refreshes its cache and pushes the stored result to its own pages, which ignore keys that did not change. It
   also pushes keys it wrote itself that the other side overwrote; once the cached record has been evicted and read back,
-  the cache no longer shows what pages hold, so it pushes every key it wrote. Notices that arrive before a reload starts
-  share it; one that arrives during a reload triggers another, because the read in progress may predate it. Only the SWs
-  listen to `storage.local`, never the pages, so a write does not fan out to every frame.
+  the cache no longer shows what pages hold, so it pushes every key it wrote. Written keys are recorded as soon as the
+  write is stored (`ValueService.onCommitted`), before the next task in the queue: after an SW start, delivery to the
+  SW's own pages waits for the registry to be restored, and a notice may be handled in the meantime. Notices that arrive
+  before a reload starts share it; one that arrives during a reload triggers another, because the read in progress may
+  predate it. Only the SWs listen to `storage.local`, never the pages, so a write does not fan out to every frame.
 
 Within one SW, consistency is per key and last-write-wins; a script that reads, modifies and writes back can still
 overwrite a concurrent write, including in the moment between a bfcache restore and its snapshot. Known gaps:

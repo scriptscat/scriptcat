@@ -54,7 +54,8 @@ Design notes:
   `getKeys` (Chrome < 130, Firefox < 143) do that as a fallback and drop what they don't need.
 - A subclass that overrides `joinKey` can hash keys (e.g. resources keyed by URL via a UUID-v5 namespace).
 - **Uncached read-modify-write is asynchronous.** Serialize writers that share a field, as `ResourceService` does
-  for `Resource.link`.
+  for `Resource.link`. Do slow work such as hashing before taking the lock, then read the record again inside it and
+  merge into that: a record read before the lock may already be outdated, and saving it whole undoes the newer write.
 - **Storage errors reject.** `chrome.runtime.lastError` becomes a rejected promise; a failed cache load is retried on
   the next read.
 
@@ -122,8 +123,10 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
   checks the stored count before a write and old shards are removed after a delay. A missing or unsharded record is
   re-read instead, because writing it replaces everything. Re-reading replaces the cached values that
   `IncognitoValueSync` compares against, so `open` reports the old and new values through `onRefreshed`. This narrows
-  the race but is not a lock: a write that stalls between that check and its `set` can still overwrite the other
-  worker's changes, and if it stalls past the cleanup delay it can leave the header pointing at removed shards.
+  the race but is not a lock: when the shard count is unchanged, the write starts from cached shards, so it can restore
+  old values of other keys in the same shard; a write that stalls between that check and its `set` can still overwrite
+  the other worker's changes, and if it stalls past the cleanup delay it can leave the header pointing at removed
+  shards.
 
 ### Adding an entity
 

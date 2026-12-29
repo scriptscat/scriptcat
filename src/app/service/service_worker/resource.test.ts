@@ -1,6 +1,6 @@
 import { initTestEnv } from "@Tests/utils";
 import { ResourceService } from "./resource";
-import { vi, describe, it, expect, beforeEach } from "vitest";
+import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { Group } from "@Packages/message/server";
 import type { IMessageQueue } from "@Packages/message/message_queue";
 import { parseUrlSRI } from "./utils";
@@ -802,6 +802,108 @@ describe("ResourceService - importResource", () => {
     const saved = await service.resourceDAO.get(url);
     expect(saved!.content).toBe("console.log('cached')");
     expect(saved!.link.u4).toBe(true);
+  });
+
+  describe("与同一 URL 的更新交错", () => {
+    const url = "https://x/shared.txt";
+    const hash = (md5: string) => ({ md5, sha1: "", sha256: "", sha384: "", sha512: "" });
+    const backup = { meta: { name: "shared", url, ts: 1, mimetype: "text/plain" }, source: "backup", base64: "" };
+    // UTF-8 旧记录的 base64 是多余的；Latin-1 的 café 无法由 content 还原，base64 会一直保留
+    const utf8 = { content: "v1", base64: "data:text/plain;base64,djE=" };
+    const latin1 = { content: "café", base64: "data:text/plain;base64,Y2Fm6Q==" };
+    const old = { ...resourceModel(url, "v1", 20), link: { a: true }, hash: hash("v1"), createtime: 10 };
+    const latest = { content: "v2", base64: "", contentType: "text/css", hash: hash("v2") };
+
+    const updateToV2 = async (onFetch = async () => {}) => {
+      vi.spyOn(service, "createResourceByUrlFetch").mockImplementation(async () => {
+        await onFetch();
+        return {
+          ...old,
+          ...latest,
+          base64: "data:text/css;base64,djI=",
+          link: {},
+          createtime: 200,
+          updatetime: 200,
+        };
+      });
+      const u = parseUrlSRI(url);
+      await service.updateResource("a", u, "resource", await service.getResourceModel(u));
+    };
+
+    beforeEach(async () => {
+      await service.resourceDAO.delete(url);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it.each([
+      ["@resource 的 UTF-8 文本", "resource", utf8, 300, 300],
+      ["@require 的 UTF-8 文本", "require", utf8, 300, 300],
+      ["非 UTF-8 文本", "resource", latin1, 300, 300],
+      ["本机时钟早于最新记录的更新时间", "resource", utf8, 190, 200],
+    ] as const)("导入读到旧记录后更新才完成，保留更新后的内容：%s", async (_name, type, stored, now, updatetime) => {
+      await service.resourceDAO.save({ ...old, ...stored, type });
+      const get = service.resourceDAO.get.bind(service.resourceDAO);
+      vi.spyOn(service.resourceDAO, "get").mockImplementationOnce(async (key) => {
+        const stale = await get(key);
+        await updateToV2();
+        return stale;
+      });
+      vi.spyOn(Date, "now").mockReturnValue(now);
+
+      await service.importResource("b", backup, "resource");
+
+      expect(await service.resourceDAO.get(url)).toEqual({
+        ...old,
+        ...latest,
+        type,
+        link: { a: true, b: true },
+        createtime: 10,
+        updatetime,
+      });
+    });
+
+    it("更新下载期间完成导入，以更新的内容和时间为准，保留两个引用", async () => {
+      await service.resourceDAO.save({ ...old, ...utf8 });
+
+      await updateToV2(async () => {
+        await service.importResource("b", backup, "resource");
+      });
+
+      expect(await service.resourceDAO.get(url)).toMatchObject({
+        ...latest,
+        link: { a: true, b: true },
+        createtime: 10,
+        updatetime: 200,
+      });
+    });
+
+    it("导入处理备份内容期间首次下载完成，保留下载的内容", async () => {
+      vi.mocked(service.calculateHash).mockImplementationOnce(async () => {
+        await updateToV2();
+        return hash("backup");
+      });
+
+      await service.importResource("b", backup, "resource");
+
+      expect(await service.resourceDAO.get(url)).toMatchObject({ ...latest, link: { a: true, b: true } });
+    });
+
+    it("导入读到有效记录后记录被删除，改用备份内容新建", async () => {
+      await service.resourceDAO.save({ ...old, ...utf8 });
+      const get = service.resourceDAO.get.bind(service.resourceDAO);
+      vi.spyOn(service.resourceDAO, "get").mockImplementationOnce(async (key) => {
+        const stale = await get(key);
+        await service.deleteResource(key);
+        return stale;
+      });
+
+      await service.importResource("b", backup, "resource");
+
+      expect(await service.resourceDAO.get(url)).toMatchObject({ content: "backup", link: { b: true } });
+    });
   });
 });
 

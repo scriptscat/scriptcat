@@ -43,6 +43,8 @@ export class ValueService {
   trashScriptDAO: TrashScriptDAO = new TrashScriptDAO();
   private popup: PopupService | undefined;
   private runtime: RuntimeService | undefined;
+  /** 写入落盘后、处理该 storageName 的后续任务之前同步调用，keys 为本次改动的 key */
+  onCommitted: (storageName: string, keys: Iterable<string>) => void = () => {};
   // 每个 storageName 正在接收写入的批次
   private readonly openBatches = new Map<string, PendingWrite[]>();
 
@@ -151,6 +153,7 @@ export class ValueService {
       // 首次写入即使没有内容也建立记录，保留 updatetime
       if (!stored || changes.size) {
         const staleShards = await this.valueDAO.commit(storageName, record, changes);
+        this.onCommitted(storageName, changes.keys());
         if (staleShards) void this.cleanupShards(storageName, staleShards);
       }
       batch.forEach(({ resolve }, i) => resolve(results[i]));
