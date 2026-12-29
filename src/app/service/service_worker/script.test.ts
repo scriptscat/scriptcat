@@ -25,7 +25,7 @@ import { SELF_METADATA_ONLY_RUN_ON_URL } from "@App/app/repo/metadata";
 import { BatchUpdateListActionCode } from "./types";
 import { stackAsyncTask } from "@App/pkg/utils/async_queue";
 import type * as ScriptUtils from "@App/pkg/utils/script";
-import { ScriptSourceError } from "@App/pkg/utils/script";
+import { parseScriptFromCode, ScriptSourceError } from "@App/pkg/utils/script";
 import type * as Utils from "@App/pkg/utils/utils";
 
 // 打开更新详情页会真的发网络请求并开标签页；这两处替换成可断言的桩
@@ -1661,7 +1661,7 @@ describe("ScriptService._checkScriptUpdate —— 同一版本的新代码只下
   it("下载失败时不应留下记录,下一轮应重新下载", async () => {
     h.fetchScriptBody.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(userscript("2.0.0"));
 
-    await check(updateTo("2.0.0"));
+    expect(await check(updateTo("2.0.0"))).toBeUndefined();
     const second = await check(updateTo("2.0.0"));
 
     expect(h.fetchScriptBody).toHaveBeenCalledTimes(2);
@@ -1674,7 +1674,7 @@ describe("ScriptService._checkScriptUpdate —— 同一版本的新代码只下
   ])("%s时不应当作新版本保存,下一轮应重新下载", async (_name, wrongBody) => {
     h.fetchScriptBody.mockResolvedValueOnce(wrongBody).mockResolvedValueOnce(userscript("2.0.0"));
 
-    await check(updateTo("2.0.0"));
+    expect(await check(updateTo("2.0.0"))).toBeUndefined();
     const second = await check(updateTo("2.0.0"));
 
     expect(h.fetchScriptBody).toHaveBeenCalledTimes(2);
@@ -2286,12 +2286,13 @@ describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退
     expect(h.fetchScriptBody.mock.calls.map(([url]) => url)).toEqual([checkUpdateUrl]);
   });
 
-  it("直接检查下载地址时仍拒绝只有 @version 和 @name 的脚本", async () => {
+  it("检查和下载共用地址时精简元数据可用于检查，但不能直接安装", async () => {
     const { service, scriptDAO } = buildService();
     await saveTarget(scriptDAO, { checkUpdateUrl: USER_URL });
     h.fetchScriptBody.mockResolvedValue(minimalMeta);
 
-    await expect(service.checkUpdateAvailable("u-fallback")).rejects.toMatchObject({ kind: "invalid" });
+    await expect(service.checkUpdateAvailable("u-fallback")).resolves.toMatchObject({ uuid: "u-fallback" });
+    expect(() => parseScriptFromCode(minimalMeta, USER_URL)).toThrow();
   });
 
   it("meta.js 请求失败时改用安装地址检查，仅日期后缀变化也判定为有更新", async () => {
@@ -2390,6 +2391,24 @@ describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退
       expect(first.urls).toEqual([META_URL, USER_URL]);
       expect(second.urls).toEqual([META_URL, USER_URL]);
       expect(second.service["scriptUpdateCheck"].cacheFull?.list?.[0]?.newCode).toBe(newBody("fixed();"));
+    });
+
+    it.each([true, false])("按下载的全文提示新增 @connect，不能静默安装（静默更新 %s）", async (silent) => {
+      const { service, codeDAO, systemConfig } = buildService();
+      systemConfig.setSilenceUpdateScript(silent);
+      const code = userscript("2.0").replace("// ==/UserScript==", "// @connect api.example.test\n// ==/UserScript==");
+      h.fetchScriptBody.mockResolvedValueOnce(minimalMeta).mockResolvedValueOnce(code);
+
+      const checking = service.checkScriptUpdate({ checkType: "system" });
+      await vi.runAllTimersAsync();
+      await expect(checking).resolves.toMatchObject({ ok: true });
+
+      expect((await codeDAO.get("u-fallback"))?.code).toBe(userscript("1.9.4.4-2026-11-01"));
+      expect(service["scriptUpdateCheck"].cacheFull?.list?.[0]).toMatchObject({
+        newCode: code,
+        newMeta: { connect: ["api.example.test"] },
+        withNewConnect: true,
+      });
     });
 
     it("静默更新直接安装检查时取到的全文，不再下载一遍", async () => {
