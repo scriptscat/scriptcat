@@ -32,9 +32,7 @@ const createConnection = () => {
   ] as const;
 };
 
-// Chrome 会为 webRequest 的每个注册唤醒 Service Worker，任意网页的 xhr/fetch 都算在内。
-// 因此只有 GM_xmlhttpRequest 进行期间可以留有注册
-describe("GM_xmlhttpRequest 的 webRequest 监听", () => {
+describe("GM_xmlhttpRequest 的监听与收尾", () => {
   const registered = new Set<string>();
   const updateSessionRules = vi.fn();
   let respond: (response: Response) => void;
@@ -103,70 +101,18 @@ describe("GM_xmlhttpRequest 的 webRequest 监听", () => {
     };
   };
 
-  it("没有请求时不留注册", () => {
-    expect([...registered]).toEqual([]);
-  });
-
-  it("请求发出前已注册，全部结束并经过保留时间后移除", async () => {
-    const seen: number[] = [];
-    updateSessionRules.mockImplementation(async () => void seen.push(registered.size));
-
-    const first = request();
-    await first.done;
-    const respondFirst = respond;
-    expect(seen[0]).toBe(EVENTS.length);
-    const second = request();
-    await second.done;
-    await vi.advanceTimersByTimeAsync(0);
-    const respondSecond = respond;
-
-    respondFirst(new Response("a"));
-    await vi.waitFor(() => expect(first.actions).toContain("onloadend"));
-    await vi.advanceTimersByTimeAsync(60_000);
+  // 网页请求触发的事件会让后台保持运行，等待用户、模型回复等只存在内存中的操作依赖这一点
+  it("启动时注册监听，请求结束后仍保留", async () => {
     expect(registered.size).toBe(EVENTS.length);
 
-    respondSecond(new Response("b"));
-    await vi.waitFor(() => expect(second.actions).toContain("onloadend"));
-    expect(registered.size).toBe(EVENTS.length);
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(registered.size).toBe(0);
-  });
-
-  it("保留时间内有新请求时不移除", async () => {
-    const first = request();
-    await first.done;
+    const { actions, done } = request();
+    await done;
     await vi.advanceTimersByTimeAsync(0);
     respond(new Response("a"));
-    await vi.waitFor(() => expect(first.actions).toContain("onloadend"));
-    await vi.advanceTimersByTimeAsync(4_000);
-
-    await request().done;
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(actions).toContain("onloadend"));
+    await vi.advanceTimersByTimeAsync(60_000);
 
     expect(registered.size).toBe(EVENTS.length);
-  });
-
-  it("请求未能发出时也会移除", async () => {
-    updateSessionRules.mockRejectedValue(new Error("rule limit"));
-
-    await expect(request().done).rejects.toThrow("rule limit");
-    expect(registered.size).toBe(EVENTS.length);
-    await vi.advanceTimersByTimeAsync(5_000);
-
-    expect(registered.size).toBe(0);
-  });
-
-  it("监听注册失败时向脚本报告错误，不留注册", async () => {
-    chrome.webRequest.onSendHeaders.addListener = () => {
-      throw new Error("registration failed");
-    };
-
-    const { actions, errors, done } = request();
-
-    await expect(done).rejects.toThrow("registration failed");
-    expect(actions).toEqual(["onerror", "onloadend"]);
-    expect(errors[0]).toContain("registration failed");
-    expect(registered.size).toBe(0);
   });
 
   // Chrome 的一般请求由 offscreen 以原生 XHR 发出，那里的失败只能经消息传回
@@ -213,42 +159,24 @@ describe("GM_xmlhttpRequest 的 webRequest 监听", () => {
       gmApi.handlerGmXhr();
     });
 
-    it("正常结束后移除", async () => {
-      const { actions, done } = request({});
-      await done;
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(registered.size).toBe(EVENTS.length);
-
-      NativeXHR.current.onloadend?.({ type: "loadend" });
-      await vi.advanceTimersByTimeAsync(6_000);
-      expect(actions).toContain("onloadend");
-      expect(registered.size).toBe(0);
-    });
-
-    it("请求未能发出时脚本收到 onerror 与 onloadend，监听随后移除", async () => {
+    it("请求未能发出时脚本收到 onerror 与 onloadend", async () => {
       const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
       const { actions, errors, done } = request({ method: "BAD METHOD" as never });
       await done;
-      await vi.advanceTimersByTimeAsync(6_000);
+      await vi.advanceTimersByTimeAsync(100);
       consoleError.mockRestore();
 
       expect(actions).toEqual(["onerror", "onloadend"]);
       expect(errors).toEqual(["invalid method"]);
-      expect(registered.size).toBe(0);
     });
 
-    it.each([
-      ["offscreen 仍连接", () => {}],
-      ["offscreen 已先断开", () => offscreenCon.disconnect(true)],
-    ])("页面关闭时移除：%s", async (_label, before) => {
+    it("页面关闭而 offscreen 已先断开时不抛出错误", async () => {
       const { closePage, done } = request({});
       await done;
-      before();
+      offscreenCon.disconnect(true);
       await vi.advanceTimersByTimeAsync(100);
 
       expect(closePage).not.toThrow();
-      await vi.advanceTimersByTimeAsync(6_000);
-      expect(registered.size).toBe(0);
     });
 
     // 从脚本调用到 offscreen 的完整一圈：后台与脚本各自正常，合起来仍可能让脚本一直等不到结束
@@ -297,17 +225,11 @@ describe("GM_xmlhttpRequest 的 webRequest 监听", () => {
         vi.mocked(console.error).mockRestore();
       });
 
-      const failRegistration = () => {
-        chrome.webRequest.onSendHeaders.addListener = () => {
-          throw new Error("registration failed");
-        };
-      };
       const failRule = () => {
         updateSessionRules.mockRejectedValueOnce(new Error("rule limit"));
       };
 
       it.each([
-        ["监听注册失败", failRegistration, {}],
         ["请求头规则写入失败", failRule, {}],
         ["浏览器拒绝请求参数", () => {}, { method: "BAD METHOD" as never }],
       ])("%s时 Promise 被拒绝，onerror 与 onloadend 各一次", async (_label, prepare, details) => {
@@ -319,7 +241,6 @@ describe("GM_xmlhttpRequest 的 webRequest 监听", () => {
         expect(events).toEqual(["onerror", "onloadend"]);
         expect(state()).toBe("rejected");
         await vi.advanceTimersByTimeAsync(6_000);
-        expect(registered.size).toBe(0);
       });
 
       it("回调形式同样收到 onerror 与 onloadend，之后的请求正常完成", async () => {
@@ -356,7 +277,6 @@ describe("GM_xmlhttpRequest 的 webRequest 监听", () => {
         NativeXHR.current.onloadend?.({ type: "loadend" });
         await vi.advanceTimersByTimeAsync(6_000);
         expect(second.events).toEqual(["onloadend"]);
-        expect(registered.size).toBe(0);
       });
 
       it("正常完成后 offscreen 断开不会多出回调", async () => {
@@ -379,11 +299,10 @@ describe("GM_xmlhttpRequest 的 webRequest 监听", () => {
         await vi.advanceTimersByTimeAsync(6_000);
 
         expect(events).toEqual(["onabort", "onloadend"]);
-        expect(registered.size).toBe(0);
       });
 
       // 与 1.6 相同：页面在后台准备期间关闭，请求照常发出，结束时收尾
-      it("准备期间页面关闭时请求仍会发出，结束后移除监听", async () => {
+      it("准备期间页面关闭时请求仍会发出", async () => {
         let finishRule = () => {};
         updateSessionRules.mockImplementationOnce(() => new Promise<void>((resolve) => (finishRule = resolve)));
         const before = NativeXHR.current;
@@ -395,12 +314,6 @@ describe("GM_xmlhttpRequest 的 webRequest 监听", () => {
         finishRule();
         await vi.advanceTimersByTimeAsync(100);
         expect(NativeXHR.current).not.toBe(before);
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect(registered.size).toBe(EVENTS.length);
-
-        NativeXHR.current.onloadend?.({ type: "loadend" });
-        await vi.advanceTimersByTimeAsync(6_000);
-        expect(registered.size).toBe(0);
       });
     });
   });

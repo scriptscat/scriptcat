@@ -85,7 +85,6 @@ import {
   type IWebRequestDetails,
 } from "./mv3_utils";
 import { INTERNAL_DNR_PRIORITY } from "../dnr_rule_ids";
-import { OnDemandListeners } from "./on_demand_listeners";
 
 let generatedUniqueMarkerIDs = "";
 let generatedUniqueMarkerIDWhen = "";
@@ -362,9 +361,6 @@ export default class GMApi {
   subscribeDAO: SubscribeDAO = new SubscribeDAO();
 
   agentService?: AgentService;
-
-  // GM_xmlhttpRequest 进行期间才需要的 webRequest 监听
-  private readonly xhrListeners = new OnDemandListeners(5_000);
 
   constructor(
     private systemConfig: SystemConfig,
@@ -1050,8 +1046,6 @@ export default class GMApi {
 
     const details = request.params[0];
 
-    let releaseListeners: (() => void) | undefined;
-
     const loadendCleanUp = () => {
       redirectedUrls.delete(markerID);
       nwErrorResults.delete(markerID);
@@ -1061,7 +1055,6 @@ export default class GMApi {
       scXhrRequests.delete(markerID);
       headersReceivedMap.delete(markerID);
       headersSettled(markerID); // 处理完毕
-      releaseListeners?.();
     };
 
     // 请求没有自己的结束事件时，由这里收尾并通知脚本。
@@ -1080,9 +1073,6 @@ export default class GMApi {
     };
 
     try {
-      // 须在请求发出前注册；buildDNRRule 会等待浏览器 API，那时注册已经生效
-      releaseListeners = this.xhrListeners.acquire();
-
       /*
         There are TM-specific parameters:
           - cookie a cookie to be patched into the sent cookie set
@@ -1711,8 +1701,7 @@ export default class GMApi {
     const isInitiatedBySC = (details: IWebRequestDetails) => {
       return details.tabId === -1 && isRequestInitiatorOriginMatched(details, currentOrigin);
     };
-    this.xhrListeners.add(
-      chrome.webRequest.onBeforeRedirect,
+    chrome.webRequest.onBeforeRedirect.addListener(
       (details) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
@@ -1741,8 +1730,7 @@ export default class GMApi {
       respOpt.push("extraHeaders");
     }
 
-    this.xhrListeners.add(
-      chrome.webRequest.onErrorOccurred,
+    chrome.webRequest.onErrorOccurred.addListener(
       (details) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
@@ -1767,8 +1755,7 @@ export default class GMApi {
       }
     );
 
-    this.xhrListeners.add(
-      chrome.webRequest.onBeforeSendHeaders,
+    chrome.webRequest.onBeforeSendHeaders.addListener(
       (details) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
@@ -1805,8 +1792,7 @@ export default class GMApi {
 
     // 请求头发出后规则就不再需要：移除规则并放行同 URL 的后续请求，只在请求头发出的瞬间串行。
     // 跟随重定向时保留 ruleId 与规则内容（不调用 headersSettled），收到重定向时在 onHeadersReceived 中为目标 URL 重新加回
-    this.xhrListeners.add(
-      chrome.webRequest.onSendHeaders,
+    chrome.webRequest.onSendHeaders.addListener(
       (details) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
@@ -1838,8 +1824,7 @@ export default class GMApi {
       }
     );
 
-    this.xhrListeners.add(
-      chrome.webRequest.onHeadersReceived,
+    chrome.webRequest.onHeadersReceived.addListener(
       (details) => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
@@ -1918,13 +1903,11 @@ export default class GMApi {
       {
         urls: ["<all_urls>"],
         types: ["xmlhttprequest"],
-        tabId: chrome.tabs.TAB_ID_NONE, // 只限于后台 service_worker / offscreen
       },
       respOpt
     );
 
-    this.xhrListeners.add(
-      chrome.webRequest.onResponseStarted,
+    chrome.webRequest.onResponseStarted.addListener(
       (details) => {
         // onResponseStarted 触发后，headers 不会再有改动
         const lastError = chrome.runtime.lastError;
@@ -1952,14 +1935,9 @@ export default class GMApi {
       {
         urls: ["<all_urls>"],
         types: ["xmlhttprequest"],
-        tabId: chrome.tabs.TAB_ID_NONE, // 只限于后台 service_worker / offscreen
       },
       respOpt
     );
-
-    // Firefox 的 filter 能按 tabId 只取后台请求，常驻注册没有代价
-    if (isFirefox()) this.xhrListeners.acquire();
-    else this.xhrListeners.clearLeftover();
   }
 
   start() {

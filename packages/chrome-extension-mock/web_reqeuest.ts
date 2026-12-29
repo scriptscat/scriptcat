@@ -8,16 +8,10 @@ export default class WebRequest {
     addListener: (callback: any) => {
       this.sendHeader = callback;
     },
-    removeListener: (callback: any) => {
-      if (this.sendHeader === callback) this.sendHeader = undefined;
-    },
   };
 
   onSendHeaders = {
     addListener: () => {
-      // TODO
-    },
-    removeListener: () => {
       // TODO
     },
   };
@@ -26,17 +20,11 @@ export default class WebRequest {
     addListener: () => {
       // TODO
     },
-    removeListener: () => {
-      // TODO
-    },
   };
 
   onResponseStarted = {
     addListener: (callback: any) => {
       this.responseStarted = callback;
-    },
-    removeListener: (callback: any) => {
-      if (this.responseStarted === callback) this.responseStarted = undefined;
     },
   };
 
@@ -83,16 +71,10 @@ export default class WebRequest {
     addListener: () => {
       // TODO
     },
-    removeListener: () => {
-      // TODO
-    },
   };
 
   onErrorOccurred = {
     addListener: () => {
-      // TODO
-    },
-    removeListener: () => {
       // TODO
     },
   };
