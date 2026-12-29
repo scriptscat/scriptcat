@@ -22,7 +22,7 @@ const stacks = {} as Record<string, TStack<any>>;
  * 异步执行任务队列中的任务
  * 会依次从 head 开始执行，直到队列为空
  */
-const startAsync = async <T>(stack: TStack<T>) => {
+const startAsync = async <T>(key: string, stack: TStack<T>) => {
   let node;
   while ((node = stack.head)) {
     const { task, resolve, reject } = node;
@@ -43,8 +43,8 @@ const startAsync = async <T>(stack: TStack<T>) => {
     node.next = null;
   }
 
-  // 当队列为空时，重置 tail
-  stack.tail = null;
+  // 队列已空，移除整个队列：很多 key 每次请求都不同，留着会一直累积
+  delete stacks[key];
 };
 
 /**
@@ -66,7 +66,7 @@ export const stackAsyncTask = <T>(key: string, task: TStackFn<T>): Promise<T> =>
       // ⚠️ 注意：此时会启动任务执行
       // 请勿在外部代码中同时多次调用 startAsync
       // 当前逻辑依赖 “!stack.tail” 判断来避免并发执行
-      startAsync<T>(stack);
+      startAsync<T>(key, stack);
     } else {
       // 队列不为空时，追加到尾部
       stack.tail.next = newNode;

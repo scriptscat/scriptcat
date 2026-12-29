@@ -1,8 +1,11 @@
-const timerMap: { [key: string | number]: NodeJS.Timeout | number | undefined } = {};
+const timerMap = new Map<string, ReturnType<typeof setTimeout>>();
 export const timeoutExecution = (key: string, fn: () => void, delayMs: number) => {
-  if (timerMap[key]) {
-    clearTimeout(timerMap[key]);
-    timerMap[key] = 0;
-  }
-  timerMap[key] = setTimeout(fn, delayMs);
+  clearTimeout(timerMap.get(key));
+  timerMap.set(
+    key,
+    setTimeout(() => {
+      timerMap.delete(key);
+      fn();
+    }, delayMs)
+  );
 };
