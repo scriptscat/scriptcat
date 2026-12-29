@@ -211,11 +211,14 @@ Use `.github/pull_request_template.md` as the starting point. It is intentionall
 
 **Choose one base before branching.** `main` tracks stable and is the default PR base. The active beta branch
 (`release/vX.Y`) can be ahead of stable. Maintainers merge `main` into beta during development and merge beta
-back into `main` only when that version ships as stable.
+back into `main` only when that version ships as stable. The active beta is the newest `release/vX.Y` that still
+has commits not in `main`; if there is none, use `main`.
 
-- **Routine fixes affecting stable** go to `main` only, even when both branches are affected. If beta's
-  implementation differs or a conflict is likely, describe the needed adaptation in the original PR.
-  Do not open a second PR for the same fix.
+- **Routine fixes affecting stable** go to `main` only, even when both branches are affected. Do not
+  open a second PR for the same fix. If beta's implementation differs, run
+  `git merge-tree --write-tree origin/<beta> HEAD` on the committed fix before claiming a conflict, and look only
+  at the files the fix touches. A clean merge does not prove the behavior is right, so run the affected tests on
+  the merged result too. Describe any adaptation beta needs in the original PR.
 - **Beta-only bugs** and **changes with broad impact** go to the active beta branch only. For example, a
   change to how GM values are stored needs beta validation first even if it fixes a bug in stable.
 
