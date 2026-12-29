@@ -328,8 +328,9 @@ export class BgGMXhr {
             responseHeaders = normalizeResponseHeaders(xhr.getAllResponseHeaders());
           }
           if (!(xhr instanceof FetchXHR)) {
-            const response = xhr.response;
             if (xhr.readyState === 4 && eventType === "readystatechange") {
+              // 只在完成后读取：接收途中读取会使浏览器每次都把已收到的部分重新生成字符串
+              const response = xhr.response;
               if (xhrResponseType === "" || xhrResponseType === "text") {
                 this.onDataReceived({ chunk: false, type: "text", data: xhr.responseText });
               } else if (xhrResponseType === "arraybuffer" && response instanceof ArrayBuffer) {

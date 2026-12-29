@@ -614,11 +614,9 @@ export function GM_xmlhttpRequest(
           }
           case "append_chunk_stream": {
             // by fetch_xhr, isStreamResponse = true
-            const d = msgData.data.chunk as string;
-            const u8 = base64ToUint8(d);
-            resultBuffers.push(u8);
+            // 数据只经由 stream 提供，不放进 resultBuffers，否则整个响应会一直留在页面内存里
             isEmptyResult = false;
-            responseStream?.send("enqueue", base64ToUint8(d));
+            responseStream?.send("enqueue", base64ToUint8(msgData.data.chunk as string));
             resultType = ChunkResponseCode.READABLE_STREAM;
             break;
           }
