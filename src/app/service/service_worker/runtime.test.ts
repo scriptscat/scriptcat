@@ -72,15 +72,24 @@ describe("RuntimeService - updateSites 脚本运行过的网站", () => {
     expect(sites!.script.slice(0, 3)).toEqual(["site10.test", "site50.test", "site49.test"]);
   });
 
-  it("一次写入失败后仍会继续记录", async () => {
+  it("写入失败时保留这批记录，与写入期间的新访问一起随下次访问写入", async () => {
     const { localStorageDAO, visit } = setup();
-    vi.spyOn(localStorageDAO, "saveValue").mockRejectedValueOnce(new Error("quota"));
+    let failWrite: (error: Error) => void = () => {};
+    const save = vi
+      .spyOn(localStorageDAO, "saveValue")
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (failWrite = reject)));
 
-    await expect(visit("failed.test")).rejects.toThrow("quota");
+    const failing = visit("failed.test");
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    await visit("during.test");
+    failWrite(new Error("quota"));
+    await failing;
+    // 持续失败时（如配额用尽）不能立刻反复重试
+    expect(save).toHaveBeenCalledOnce();
+
     await visit("next.test");
-
     const sites = await localStorageDAO.getValue<Record<string, string[]>>("sites");
-    expect(sites!.script[0]).toBe("next.test");
+    expect(sites!.script.slice(0, 3)).toEqual(["failed.test", "during.test", "next.test"]);
   });
 });
 

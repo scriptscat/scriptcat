@@ -1311,9 +1311,9 @@ export class RuntimeService {
   async updateSites() {
     if (this.sitesLoaded.size === 0 || this.updateSitesBusy) return;
     this.updateSitesBusy = true;
+    const list = [...this.sitesLoaded];
+    this.sitesLoaded.clear();
     try {
-      const list = [...this.sitesLoaded];
-      this.sitesLoaded.clear();
       const currentSites = (await this.localStorageDAO.getValue<ScriptSite>("sites")) || ({} as ScriptSite);
       const sets: Partial<Record<string, Set<string>>> = {};
       for (const str of list) {
@@ -1331,6 +1331,11 @@ export class RuntimeService {
       }
       // 重复打开同一网站时记录不变；整份记录包含所有脚本，写入须完整序列化后交给浏览器
       if (changed) await this.localStorageDAO.saveValue("sites", currentSites);
+    } catch (e) {
+      // 留到下次页面加载再写，不立即重试：失败可能是持续的（如配额用尽）
+      this.sitesLoaded = new Set([...list, ...this.sitesLoaded]);
+      this.logger.error("update sites error", Logger.E(e));
+      return;
     } finally {
       this.updateSitesBusy = false;
     }
