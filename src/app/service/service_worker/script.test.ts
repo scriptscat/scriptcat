@@ -2361,10 +2361,11 @@ describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退
     const newBody = (body: string) => userscript("1.9.4.4-2026-11-08").replace("console.log(1);", body);
 
     /** 每轮用新的 ScriptService，返回该轮请求过的地址 */
-    const checkRound = async (code: string) => {
+    const checkRound = async (code: string, meta?: string) => {
       const built = buildService();
       h.fetchScriptBody.mockReset();
       h.fetchScriptBody.mockImplementation(metaNotFound(code));
+      if (meta) h.fetchScriptBody.mockResolvedValueOnce(meta);
       const checking = built.service.checkScriptUpdate({ checkType: "system" });
       await vi.runAllTimersAsync();
       await expect(checking).resolves.toMatchObject({ ok: true });
@@ -2393,22 +2394,16 @@ describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退
       expect(second.service["scriptUpdateCheck"].cacheFull?.list?.[0]?.newCode).toBe(newBody("fixed();"));
     });
 
-    it.each([true, false])("按下载的全文提示新增 @connect，不能静默安装（静默更新 %s）", async (silent) => {
-      const { service, codeDAO, systemConfig } = buildService();
-      systemConfig.setSilenceUpdateScript(silent);
+    it.each([true, false])("精简元数据按全文确认新增权限且只下载一次 (#1945)，静默 %s", async (silent) => {
+      buildService().systemConfig.setSilenceUpdateScript(silent);
+      const meta = "// ==UserScript==\n// @version 2.0\n// @name 回退目标\n// ==/UserScript==";
       const code = userscript("2.0").replace("// ==/UserScript==", "// @connect api.example.test\n// ==/UserScript==");
-      h.fetchScriptBody.mockResolvedValueOnce(minimalMeta).mockResolvedValueOnce(code);
-
-      const checking = service.checkScriptUpdate({ checkType: "system" });
-      await vi.runAllTimersAsync();
-      await expect(checking).resolves.toMatchObject({ ok: true });
-
-      expect((await codeDAO.get("u-fallback"))?.code).toBe(userscript("1.9.4.4-2026-11-01"));
-      expect(service["scriptUpdateCheck"].cacheFull?.list?.[0]).toMatchObject({
-        newCode: code,
-        newMeta: { connect: ["api.example.test"] },
-        withNewConnect: true,
-      });
+      expect((await checkRound(code, meta)).urls).toEqual([META_URL, USER_URL]);
+      const second = await checkRound(code, meta);
+      expect(second.urls).toEqual([META_URL]);
+      expect((await second.codeDAO.get("u-fallback"))?.code).toBe(userscript("1.9.4.4-2026-11-01"));
+      const entry = second.service["scriptUpdateCheck"].cacheFull?.list?.[0];
+      expect(entry).toMatchObject({ newCode: code, newMeta: { connect: ["api.example.test"] }, withNewConnect: true });
     });
 
     it("静默更新直接安装检查时取到的全文，不再下载一遍", async () => {

@@ -64,7 +64,11 @@ export function parseMetadataLines(code: string): MetadataLine[] {
 }
 
 // 从脚本代码抽出Metadata
-function readMetadata(code: string) {
+export function parseMetadata(code: string): SCMetadata | null {
+  return readMetadataHeader(code, (m) => !!m.name && Object.keys(m).length >= 3);
+}
+
+export function readMetadataHeader(code: string, accept: (m: SCMetadata, sub: boolean) => boolean): SCMetadata | null {
   let isSubscribe = false;
   let headerContent: string;
   let m: RegExpExecArray | null;
@@ -82,26 +86,9 @@ function readMetadata(code: string) {
     const values = metadata[key] || (metadata[key] = []);
     values.push(val);
   }
-  return { metadata, isSubscribe };
-}
-
-export function parseMetadata(code: string): SCMetadata | null {
-  const parsed = readMetadata(code);
-  if (!parsed) return null;
-  const { metadata, isSubscribe } = parsed;
-  if (!metadata.name || Object.keys(metadata).length < 3) return null;
+  if (!accept(metadata, isSubscribe)) return null;
   if (!metadata.namespace) metadata.namespace = [""];
   if (isSubscribe) metadata.usersubscribe = []; // 如果是 user.sub.js, 在 metadata 会有一个额外的 usersubscribe
-  return metadata;
-}
-
-// OpenUserJS 的检查结果可能只有 @name 和 @version，不能据此判断脚本是否可安装。
-export function parseUpdateMetadata(code: string): SCMetadata | null {
-  const parsed = readMetadata(code);
-  if (!parsed || parsed.isSubscribe) return null;
-  const { metadata } = parsed;
-  if (!metadata.name?.[0] || !metadata.version?.[0]) return null;
-  if (!metadata.namespace) metadata.namespace = [""];
   return metadata;
 }
 

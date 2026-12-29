@@ -2,7 +2,7 @@ import {
   deriveMetaUrl,
   fetchScriptBody,
   parseMetadata,
-  parseUpdateMetadata,
+  readMetadataHeader,
   prepareScriptByCode,
   ScriptSourceError,
   type ScriptSourceErrorKind,
@@ -1090,7 +1090,7 @@ export class ScriptService {
         : undefined;
     const fetchMetadata = async (url: string) => {
       const code = await fetchScriptBody(url, signal);
-      const metadata = parseUpdateMetadata(code);
+      const metadata = readMetadataHeader(code, (m, sub) => !sub && !!m.name?.[0] && !!m.version?.[0]);
       if (!metadata) throw new ScriptSourceError("invalid", "parse metadata failed");
       return { code, codeUrl: url, metadata };
     };
@@ -1285,22 +1285,26 @@ export class ScriptService {
     uuid: string,
     url: string,
     metadata: SCMetadata,
-    checkType: TCheckScriptUpdateOption["checkType"]
+    checkType: TCheckScriptUpdateOption["checkType"],
+    silentFrom?: SCMetadata
   ): Promise<string> {
     const logger = this.logger.with({ uuid, url });
     const metadataText = JSON.stringify(metadata);
+    const keep = (m: SCMetadata | null) =>
+      m?.name?.[0] && m.version?.[0] === metadata.version?.[0] && (!silentFrom || !checkSilenceUpdate(silentFrom, m));
     if (checkType !== "user") {
       try {
         const saved = await this.pendingUpdateCodeDAO.get(uuid);
-        if (saved?.url === url && saved.metadata === metadataText) return saved.code;
+        if (saved?.url === url && saved.metadata === metadataText && keep(parseMetadata(saved.code))) return saved.code;
       } catch (e) {
         logger.warn("read pending update code failed", Logger.E(e));
       }
     }
     const code = await fetchScriptBody(url);
     // 下载地址可能还没同步到新版，或返回了错误页：这种内容存下来会一直被当成新版复用
+    if (!code) throw new ScriptSourceError("invalid", "empty script");
     const downloaded = parseMetadata(code);
-    if (downloaded && downloaded.version?.[0] === metadata.version?.[0]) {
+    if (keep(downloaded)) {
       try {
         await this.pendingUpdateCodeDAO.save({ uuid, url, metadata: metadataText, code });
       } catch (e) {
@@ -1366,7 +1370,8 @@ export class ScriptService {
       checkScripts.map((script) => script.uuid),
       { ...checkDelay, checkType: opts.checkType }
     );
-    const candidates = [];
+    const checkResults = [];
+    const slienceUpdates = [];
     const failures: TCheckUpdateFailure[] = [];
     for (let i = 0, l = checkScripts.length; i < l; i++) {
       const script = checkScripts[i];
@@ -1374,55 +1379,76 @@ export class ScriptService {
       if (result && !result.updateAvailable) {
         failures.push(result.failure);
       } else if (result) {
-        const trySilent = executeSlienceUpdate && !this.shouldIgnoreUpdate(script, result.metadata);
-        candidates.push({ script, result, trySilent });
+        const withNewConnect =
+          result.codeUrl === script.downloadUrl && !checkSilenceUpdate(script.metadata, result.metadata);
+        if (executeSlienceUpdate && !withNewConnect && !this.shouldIgnoreUpdate(script, result.metadata)) {
+          slienceUpdates.push({
+            uuid: script.uuid,
+            script,
+            result,
+            withNewConnect,
+          });
+        } else {
+          checkResults.push({
+            uuid: script.uuid,
+            script,
+            result,
+            withNewConnect,
+          });
+        }
       }
     }
 
-    const downloads = await Promise.all(
-      candidates.map(async ({ script, result, trySilent }) => {
-        const url = script.downloadUrl || script.checkUpdateUrl || "";
+    const checkScriptsNewCode = await Promise.all(
+      checkResults.map(async (entry) => {
+        const script = entry.script;
+        const url = script.downloadUrl || script.checkUpdateUrl;
         try {
-          const code =
-            url === result.codeUrl
-              ? result.code
-              : trySilent
-                ? await fetchScriptBody(url)
-                : await this.getPendingUpdateCode(script.uuid, url, result.metadata, opts.checkType);
-          // 检查地址可能只返回精简元数据，确认权限与静默安装都必须依据同一版本的全文。
-          const metadata = parseMetadata(code);
-          if (!metadata || metadata.version?.[0] !== result.metadata.version?.[0]) {
-            throw new ScriptSourceError("invalid", "downloaded script does not match update metadata");
-          }
-          return { script, trySilent, url, code, metadata };
+          return url
+            ? url === entry.result.codeUrl
+              ? entry.result.code
+              : await this.getPendingUpdateCode(script.uuid, url, entry.result.metadata, opts.checkType)
+            : "";
         } catch (e) {
-          return { failure: toCheckUpdateFailure(e) };
+          failures.push(toCheckUpdateFailure(e));
+          return "";
         }
       })
     );
 
-    const checkResults = [];
-    const silentUpdated = new Set<string>();
-    for (const download of downloads) {
-      if (download.failure) {
-        failures.push(download.failure);
-        continue;
-      }
-      const { script, trySilent, url, code, metadata } = download;
-      const { uuid } = script;
-      const withNewConnect = !checkSilenceUpdate(script.metadata, metadata);
-      if (trySilent && !withNewConnect) {
-        const prepared = await prepareScriptByCode(code, url, uuid);
-        this.logger.info("silent update script", { uuid, name: prepared.script.name });
-        await this.installScript({ script: prepared.script, code, upsertBy: "system" });
-        silentUpdated.add(uuid);
-      } else {
-        checkResults.push({ uuid, script, metadata, code, withNewConnect });
-      }
+    const slienceUpdatesNewCode = await Promise.all(
+      slienceUpdates.map(async (entry) => {
+        const script = entry.script;
+        const url = script.downloadUrl || script.checkUpdateUrl;
+        try {
+          if (!url || url === entry.result.codeUrl) return entry.result.code;
+          return await this.getPendingUpdateCode(entry.uuid, url, entry.result.metadata, "system", script.metadata);
+        } catch (e) {
+          failures.push(toCheckUpdateFailure(e));
+          return "";
+        }
+      })
+    );
+
+    ScriptUpdateCheck.reconcile(checkResults, checkScriptsNewCode, failures);
+    ScriptUpdateCheck.reconcile(slienceUpdates, slienceUpdatesNewCode, failures, [checkResults, checkScriptsNewCode]);
+    const checkScriptsOldCode = await this.scriptCodeDAO.gets(checkResults.map((entry) => entry.uuid));
+    for (let i = 0, l = slienceUpdates.length; i < l; i++) {
+      const entry = slienceUpdates[i];
+      const url = entry.script.downloadUrl || entry.script.checkUpdateUrl || "";
+      const code = slienceUpdatesNewCode[i];
+      const uuid = entry.uuid;
+      const { script } = await prepareScriptByCode(code, url, uuid);
+      this.logger.info("silent update script", { uuid, name: script.name });
+      await this.installScript({
+        script,
+        code,
+        upsertBy: "system",
+      });
     }
 
-    const checkScriptsOldCode = await this.scriptCodeDAO.gets(checkResults.map((entry) => entry.uuid));
     // 检查失败的脚本不代表没有更新，保留已下载的代码，免得恢复后又重新下载
+    const silentUpdated = new Set(slienceUpdates.map((entry) => entry.uuid));
     await this.prunePendingUpdateCodes(
       new Set(
         checkScripts.filter((script, i) => checkScriptsResult[i] && !silentUpdated.has(script.uuid)).map((s) => s.uuid)
@@ -1433,7 +1459,7 @@ export class ScriptService {
       checkResults.map(async (entry, i) => {
         let oldCode: any = checkScriptsOldCode[i];
         if (typeof oldCode === "object" && typeof oldCode.code === "string") oldCode = oldCode.code;
-        const score = await getSimilarityScore(oldCode, entry.code);
+        const score = await getSimilarityScore(oldCode, checkScriptsNewCode[i]);
         return +(Math.floor(score * 1000) / 1000);
       })
     );
@@ -1449,11 +1475,12 @@ export class ScriptService {
     for (let i = 0, l = checkResults.length; i < l; i++) {
       const entry = checkResults[i];
       const script = entry.script;
+      const result = entry.result;
       const current = currentScripts[i];
       // 检查期间被删掉的脚本没有任何可展示的东西，连「已检查」都不该再算它一份
       if (!current || current.uuid !== script.uuid) continue;
       const versionChanged = current.metadata.version?.[0] !== script.metadata.version?.[0];
-      if (!script.downloadUrl || versionChanged) {
+      if (!result || !script.downloadUrl || versionChanged) {
         batchUpdateRecord.push({
           uuid: script.uuid,
           checkUpdate: false,
@@ -1462,7 +1489,7 @@ export class ScriptService {
       }
       let oldCode: any = checkScriptsOldCode[i];
       if (typeof oldCode === "object" && typeof oldCode.code === "string") oldCode = oldCode.code;
-      const newCode = entry.code;
+      const newCode = checkScriptsNewCode[i];
       batchUpdateRecord.push({
         uuid: script.uuid,
         checkUpdate: true,
@@ -1470,7 +1497,7 @@ export class ScriptService {
         newCode: newCode,
         codeSimilarity: checkScriptsScores[i],
         newMeta: {
-          ...entry.metadata,
+          ...(result.metadata || {}),
         },
         script: script,
         sites: currentSites[script.uuid] || ([] as string[]),
