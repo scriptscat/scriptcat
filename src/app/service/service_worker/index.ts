@@ -345,7 +345,9 @@ export default class ServiceWorkerManager {
     });
 
     // Agent 定时任务调度器 alarm（有启用的任务时每分钟触发一次）
-    void syncAgentTaskAlarm(new AgentTaskRepo());
+    syncAgentTaskAlarm(new AgentTaskRepo()).catch((e) =>
+      LoggerCore.logger().error("sync agent task alarm failed", RuntimeLogger.E(e))
+    );
 
     // 云同步
     systemConfig.watch("cloud_sync", (value, previous) => {

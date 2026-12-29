@@ -6,6 +6,7 @@ import { MessageQueue } from "@Packages/message/message_queue";
 import { Server } from "@Packages/message/server";
 import EventEmitter from "eventemitter3";
 import { encodeRValue, R_UNDEFINED } from "@App/pkg/utils/message_value";
+import { deferred } from "@App/pkg/utils/utils";
 import type { ValueUpdateDataEncoded } from "../content/types";
 import { IncognitoValueSync } from "./incognito_value_sync";
 import { ValueService } from "./value";
@@ -36,6 +37,9 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
       [RELAY_KEY]: { id: randomUUID(), incognito, uuid: "u", storageName, keys, sender },
     });
   };
+  // 等该 storageName 的队列处理完已排入的任务
+  const settled = () =>
+    value.deliverCurrentValue({ uuid: "u", metadata: { storagename: [storageName] } } as any, async () => {});
   const update = (): ValueUpdateDataEncoded => ({
     id: "id-1",
     uuid: "u",
@@ -77,7 +81,7 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
     expect(push).toHaveBeenCalledWith({
       uuid: "u",
       storageName,
-      entries: [["k", encodeRValue("new"), encodeRValue("old")]],
+      entries: [["k", encodeRValue("new"), R_UNDEFINED]],
       sender,
       valueUpdated: true,
       resync: true,
@@ -91,7 +95,7 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
     await peerWrite({ other: 1 }, ["k"]);
 
     await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
-    expect(push.mock.calls[0][0].entries).toEqual([["k", R_UNDEFINED, encodeRValue("old")]]);
+    expect(push.mock.calls[0][0].entries).toEqual([["k", R_UNDEFINED, R_UNDEFINED]]);
   });
 
   // SW 刚被这次通知唤醒时，缓存就是从已经写入新值的存储里读的，看不出变化，但页面仍是旧值
@@ -101,7 +105,7 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
     await peerWrite({ k: "new" }, ["k"]);
 
     await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
-    expect(push.mock.calls[0][0].entries).toEqual([["k", encodeRValue("new"), encodeRValue("new")]]);
+    expect(push.mock.calls[0][0].entries).toEqual([["k", encodeRValue("new"), R_UNDEFINED]]);
   });
 
   // 值按 storageName 整包保存：两边同时写不同的 key，后写入的一方会把另一方刚写的 key 盖回旧值
@@ -118,8 +122,8 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
     await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
     expect(push.mock.calls[0][0].entries).toEqual([
       ["theirs", encodeRValue(1), R_UNDEFINED],
-      ["mine", encodeRValue("mine-old"), encodeRValue("mine-new")],
-      ["added", R_UNDEFINED, encodeRValue(1)],
+      ["mine", encodeRValue("mine-old"), R_UNDEFINED],
+      ["added", R_UNDEFINED, R_UNDEFINED],
     ]);
   });
 
@@ -170,17 +174,42 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
     ]);
   });
 
+  // 挤出后又被页面载入重新读回：缓存里已是被盖掉之后的值，与存储相同，但早先打开的页面仍是旧值（#1920）
+  it("旧值被挤出缓存、又在通知到达前重新读入时，写过的 key 仍会推送一次", async () => {
+    await save({ mine: "mine-new" });
+    await sync.announce({ ...update(), entries: [["mine", encodeRValue("mine-new"), R_UNDEFINED]] });
+    for (let i = 0; i < 100; i++) await value.valueDAO.get(`${storageName}-${i}`);
+    const overwritten = { mine: "mine-old", theirs: 1 };
+    await chrome.storage.local.set({
+      [`value:${storageName}`]: { uuid: "u", storageName, data: overwritten, createtime: 1, updatetime: 2 },
+    });
+    expect((await value.valueDAO.get(storageName))?.data).toEqual(overwritten);
+
+    await peerWrite(overwritten, ["theirs"]);
+
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    expect(push.mock.calls[0][0].entries.map(([key, current]) => [key, current])).toEqual([
+      ["theirs", encodeRValue(1)],
+      ["mine", encodeRValue("mine-old")],
+    ]);
+
+    // 已经对齐过，之后的通知不再重复推送
+    await peerWrite({ ...overwritten, theirs: 2 }, ["theirs"]);
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(2));
+    expect(push.mock.calls[1][0].entries.map(([key]) => key)).toEqual(["theirs"]);
+  });
+
   it("处理前连续到达的多次通知合并成一次推送", async () => {
     await save({ a: 0, b: 0 });
 
     await Promise.all([peerWrite({ a: 1, b: 0 }, ["a"]), peerWrite({ a: 1, b: 2 }, ["b"])]);
 
     await vi.waitFor(() => expect(push).toHaveBeenCalled());
-    await value.deliverCurrentValue({ uuid: "u", metadata: { storagename: [storageName] } } as any, async () => {});
+    await settled();
     expect(push).toHaveBeenCalledTimes(1);
     expect(push.mock.calls[0][0].entries).toEqual([
-      ["a", encodeRValue(1), encodeRValue(0)],
-      ["b", encodeRValue(2), encodeRValue(0)],
+      ["a", encodeRValue(1), R_UNDEFINED],
+      ["b", encodeRValue(2), R_UNDEFINED],
     ]);
   });
 
@@ -210,13 +239,43 @@ describe("普通窗口与隐身窗口的 SW 之间同步值", () => {
     await peerWrite({ a: 1, b: 2 }, ["b"]);
     await notified;
     releaseRead();
-    await value.deliverCurrentValue({ uuid: "u", metadata: { storagename: [storageName] } } as any, async () => {});
+    await settled();
 
     expect(push.mock.calls.map(([data]) => data.entries.map(([key, current]) => [key, current]))).toEqual([
       [["a", encodeRValue(1)]],
       [["b", encodeRValue(2)]],
     ]);
     expect((await value.valueDAO.get(storageName))?.data).toEqual({ a: 1, b: 2 });
+  });
+
+  it("前一次读取失败时，读取期间到达的通知仍会推送", async () => {
+    await save({ a: 0, b: 0 });
+    const started = deferred<void>();
+    const failed = deferred<undefined>();
+    vi.spyOn(value.valueDAO, "reload").mockImplementationOnce(() => {
+      started.resolve();
+      return failed.promise;
+    });
+    await peerWrite({ a: 1, b: 0 }, ["a"]);
+    await started.promise;
+
+    await peerWrite({ a: 1, b: 2 }, ["b"]);
+    failed.reject(new Error("read failed"));
+
+    await settled();
+    expect(push.mock.calls.map(([data]) => data.entries)).toEqual([[["b", encodeRValue(2), R_UNDEFINED]]]);
+  });
+
+  it("开始读取之前就失败时，不影响之后的通知", async () => {
+    await save({ a: 0, b: 0 });
+    vi.spyOn(value.valueDAO, "peek").mockRejectedValueOnce(new Error("cached read failed"));
+    await peerWrite({ a: 1, b: 0 }, ["a"]);
+    await settled();
+
+    await peerWrite({ a: 1, b: 2 }, ["b"]);
+
+    await settled();
+    expect(push.mock.calls.map(([data]) => data.entries.map(([key]) => key))).toEqual([["b"]]);
   });
 
   it("本 SW 写入后发出通知：只带 key 不带值，自己不处理自己的通知", async () => {

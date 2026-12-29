@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentTaskService } from "./task_service";
 import { conversationChatLockKey } from "./chat_service";
 import { stackAsyncTask } from "@App/pkg/utils/async_queue";
@@ -125,6 +125,17 @@ describe("AgentTaskService 定时任务与会话锁", () => {
 });
 
 describe("AgentTaskService 任务生命周期", () => {
+  beforeEach(() => {
+    // chrome-extension-mock 没有实现 alarms
+    Object.defineProperty(chrome, "alarms", {
+      configurable: true,
+      value: { get: vi.fn().mockResolvedValue({}), create: vi.fn(), clear: vi.fn() },
+    });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(chrome, "alarms");
+  });
+
   function createMutationService() {
     const current = {
       id: "task-cas",
@@ -150,6 +161,7 @@ describe("AgentTaskService 任务生命周期", () => {
         return candidate;
       }),
       removeTask: vi.fn().mockResolvedValue(undefined),
+      listTasks: vi.fn().mockResolvedValue([current]),
     };
     const scheduler = {
       cancelTask: vi.fn(),

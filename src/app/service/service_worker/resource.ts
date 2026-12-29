@@ -8,11 +8,12 @@ import {
   type ResourceChunk,
   type ResourceChunkRequest,
   type ResourceHash,
+  type ResourceListItem,
   type ResourceListPage,
   type ResourceType,
 } from "@App/app/repo/resource";
 import { ResourceDAO } from "@App/app/repo/resource";
-import type { Script, ScriptResource, ScriptResourceByType } from "@App/app/repo/scripts";
+import type { Script, ScriptResourceByType } from "@App/app/repo/scripts";
 import { type IMessageQueue } from "@Packages/message/message_queue";
 import { type Group } from "@Packages/message/server";
 import type { ResourceBackup } from "@App/pkg/backup/struct";
@@ -61,6 +62,8 @@ const RESOURCE_CACHE_TTL_MS = 86_400_000;
  * 而超时的 fetch 本身继续跑直到响应或网络错误。
  */
 const concurrentFetchSlots = new Semaphore(MAX_ACTIVE_FETCHES);
+
+type DeclaredResource = { key: string; url: string; type: ResourceType };
 
 export class ResourceService {
   logger: Logger;
@@ -117,24 +120,6 @@ export class ResourceService {
     return oldResource;
   }
 
-  public async getScriptResourceValue(script: Script): Promise<ScriptResource> {
-    const resourceByType = await this.getScriptResourceValueByType(script);
-    const { require, "require-css": require_css, resource } = resourceByType;
-    const ret = {
-      ...require,
-      ...require_css,
-      ...resource,
-    };
-
-    // 注意！ 如果它们包含相同名字的Resource，会根据次序而覆盖
-    const recordKeyLens = [ret, require, require_css, resource].map((record) => Object.keys(record).length);
-    if (recordKeyLens[0] !== recordKeyLens[1] + recordKeyLens[2] + recordKeyLens[3]) {
-      this.logger.warn("One or more properties are merged in ResourceService.getScriptResourceValue");
-    }
-
-    return ret;
-  }
-
   public async getScriptResourceValueByType(script: Script): Promise<ScriptResourceByType> {
     const [require, require_css, resource] = await this.getResourceByTypes(script, [
       "require",
@@ -148,55 +133,46 @@ export class ResourceService {
     } as ScriptResourceByType;
   }
 
+  /** 按 metadata 的书写顺序列出脚本声明的资源 */
+  private getDeclaredResources({ metadata }: Script, type: ResourceType): DeclaredResource[] {
+    const declared: DeclaredResource[] = [];
+    for (const value of metadata[type] ?? []) {
+      // require / require-css 使用 url 作为 key；@resource xxx https://... 使用声明的名称
+      const { name, url } = type === "resource" ? (parseResourceDeclaration(value) ?? {}) : { name: value, url: value };
+      if (name && url) declared.push({ key: name, url, type });
+    }
+    return declared;
+  }
+
+  /**
+   * 取得声明的资源，没有记录时下载。read 决定已有记录的读取方式。
+   * 下载失败写入的空占位记录(contentType === "")仅用于避免重复下载，不作为有效资源返回(#1902)。
+   */
+  private async loadDeclaredResource(
+    uuid: string,
+    { url, type }: DeclaredResource,
+    read: (u: TUrlSRIInfo) => Promise<Resource | undefined>
+  ): Promise<Resource | undefined> {
+    const u = parseUrlSRI(url);
+    let resource = await read(u);
+    // file:// 每次都重新读取，以反映本地文件的修改
+    if (!resource || url.startsWith("file:///")) {
+      resource = await this.updateResource(uuid, u, type, resource);
+    }
+    return resource?.contentType ? resource : undefined;
+  }
+
   public getResourceByTypes(script: Script, types: ResourceType[]): Promise<Record<string, Resource>[]> {
     const promises = types.map(async (type) => {
+      const declared = this.getDeclaredResources(script, type);
+      const settled = await Promise.allSettled(
+        declared.map((item) => this.loadDeclaredResource(script.uuid, item, (u) => this.getResourceModel(u)))
+      );
+      // 全部完成后再按声明顺序写入，结果不受各资源完成先后的影响
       const ret: Record<string, Resource> = {};
-      const metadataEntries = script.metadata[type];
-      const uuid = script.uuid;
-      if (metadataEntries) {
-        await Promise.allSettled(
-          metadataEntries.map(async (mdValue) => {
-            /** 资源键名 */
-            let resourceKey;
-            /** 文件路径 */
-            let resourcePath: string;
-            if (type === "resource") {
-              // @resource xxx https://...
-              const declaration = parseResourceDeclaration(mdValue);
-              if (!declaration) return;
-              resourceKey = declaration.name;
-              resourcePath = declaration.url;
-            } else {
-              // require / require-css 的话，使用 url 作为 resourceKey
-              resourceKey = mdValue;
-              resourcePath = mdValue;
-            }
-            if (resourcePath) {
-              const u = parseUrlSRI(resourcePath);
-              const oldResources = await this.getResourceModel(u);
-              let freshResource: Resource | undefined = undefined;
-              if (oldResources && !resourcePath.startsWith("file:///")) {
-                // 读取过但失败的资源加载也会被放在缓存，避免再加载资源
-                // 因此 getResource 时不会再加载资源，直接返回 undefined 表示没有资源
-                if (!oldResources.contentType) {
-                  freshResource = undefined;
-                } else {
-                  freshResource = oldResources;
-                }
-              } else {
-                // 1) 如果是file://协议，则每次请求更新一下文件
-                // 2) 缓存中无资源加载纪录，需要取得资源
-                freshResource = await this.updateResource(uuid, u, type, oldResources);
-                // 没有 oldResources 时，下载资源失败还是会生成一个空 Resource，避免重复尝试失败的下载
-              }
-              // 下载失败写入的空占位记录(contentType === "")仅用于缓存去重，不应作为有效资源返回给调用方(#1902)
-              if (freshResource?.contentType) {
-                ret[resourceKey] = freshResource;
-              }
-            }
-          })
-        );
-      }
+      settled.forEach((result, i) => {
+        if (result.status === "fulfilled" && result.value) ret[declared[i].key] = result.value;
+      });
       return ret;
     });
     return Promise.all(promises);
@@ -257,11 +233,11 @@ export class ResourceService {
     });
   }
 
-  // @require / @require-css 只用 content 执行，base64 是同一份内容的副本，保存它会让存储和内存占用翻倍以上。
-  // 资源按 URL 共用，可能还有脚本把它当 @resource 读取，所以只在 content 能逐字节还原原文件时才去掉：
-  // 二进制文件（content 为空）和非 UTF-8 文本仍保留 base64
+  // 文本资源的 base64 是 content 的副本，保存它会让存储和内存占用翻倍以上，读取方都能改用 content。
+  // 只在 content 能逐字节还原原文件时去掉：二进制文件（content 为空）和非 UTF-8 文本仍保留 base64。
+  // 资源按 URL 共用，不能依据 @require / @resource 决定，否则结果取决于哪个脚本先下载
   private async dropRedundantBase64(resource: Resource) {
-    if (resource.type === "resource" || !resource.content || !resource.base64) return;
+    if (!resource.content || !resource.base64) return;
     const encoded = await blobToBase64(new Blob([resource.content]));
     const payload = (dataUri: string) => dataUri.slice(dataUri.indexOf(",") + 1);
     if (payload(encoded) === payload(resource.base64)) {
@@ -296,8 +272,6 @@ export class ResourceService {
         } else {
           result = {
             ...oldResources,
-            // 只要有脚本以 @resource 使用过，就一直按 @resource 保存
-            type: type === "resource" ? type : oldResources.type,
             base64: resource.base64,
             content: resource.content,
             contentType: resource.contentType,
@@ -465,12 +439,13 @@ export class ResourceService {
   }
 
   async deleteResource(url: string) {
-    // 删除缓存
-    const res = await this.resourceDAO.get(url);
-    if (!res) {
-      throw new Error("resource not found");
-    }
-    return this.resourceDAO.delete(url);
+    return this.withResourceLock(async () => {
+      const res = await this.resourceDAO.get(url);
+      if (!res) {
+        throw new Error("resource not found");
+      }
+      return this.resourceDAO.delete(url);
+    });
   }
 
   async importResource(uuid: string, data: ResourceBackup, type: ResourceType) {
@@ -513,17 +488,32 @@ export class ResourceService {
       throw new Error(`resource list limit must be between 1 and ${RESOURCE_LIST_PAGE_SIZE}`);
     }
 
-    const resources = await this.getScriptResourceValue(script);
-    const entries = Object.entries(resources);
-    const items = entries.slice(offset, offset + limit).map(([key, resource]) => ({
-      key,
-      url: resource.url,
-      type: resource.type,
-      contentType: resource.contentType,
-      byteSize: getResourceByteSize(resource),
-    }));
-    const nextOffset = offset + items.length < entries.length ? offset + items.length : undefined;
-    return { items, offset, limit, total: entries.length, nextOffset };
+    // 按声明分页，只读取本页的资源。同名时与执行时的合并规则一致，以后面的声明为准
+    const declared = new Map<string, DeclaredResource>();
+    for (const type of ["require", "require-css", "resource"] as const) {
+      for (const item of this.getDeclaredResources(script, type)) declared.set(item.key, item);
+    }
+    const page = [...declared.values()].slice(offset, offset + limit);
+    const settled = await Promise.allSettled(
+      page.map(async ({ key, url, type }): Promise<ResourceListItem | undefined> => {
+        // 直接读存储里的记录：getResourceModel 在完整性校验失败时会把 content 换成警告代码，大小与分块下载的不一致
+        const resource = await this.loadDeclaredResource(script.uuid, { key, url, type }, (u) =>
+          this.resourceDAO.get(u.url)
+        );
+        if (!resource) return undefined;
+        // 类型取自声明：记录由使用同一 URL 的脚本共用，其中的类型可能来自别的脚本
+        return {
+          key,
+          url: resource.url,
+          type,
+          contentType: resource.contentType,
+          byteSize: getResourceByteSize(resource),
+        };
+      })
+    );
+    const items = settled.flatMap((result) => (result.status === "fulfilled" && result.value ? [result.value] : []));
+    const end = offset + page.length;
+    return { items, offset, limit, total: declared.size, nextOffset: end < declared.size ? end : undefined };
   }
 
   async getResourceChunk(params: ResourceChunkRequest): Promise<ResourceChunk> {

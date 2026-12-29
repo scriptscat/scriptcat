@@ -117,34 +117,47 @@ export class ValueRecord {
 // 只保留最近用到的条目：单条记录可能有几 MB，不能让所有脚本的值常驻内存
 class RecordCache {
   private readonly entries = new Map<string, Promise<ValueRecord | undefined>>();
+  // 读取中的条目，读完才占用 entries 的位置。页面载入会同时读取所有脚本的值，若一开始就占用，
+  // 脚本数超过上限时，排在后面的条目会在用到之前逐个被挤出，全部不命中
+  private readonly reading = new Map<string, Promise<ValueRecord | undefined>>();
 
   constructor(private readonly limit: number) {}
 
   peek(storageName: string) {
-    return this.entries.get(storageName);
+    return this.entries.get(storageName) ?? this.reading.get(storageName);
   }
 
-  // 缓存的是读取的 Promise：读取期间发生的写入会替换它，迟到的旧结果不会再写回缓存
+  // 读取期间发生的写入会移除 reading 里的 Promise，迟到的旧结果不会再写回缓存
   read(storageName: string, load: () => Promise<ValueRecord | undefined>) {
     const cached = this.entries.get(storageName);
-    const record = cached ?? load();
-    this.set(storageName, record);
-    if (!cached) {
-      record.catch(() => {
-        if (this.entries.get(storageName) === record) this.entries.delete(storageName);
-      });
+    if (cached) {
+      this.set(storageName, cached);
+      return cached;
     }
+    const pending = this.reading.get(storageName);
+    if (pending) return pending;
+    const record = load();
+    this.reading.set(storageName, record);
+    record.then(
+      () => {
+        if (this.reading.get(storageName) === record) this.set(storageName, record);
+      },
+      () => {
+        if (this.reading.get(storageName) === record) this.reading.delete(storageName);
+      }
+    );
     return record;
   }
 
   set(storageName: string, record: Promise<ValueRecord | undefined>) {
-    this.entries.delete(storageName);
+    this.delete(storageName);
     this.entries.set(storageName, record);
     if (this.entries.size > this.limit) this.entries.delete(this.entries.keys().next().value!);
   }
 
   delete(storageName: string) {
     this.entries.delete(storageName);
+    this.reading.delete(storageName);
   }
 }
 
@@ -160,6 +173,9 @@ export class ValueDAO {
 
   /** 写入前重新读取存储、换掉缓存里的旧值时调用。之后再比较缓存，已看不出另一个 SW 改过什么 */
   onRefreshed: (storageName: string, before: Value["data"], after: Value["data"]) => void = () => {};
+
+  /** 缓存里没有、改从存储读取时调用。此后缓存的内容不能代表页面持有的旧值：被挤出期间另一个 SW 可能改过 */
+  onCacheMiss: (storageName: string) => void = () => {};
 
   /** 只缓存最近用到的 limit 个 storageName */
   enableEntryCache(limit: number) {
@@ -277,13 +293,17 @@ export class ValueDAO {
   }
 
   private load(storageName: string): Promise<ValueRecord | undefined> {
-    const load = () => this.fetch(storageName);
-    return this.cache ? this.cache.read(storageName, load) : load();
+    if (!this.cache) return this.fetch(storageName);
+    return this.cache.read(storageName, () => {
+      this.onCacheMiss(storageName);
+      return this.fetch(storageName);
+    });
   }
 
-  private refresh(storageName: string) {
-    this.cache?.delete(storageName);
-    return this.load(storageName);
+  private refresh(storageName: string): Promise<ValueRecord | undefined> {
+    if (!this.cache) return this.fetch(storageName);
+    this.cache.delete(storageName);
+    return this.cache.read(storageName, () => this.fetch(storageName));
   }
 
   private async fetch(storageName: string): Promise<ValueRecord | undefined> {
