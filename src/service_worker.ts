@@ -1,4 +1,5 @@
 import ServiceWorkerManager from "./app/service/service_worker";
+import { setupOffscreenDocument } from "./app/service/service_worker/offscreen_document";
 import LoggerCore from "./app/logger/core";
 import DBWriter from "./app/logger/db_writer";
 import { LoggerDAO } from "./app/repo/logger";
@@ -17,38 +18,6 @@ migrateChromeStorage();
 // 留在入口而不放进 SystemService，避免服务层引入 Dexie
 function registerMigrationApi(server: Server) {
   server.group("system").on("migrateToChromeStorage", () => migrateToChromeStorage());
-}
-
-const OFFSCREEN_DOCUMENT_PATH = "src/offscreen.html";
-
-async function hasDocument() {
-  const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH);
-  const existingContexts = await chrome.runtime.getContexts({
-    contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
-    documentUrls: [offscreenUrl],
-  });
-  return existingContexts.length > 0;
-}
-
-async function setupOffscreenDocument() {
-  if (typeof chrome.offscreen?.createDocument !== "function") {
-    // Firefox 不支持 offscreen document。
-    console.error("Your browser does not support chrome.offscreen.createDocument");
-    return;
-  }
-  // 仅由 ServiceWorkerMessageSend 调用，并发请求已在那里合并为一次，不会重复创建
-  if (!(await hasDocument())) {
-    await chrome.offscreen.createDocument({
-      url: OFFSCREEN_DOCUMENT_PATH,
-      reasons: [
-        chrome.offscreen.Reason.BLOBS,
-        chrome.offscreen.Reason.CLIPBOARD,
-        chrome.offscreen.Reason.DOM_SCRAPING,
-        chrome.offscreen.Reason.LOCAL_STORAGE,
-      ],
-      justification: "offscreen page",
-    });
-  }
 }
 
 function main() {
