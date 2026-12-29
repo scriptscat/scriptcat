@@ -358,6 +358,7 @@ const isUrlMatchGlob = (s: string, gs: string[]): boolean => {
   if (!path.startsWith(`${arr[0]}`)) return false;
   idx = `${arr[0]}`.length;
   let j = 2;
+  const lastStar = arr.lastIndexOf("*");
 
   while (j < l) {
     const d = arr[j - 1];
@@ -370,9 +371,21 @@ const isUrlMatchGlob = (s: string, gs: string[]): boolean => {
         break;
       }
       if (!next) throw new Error("invalid or unsupported glob"); // 不支持 ** 及 *? (已事先处理，故不会报错)
-      // 最后一段必须位于结尾，前面出现的相同内容属于 *
-      const jdx = j === l - 1 ? path.lastIndexOf(next) : path.indexOf(next, idx);
-      if (jdx < idx) return false;
+      if (j - 1 === lastStar) {
+        // 最后一个 * 之后的内容（含 ?）长度固定，必须整段位于结尾，因此由结尾往前比对；前面出现的相同内容属于 *
+        const matchesTail = (end: number) => {
+          for (let i = l - 1; i >= j; i -= 2) {
+            end -= arr[i].length;
+            if (end < idx || !path.startsWith(arr[i], end)) return false;
+            if (i > j) end--; // ? 占一个字符
+          }
+          return true;
+        };
+        // 空查询字符串的 "?" 可以忽略，见函数结尾的说明
+        return matchesTail(path.length) || (path.indexOf("?") === path.length - 1 && matchesTail(path.length - 1));
+      }
+      const jdx = path.indexOf(next, idx);
+      if (jdx < 0) return false;
       matches[k] = path.substring(idx, jdx);
       idx = jdx + next.length;
     } else {

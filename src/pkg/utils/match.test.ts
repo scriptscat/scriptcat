@@ -926,6 +926,24 @@ describe.concurrent("通配符后的最后一段在网址中重复出现", () =>
       expect(isUrlIncluded(page, rules)).toBe(true);
     }
   });
+  it.concurrent("最后一个 * 之后含 ? 时，整段匹配结尾", () => {
+    const page = "https://example.com/?q=vv?";
+    const include = extractUrlPatterns(["@include *v?"]);
+    const exclude = extractUrlPatterns(["@match https://example.com/*", "@exclude *v?"]);
+    expect(isUrlIncluded(page, include)).toBe(true);
+    expect(isUrlIncluded(page, exclude)).toBe(false);
+    expect(isUrlIncluded(`${page}x`, include)).toBe(false);
+
+    const repeated = extractUrlPatterns(["@include *a?c"]);
+    expect(isUrlIncluded("https://example.com/abcabc", repeated)).toBe(true);
+    expect(isUrlIncluded("https://example.com/abcabc?", repeated)).toBe(true);
+    expect(isUrlIncluded("https://example.com/abcabcd", repeated)).toBe(false);
+  });
+  it.concurrent("最后一个 * 之后含 ? 时，不与前面已匹配的内容重叠", () => {
+    const rules = extractUrlPatterns(["@include *example.com/ab*b?"]);
+    expect(isUrlIncluded("https://example.com/abc", rules)).toBe(false);
+    expect(isUrlIncluded("https://example.com/abbc", rules)).toBe(true);
+  });
   it.concurrent("exclude 同样生效", () => {
     const rules = extractUrlPatterns(["@match https://example.com/*", "@exclude https://example.com/*/edit"]);
     expect(isUrlIncluded("https://example.com/a/edit/b/edit", rules)).toBe(false);
