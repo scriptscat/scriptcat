@@ -203,11 +203,27 @@ Commits must be single-purpose and **start with a gitmoji emoji** — use the ac
 | 🔧 / 👷 / 💚 | Config / CI / CI fix |
 | 🔖 | Release / version bump |
 
-Work from a feature branch or fork and open PRs against `main`. Chinese PR titles are preferred for changelog generation.
+Work from a feature branch or fork. Chinese PR titles are preferred for changelog generation.
 
 Use `.github/pull_request_template.md` as the starting point. It is intentionally lightweight for human-authored PRs; agents should preserve its checklist and expand `Description / 描述` only when useful. The detailed structure is defined in [`pull-request.md`](./pull-request.md). Keep exact commands and results in `验证`, describe UI evidence when the change is visual, and do not claim checks or evidence that did not happen.
 
 ### Revision, Scope, and Publication Binding
+
+**Choose one base before branching.** `main` tracks stable and is the default PR base. The active beta branch
+(`release/vX.Y`) can be ahead of stable. Maintainers merge `main` into beta during development and merge beta
+back into `main` only when that version ships as stable.
+
+- **Routine fixes affecting stable** go to `main` only, even when both branches are affected. If beta's
+  implementation differs or a conflict is likely, describe the needed adaptation in the original PR.
+  Do not open a second PR for the same fix.
+- **Beta-only bugs** and **changes with broad impact** go to the active beta branch only. For example, a
+  change to how GM values are stored needs beta validation first even if it fixes a bug in stable.
+
+**Branch synchronization is a separate task.** Unless explicitly asked to sync, do not include a branch
+merge in the fix or open a sync PR. If a problem arises only when combining the branches, report the trigger,
+resolution and verification steps in the original PR or task response. For example, if neither branch's
+compiled cache is compatible with the merged code, flag the need for a new cache version distinct from both
+and a rebuild check on upgrade from each branch.
 
 Before reviewing or reporting a branch or pull request, or creating/updating a pull request or pushing its
 branch, bind the artifact, revision, and scope to the current remote state:
@@ -216,8 +232,8 @@ branch, bind the artifact, revision, and scope to the current remote state:
    branch, and head SHA. If only a local branch or commit is available, record its SHA and label all results
    local-only; do not call them final pull-request evidence.
 2. Fetch the current base and relevant head refs before choosing the parent or diff. For a new pull request,
-   fetch `origin/main` and branch from that ref. For an existing pull request, fetch the recorded head repository
-   and branch.
+   branch from the freshly fetched base in the upstream repository (`origin/<base>` if `origin` is upstream).
+   For an existing pull request, fetch the recorded head repository and branch.
 3. Compare the local SHA used for review or publication with the live branch/PR head using `git rev-parse HEAD`,
    `git ls-remote <head-remote> refs/heads/<head-branch>` when a remote head exists, and the live pull-request
    metadata. A local `HEAD` or tracking ref is not evidence of the pull-request head. If any identity differs,
