@@ -208,6 +208,41 @@ describe("ResourceService - createResourceByUrlFetch", () => {
     expect(updateResource).toHaveBeenCalledWith(script.uuid, expect.objectContaining({ url }), "resource", oldResource);
   });
 
+  describe("重新读取 file 协议资源", () => {
+    const url = "file:///tmp/scriptcat-lib.js";
+    const stored = (sha512: string): Resource => {
+      const resource = resourceModel(url, "old", 1000);
+      return { ...resource, base64: "", link: { user: true }, hash: { ...resource.hash, sha512 } };
+    };
+    const fetched = (content: string, sha512: string): Resource => {
+      const resource = resourceModel(url, content, 2000);
+      return { ...resource, link: {}, hash: { ...resource.hash, sha512 } };
+    };
+
+    it("内容没变时不写回存储，仍返回读取到的内容", async () => {
+      vi.spyOn(service, "createResourceByUrlFetch").mockResolvedValue(fetched("old", "a"));
+      const save = vi.spyOn(service.resourceDAO, "save");
+
+      const res = await service.updateResource("user", parseUrlSRI(url), "require", stored("a"));
+
+      expect(res).toMatchObject({ content: "old", base64: "", hash: { sha512: "a" }, link: { user: true } });
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["内容改变", "user", stored("a"), fetched("new", "b")],
+      ["脚本尚未登记引用", "other", stored("a"), fetched("old", "a")],
+      ["旧记录仍带有 base64 副本", "user", { ...stored("a"), base64: btoa("old") }, fetched("old", "a")],
+    ])("%s时写入存储", async (_label, uuid, oldResource, resource) => {
+      vi.spyOn(service, "createResourceByUrlFetch").mockResolvedValue(resource);
+      const save = vi.spyOn(service.resourceDAO, "save");
+
+      await service.updateResource(uuid, parseUrlSRI(url), "require", oldResource);
+
+      expect(save).toHaveBeenCalledOnce();
+    });
+  });
+
   it("已有旧资源时下载失败应返回旧资源", async () => {
     const url = "https://example.com/fallback.css";
     const oldResource = resourceModel(url, "old-content");

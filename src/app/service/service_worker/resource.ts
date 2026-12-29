@@ -254,6 +254,19 @@ export class ResourceService {
     });
   }
 
+  // file:// 每次载入页面都会重新读取，内容没变时不必写回整份资源。
+  // 远程资源仍要写入：updatetime 决定何时再次下载。旧版本留下的 base64 副本也要借写入去掉
+  private isLocalFileUnchanged(uuid: string, u: TUrlSRIInfo, stored: Resource, fetched: Resource) {
+    return (
+      u.url.startsWith("file:///") &&
+      !!fetched.hash.sha512 &&
+      stored.hash.sha512 === fetched.hash.sha512 &&
+      stored.contentType === fetched.contentType &&
+      !!stored.link[uuid] &&
+      !(stored.content && stored.base64)
+    );
+  }
+
   async updateResource(uuid: string, u: TUrlSRIInfo, type: ResourceType, oldResources: Resource | undefined) {
     let result: Resource;
     let resource: Resource | undefined;
@@ -278,6 +291,10 @@ export class ResourceService {
             hash: resource.hash,
             updatetime: resource.updatetime,
           };
+          if (this.isLocalFileUnchanged(uuid, u, oldResources, resource)) {
+            await this.dropRedundantBase64(result);
+            return result;
+          }
           await this.saveAndLink(result, uuid).catch(console.warn);
           this.logger.info("reload resource success", { url: u.url });
         }
