@@ -64,7 +64,7 @@ export function parseMetadataLines(code: string): MetadataLine[] {
 }
 
 // 从脚本代码抽出Metadata
-export function parseMetadata(code: string): SCMetadata | null {
+export function parseMetadata(code: string, source: "script" | "update" = "script"): SCMetadata | null {
   let isSubscribe = false;
   let headerContent: string;
   let m: RegExpExecArray | null;
@@ -82,7 +82,9 @@ export function parseMetadata(code: string): SCMetadata | null {
     const values = metadata[key] || (metadata[key] = []);
     values.push(val);
   }
-  if (!metadata.name || Object.keys(metadata).length < 3) return null;
+  // OpenUserJS 的独立更新地址只返回 @name 和 @version，脚本全文仍按原规则校验。
+  const minimalUpdate = source === "update" && !isSubscribe && metadata.name?.[0] && metadata.version?.[0];
+  if (!metadata.name || (!minimalUpdate && Object.keys(metadata).length < 3)) return null;
   if (!metadata.namespace) metadata.namespace = [""];
   if (isSubscribe) metadata.usersubscribe = []; // 如果是 user.sub.js, 在 metadata 会有一个额外的 usersubscribe
   return metadata;

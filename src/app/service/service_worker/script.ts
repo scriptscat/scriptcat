@@ -1089,7 +1089,7 @@ export class ScriptService {
         : undefined;
     const fetchMetadata = async (url: string) => {
       const code = await fetchScriptBody(url, signal);
-      const metadata = parseMetadata(code);
+      const metadata = parseMetadata(code, downloadUrl && url !== downloadUrl ? "update" : "script");
       if (!metadata) throw new ScriptSourceError("invalid", "parse metadata failed");
       return { code, codeUrl: url, metadata };
     };

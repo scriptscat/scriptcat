@@ -2274,6 +2274,26 @@ describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退
     h.fetchScriptBody.mockReset();
   });
 
+  const minimalMeta = "// ==UserScript==\n// @version    2.0\n// @name    回退目标\n// ==/UserScript==";
+
+  it("OpenUserJS 的独立检查地址只返回 @version 和 @name 时也能发现更新 (#1945)", async () => {
+    const { service, scriptDAO } = buildService();
+    const checkUpdateUrl = "https://openuserjs.org/meta/example/test.meta.js";
+    await saveTarget(scriptDAO, { checkUpdateUrl });
+    h.fetchScriptBody.mockResolvedValue(minimalMeta);
+
+    await expect(service.checkUpdateAvailable("u-fallback")).resolves.toMatchObject({ uuid: "u-fallback" });
+    expect(h.fetchScriptBody.mock.calls.map(([url]) => url)).toEqual([checkUpdateUrl]);
+  });
+
+  it("直接检查下载地址时仍拒绝只有 @version 和 @name 的脚本", async () => {
+    const { service, scriptDAO } = buildService();
+    await saveTarget(scriptDAO, { checkUpdateUrl: USER_URL });
+    h.fetchScriptBody.mockResolvedValue(minimalMeta);
+
+    await expect(service.checkUpdateAvailable("u-fallback")).rejects.toMatchObject({ kind: "invalid" });
+  });
+
   it("meta.js 请求失败时改用安装地址检查，仅日期后缀变化也判定为有更新", async () => {
     const { service, scriptDAO } = buildService();
     await saveTarget(scriptDAO);
