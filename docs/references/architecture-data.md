@@ -107,6 +107,8 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
 - **Layout.** Small stores stay in one record, `value:<storageName>`. Larger ones keep only a header there (metadata,
   shard count, total weight and key count) and put the values in `valueShard:<shards>:<index>:<storageName>`, chosen by a
   hash of the key. The hash and key format are persisted: never change them without a migration.
+- **Change events.** `storage.onChanged` omits keys whose content did not change, so the header carries a `revision` that
+  differs on every write. Watching `value:<storageName>` alone is therefore enough to notice any change to a store.
 - **Shard count** is a power of two up to 64, derived from the store's *weight* (key and value length plus a constant per
   key, because many tiny keys are slow to write even when they are few bytes). It grows as data grows and shrinks only
   when a quarter or less of the shards are needed, so edits near a boundary do not keep re-sharding.

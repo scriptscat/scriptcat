@@ -14,7 +14,8 @@ type ValueMeta = Omit<Value, "data">;
 type Shard = Record<string, any>;
 type Stats = { weight: number; count: number };
 // 分片后存放在 value:<storageName> 的头记录，值在各分片里
-type ShardHeader = ValueMeta & Stats & { shards: number };
+// revision 每次写入都不同：storage.onChanged 不包含内容没变的 key，等长的改动否则不会触发头记录的通知
+type ShardHeader = ValueMeta & Stats & { shards: number; revision?: string };
 
 const VALUE_PREFIX = "value:";
 // 不能以 value: 开头，否则会被当成值记录
@@ -261,7 +262,12 @@ export class ValueDAO {
     if (next === 1) {
       items[valueKey(storageName)] = { ...meta, data: shards[0] } satisfies Value;
     } else {
-      items[valueKey(storageName)] = { ...meta, ...stats, shards: next } satisfies ShardHeader;
+      items[valueKey(storageName)] = {
+        ...meta,
+        ...stats,
+        shards: next,
+        revision: crypto.randomUUID(),
+      } satisfies ShardHeader;
       for (const index of touched) items[shardKey(storageName, next, index)] = shards[index];
     }
     await saveStorageRecord(items);
@@ -320,7 +326,7 @@ export class ValueDAO {
       const record = await getStorageRecord([valueKey(storageName), ...keys]);
       const header = record[valueKey(storageName)] as ShardHeader | Value | undefined;
       if (!header || !("shards" in header) || header.shards !== stored.shards) continue;
-      const { shards: _shards, weight, count: keyCount, ...meta } = header;
+      const { shards: _shards, revision: _revision, weight, count: keyCount, ...meta } = header;
       const shards = keys.map((key) => record[key] as Shard | undefined);
       // 空分片也会写入，读不到就是缺失
       if (shards.every((shard) => shard !== undefined)) {

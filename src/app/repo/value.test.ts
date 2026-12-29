@@ -89,6 +89,33 @@ describe("ValueDAO", () => {
     expect(keys).toContain(HEAD);
   });
 
+  // storage.onChanged 不包含内容没变的 key，只监听 value:<storageName> 的一方靠头记录得知分片有改动
+  it("分片后每次写入都会改变头记录，即使总权重与 key 数量不变", async () => {
+    await write({ ...makeData(300, 1000), n: 1 });
+    const heads = [(await stored())[HEAD]];
+    for (const n of [2, 3]) {
+      await write({ n });
+      heads.push((await stored())[HEAD]);
+    }
+    expect(heads.map(({ weight, count, shards }) => ({ weight, count, shards }))).toEqual(
+      Array(3).fill({ weight: heads[0].weight, count: 301, shards: 8 })
+    );
+    expect(heads[1]).not.toEqual(heads[0]);
+    expect(heads[2]).not.toEqual(heads[1]);
+    // 只用于触发通知，不属于值记录的内容
+    expect(await new ValueDAO().get(NAME)).toEqual(makeValue({ ...makeData(300, 1000), n: 3 }));
+  });
+
+  it("两个 SW 从同一份数据各自写入时，头记录也互不相同", async () => {
+    await write({ ...makeData(300, 1000), n: 1 });
+    const peer = new ValueDAO();
+    const record = (await peer.open(NAME))!;
+    await write({ n: 2 });
+    const mine = (await stored())[HEAD];
+    await peer.commit(NAME, record, new Map([["n", 3]]));
+    expect((await stored())[HEAD]).not.toEqual(mine);
+  });
+
   // 期望值由独立实现算出。哈希或分片 key 的格式一旦改变，已落盘的数据就读不到了
   it("key 所在的分片是持久化格式，不能改变", async () => {
     const expected = { "": 1, key_0: 6, token: 3, 设置: 7, "😀": 1, "a.b:c": 4 };
