@@ -347,4 +347,24 @@ describe.concurrent("stackAsyncTask 测试", () => {
     expect(order).toEqual([0, 1, 2, 3, 4]);
     expect(results).toEqual([0, 1, 2, 3, 4]);
   });
+
+  // 很多 key 只用一次，空闲的队列会成批移除；还有任务的队列必须留下，否则同 key 的后续任务会与它并发
+  it.concurrent("大量新 key 触发清理时，仍有任务的队列保持串行", async () => {
+    const busy = generateKey("busy");
+    const gate = setupBlockingTask(busy);
+    for (let i = 0; i < 250; i++) {
+      await stackAsyncTask(generateKey(`once-${i}`), () => i);
+    }
+
+    let started = false;
+    const next = stackAsyncTask(busy, () => {
+      started = true;
+    });
+    await flush();
+    expect(started).toBe(false);
+
+    gate.resolve();
+    await next;
+    expect(started).toBe(true);
+  });
 });

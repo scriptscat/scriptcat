@@ -18,11 +18,26 @@ type TStack<T> = {
 // 全局存储不同 key 对应的任务队列
 const stacks = {} as Record<string, TStack<any>>;
 
+// 很多 key 每次请求都不同，留着会一直累积。只在新增 key 时成批移除空闲的队列，反复使用的 key 不必每次重建
+const SWEEP_INTERVAL = 100;
+let createdSinceSweep = 0;
+
+const createStack = (key: string): TStack<any> => {
+  createdSinceSweep += 1;
+  if (createdSinceSweep >= SWEEP_INTERVAL) {
+    createdSinceSweep = 0;
+    for (const k of Object.keys(stacks)) {
+      if (!stacks[k].tail) delete stacks[k];
+    }
+  }
+  return (stacks[key] = { head: null, tail: null });
+};
+
 /**
  * 异步执行任务队列中的任务
  * 会依次从 head 开始执行，直到队列为空
  */
-const startAsync = async <T>(key: string, stack: TStack<T>) => {
+const startAsync = async <T>(stack: TStack<T>) => {
   let node;
   while ((node = stack.head)) {
     const { task, resolve, reject } = node;
@@ -43,8 +58,8 @@ const startAsync = async <T>(key: string, stack: TStack<T>) => {
     node.next = null;
   }
 
-  // 队列已空，移除整个队列：很多 key 每次请求都不同，留着会一直累积
-  delete stacks[key];
+  // 当队列为空时，重置 tail
+  stack.tail = null;
 };
 
 /**
@@ -54,7 +69,7 @@ const startAsync = async <T>(key: string, stack: TStack<T>) => {
 export const stackAsyncTask = <T>(key: string, task: TStackFn<T>): Promise<T> => {
   return new Promise((resolve, reject) => {
     // 获取或初始化对应 key 的队列
-    const stack: TStack<T> = stacks[key] || (stacks[key] = { head: null, tail: null });
+    const stack: TStack<T> = stacks[key] || createStack(key);
     const newNode: TNode<T> = { task, resolve, reject, next: null };
 
     // 入队逻辑
@@ -66,7 +81,7 @@ export const stackAsyncTask = <T>(key: string, task: TStackFn<T>): Promise<T> =>
       // ⚠️ 注意：此时会启动任务执行
       // 请勿在外部代码中同时多次调用 startAsync
       // 当前逻辑依赖 “!stack.tail” 判断来避免并发执行
-      startAsync<T>(key, stack);
+      startAsync<T>(stack);
     } else {
       // 队列不为空时，追加到尾部
       stack.tail.next = newNode;
