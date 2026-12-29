@@ -14,7 +14,13 @@ type ValueMeta = Omit<Value, "data">;
 type Shard = Record<string, any>;
 type Stats = { weight: number; count: number };
 // 分片后存放在 value:<storageName> 的头记录，值在各分片里
-type ShardHeader = ValueMeta & Stats & { shards: number };
+type ShardHeader = ValueMeta & Stats & ShardLayout;
+// 整条记录也保留 generation，再次分片时才不会用回刚弃用的分片 key
+type StoredValue = Value & { generation?: number };
+type Stored = ShardHeader | StoredValue | undefined;
+
+/** 一套分片的标识。generation 为 0 时不写入存储，也不出现在分片 key 里 */
+export type ShardLayout = { shards: number; generation?: number };
 
 const VALUE_PREFIX = "value:";
 // 不能以 value: 开头，否则会被当成值记录
@@ -26,14 +32,27 @@ const SPLIT_WEIGHT = 128 * 1024;
 const MERGE_WEIGHT = 32 * 1024;
 // 写入耗时同时取决于字节数和 key 数量：约 600 个小 key 的开销相当于 64 KB 内容
 const KEY_WEIGHT = 128;
+// 循环使用，使删除时能列出所有可能的分片 key。只需大于「核对头记录到删除旧分片」期间可能发生的重排次数
+const GENERATIONS = 4;
 
 const valueKey = (storageName: string) => VALUE_PREFIX + storageName;
 
-// 片数写进 key，不同布局的分片互不覆盖
-const shardKey = (storageName: string, shards: number, index: number) =>
-  `${SHARD_PREFIX}${shards}:${index}:${storageName}`;
-const shardKeys = (storageName: string, shards: number) =>
-  Array.from({ length: shards }, (_, i) => shardKey(storageName, shards, i));
+// 片数与 generation 写进 key，不同布局的分片互不覆盖
+const shardKey = (storageName: string, { shards, generation }: ShardLayout, index: number) =>
+  `${SHARD_PREFIX}${shards}${generation ? `.${generation}` : ""}:${index}:${storageName}`;
+const shardKeys = (storageName: string, layout: ShardLayout) =>
+  Array.from({ length: layout.shards }, (_, i) => shardKey(storageName, layout, i));
+
+// 未分片时没有分片需要区分，片数记为 1
+const layoutOf = (stored: Stored): ShardLayout => ({
+  shards: stored && "shards" in stored ? stored.shards : 1,
+  generation: stored?.generation,
+});
+const isSameLayout = (a: ShardLayout, b: ShardLayout) =>
+  a.shards === b.shards && (a.generation ?? 0) === (b.generation ?? 0);
+// 弃用一套分片时换新的 generation：两个 SW 没有共用的锁，即使另一方随即重排回相同片数，也不会用到正在删除的 key
+const nextGeneration = ({ shards, generation = 0 }: ShardLayout) =>
+  (shards > 1 ? (generation + 1) % GENERATIONS : generation) || undefined;
 
 // FNV-1a，末尾混合高位使低位分布均匀。结果决定 key 存放在哪一片，属于持久化格式，不能更改
 function shardIndex(key: string, shards: number): number {
@@ -90,8 +109,13 @@ export class ValueRecord {
   constructor(
     readonly meta: ValueMeta,
     readonly shards: readonly Shard[],
-    private knownStats?: Stats
+    private knownStats?: Stats,
+    readonly generation?: number
   ) {}
+
+  get layout(): ShardLayout {
+    return { shards: this.shards.length, generation: this.generation };
+  }
 
   // 未分片的记录不保存权重，用到时才计算
   get stats(): Stats {
@@ -197,16 +221,15 @@ export class ValueDAO {
   }
 
   /**
-   * 取得用于写入的快照。另一个 SW 可能已经改变片数并删掉旧分片，此时按缓存里的旧片数写回头记录会丢失其余数据，
-   * 所以先核对存储里的片数。没有记录或未分片时写入会替换整条记录，核对与重读的开销相同，直接重读。
+   * 取得用于写入的快照。另一个 SW 可能已经改变布局并删掉旧分片，此时按缓存里的旧布局写回头记录会丢失其余数据，
+   * 所以先核对存储里的布局。没有记录或未分片时写入会替换整条记录，核对与重读的开销相同，直接重读。
    */
   async open(storageName: string): Promise<ValueRecord | undefined> {
     const record = await this.load(storageName);
     if (!(await this.sharedWithPeer())) return record;
     if (record && record.shards.length > 1) {
-      const stored: ShardHeader | Value | undefined = await getStorage(valueKey(storageName));
-      const shards = stored && "shards" in stored ? stored.shards : 1;
-      if (shards === record.shards.length) return record;
+      const stored: Stored = await getStorage(valueKey(storageName));
+      if (isSameLayout(layoutOf(stored), record.layout)) return record;
     }
     const refreshed = await this.refresh(storageName);
     if (record) this.onRefreshed(storageName, record.toValue().data, refreshed?.toValue().data ?? {});
@@ -216,13 +239,13 @@ export class ValueDAO {
   /**
    * 在 record 的基础上写入 changes（值为 undefined 表示删除），只写受影响的分片；片数需要变化时重排全部数据。
    * 一次 storage.set 是原子的，中途退出时存储里仍是完整的旧数据或新数据。
-   * 重排后返回旧片数，由调用方用 dropShards 清理。
+   * 重排后返回旧布局，由调用方用 dropShards 清理。
    */
   async commit(
     storageName: string,
     record: ValueRecord,
     changes: ReadonlyMap<string, unknown>
-  ): Promise<number | undefined> {
+  ): Promise<ShardLayout | undefined> {
     const { meta } = record;
     const current = record.shards.length;
     let shards = [...record.shards];
@@ -249,7 +272,9 @@ export class ValueDAO {
     }
 
     const next = nextShardCount(current, stats);
+    let { generation } = record;
     if (next !== current) {
+      generation = nextGeneration(record.layout);
       shards = redistribute(shards, next);
       stats = measure(shards);
       // 之前记录的是旧布局的下标，缩容后可能越界
@@ -258,36 +283,47 @@ export class ValueDAO {
     }
 
     const items: Record<string, unknown> = {};
+    const kept = generation ? { generation } : {};
     if (next === 1) {
-      items[valueKey(storageName)] = { ...meta, data: shards[0] } satisfies Value;
+      items[valueKey(storageName)] = { ...meta, ...kept, data: shards[0] } satisfies StoredValue;
     } else {
-      items[valueKey(storageName)] = { ...meta, ...stats, shards: next } satisfies ShardHeader;
-      for (const index of touched) items[shardKey(storageName, next, index)] = shards[index];
+      items[valueKey(storageName)] = { ...meta, ...kept, ...stats, shards: next } satisfies ShardHeader;
+      for (const index of touched) {
+        items[shardKey(storageName, { shards: next, generation }, index)] = shards[index];
+      }
     }
     await saveStorageRecord(items);
-    this.cache?.set(storageName, Promise.resolve(new ValueRecord(meta, shards, stats)));
-    return next !== current && current > 1 ? current : undefined;
+    this.cache?.set(storageName, Promise.resolve(new ValueRecord(meta, shards, stats, generation)));
+    return next !== current && current > 1 ? record.layout : undefined;
   }
 
-  /** 清理重排后不再使用的分片。头记录仍指向该片数时不删除 */
-  async dropShards(storageName: string, shards: number): Promise<void> {
-    const stored: ShardHeader | Value | undefined = await getStorage(valueKey(storageName));
-    if (stored && "shards" in stored && stored.shards === shards) return;
-    await deletesStorage(shardKeys(storageName, shards));
+  /** 清理重排后不再使用的分片。头记录仍指向该布局时不删除 */
+  async dropShards(storageName: string, layout: ShardLayout): Promise<void> {
+    const stored: Stored = await getStorage(valueKey(storageName));
+    if (stored && isSameLayout(layoutOf(stored), layout)) return;
+    await deletesStorage(shardKeys(storageName, layout));
   }
 
   /** 整体替换 */
   async save(storageName: string, value: Value): Promise<void> {
-    const previous = (await this.load(storageName))?.shards.length ?? 1;
+    const previous = (await this.load(storageName))?.layout ?? { shards: 1 };
     const { data, ...meta } = value;
-    await this.commit(storageName, new ValueRecord(meta, [{}]), new Map(Object.entries(data)));
-    if (previous > 1) await this.dropShards(storageName, previous);
+    await this.commit(
+      storageName,
+      new ValueRecord(meta, [{}], undefined, nextGeneration(previous)),
+      new Map(Object.entries(data))
+    );
+    if (previous.shards > 1) await this.dropShards(storageName, previous);
   }
 
   async delete(storageName: string): Promise<void> {
     const keys = [valueKey(storageName)];
-    // 重排中断时可能留下其他片数的分片，一并删除
-    for (let shards = 2; shards <= MAX_SHARDS; shards *= 2) keys.push(...shardKeys(storageName, shards));
+    // 重排中断时可能留下其他布局的分片，一并删除
+    for (let shards = 2; shards <= MAX_SHARDS; shards *= 2) {
+      for (let generation = 0; generation < GENERATIONS; generation++) {
+        keys.push(...shardKeys(storageName, { shards, generation }));
+      }
+    }
     await deletesStorage(keys);
     this.cache?.delete(storageName);
   }
@@ -309,22 +345,22 @@ export class ValueDAO {
   private async fetch(storageName: string): Promise<ValueRecord | undefined> {
     // 读到头记录之后布局可能被改变、旧分片被删除，此时按新的头记录重读
     for (let attempt = 0; attempt < 3; attempt++) {
-      const stored: ShardHeader | Value | undefined = await getStorage(valueKey(storageName));
+      const stored: Stored = await getStorage(valueKey(storageName));
       if (!stored) return undefined;
       if (!("shards" in stored)) {
-        const { data, ...meta } = stored;
-        return new ValueRecord(meta, [data]);
+        const { data, generation, ...meta } = stored;
+        return new ValueRecord(meta, [data], undefined, generation);
       }
-      const keys = shardKeys(storageName, stored.shards);
+      const keys = shardKeys(storageName, layoutOf(stored));
       // 连同头记录一起读：两次读取之间另一个 SW 可能写入过，头记录与分片必须来自同一版本
       const record = await getStorageRecord([valueKey(storageName), ...keys]);
-      const header = record[valueKey(storageName)] as ShardHeader | Value | undefined;
-      if (!header || !("shards" in header) || header.shards !== stored.shards) continue;
-      const { shards: _shards, weight, count: keyCount, ...meta } = header;
+      const header = record[valueKey(storageName)] as Stored;
+      if (!header || !("shards" in header) || !isSameLayout(header, stored)) continue;
+      const { shards: _shards, generation, weight, count: keyCount, ...meta } = header;
       const shards = keys.map((key) => record[key] as Shard | undefined);
       // 空分片也会写入，读不到就是缺失
       if (shards.every((shard) => shard !== undefined)) {
-        return new ValueRecord(meta, shards, { weight, count: keyCount });
+        return new ValueRecord(meta, shards, { weight, count: keyCount }, generation);
       }
     }
     throw new Error(`value shards missing: ${storageName}`);

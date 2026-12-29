@@ -326,7 +326,7 @@ describe("ValueService —— 普通窗口与隐身窗口的 SW 共用存储", (
     await writing;
     await normal.dropShards(storageName, staleShards!);
 
-    expect(staleShards).toBe(8);
+    expect(staleShards).toEqual({ shards: 8 });
     expect(await read()).toEqual({ ...data, mine: 1 });
   });
 });
