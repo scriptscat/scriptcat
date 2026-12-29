@@ -54,7 +54,8 @@ Design notes:
   `getKeys` (Chrome < 130, Firefox < 143) do that as a fallback and drop what they don't need.
 - A subclass that overrides `joinKey` can hash keys (e.g. resources keyed by URL via a UUID-v5 namespace).
 - **Uncached read-modify-write is asynchronous.** Serialize writers that share a field, as `ResourceService` does
-  for `Resource.link`.
+  for `Resource.link`. Do slow work such as hashing before taking the lock, then read the record again inside it and
+  merge into that: a record read before the lock may already be outdated, and saving it whole undoes the newer write.
 - **Storage errors reject.** `chrome.runtime.lastError` becomes a rejected promise; a failed cache load is retried on
   the next read.
 

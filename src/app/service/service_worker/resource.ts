@@ -453,31 +453,42 @@ export class ResourceService {
     if (!data.source && !data.base64) {
       return undefined;
     }
-    const now = Date.now();
-    const ts = data.meta.ts || 0;
-    const existing = await this.resourceDAO.get(data.meta.url);
+    const { url } = data.meta;
     // 下载失败时会存一条 contentType 为空的占位记录(见 updateResource)，它不是有效资源，必须用备份内容替换(#1150)
-    let res = existing?.contentType ? existing : undefined;
-    if (!res) {
-      // 新增资源(或替换下载失败的空记录，已有的脚本关联由 saveAndLink 保留)
-      const blob = data.source ? new Blob([data.source]) : base64ToBlob(data.base64);
-      const [hash, base64] = await Promise.all([this.calculateHash(blob), blobToBase64(blob)]);
-      res = {
-        url: data.meta.url,
-        content: data.source || "",
-        contentType: data.meta.mimetype || "",
-        hash,
-        base64,
-        link: {},
-        type,
-        createtime: ts ? Math.min(ts, now) : now,
-        updatetime: ts ? Math.min(ts, now) : now,
-      };
-    } else {
-      res.updatetime = now;
-    }
-    // 必须是无则创建的保存，而非 update(键不存在时返回 false 不落库)——否则备份中的新资源永不入库(#1150)
-    return await this.saveAndLink(res, uuid);
+    const existing = await this.resourceDAO.get(url);
+    let backup = existing?.contentType ? undefined : await this.createResourceByBackup(data, type);
+    return this.withResourceLock(async () => {
+      // 等待期间其它脚本可能已更新或删除同一 URL 的资源，以锁内读到的记录为准
+      const current = await this.resourceDAO.get(url);
+      const link = { ...current?.link, [uuid]: true };
+      if (current?.contentType) {
+        const updatetime = Math.max(current.updatetime ?? 0, Date.now());
+        return this.resourceDAO.save({ ...current, link, updatetime });
+      }
+      backup ??= await this.createResourceByBackup(data, type);
+      // 必须是无则创建的保存，而非 update(键不存在时返回 false 不落库)——否则备份中的新资源永不入库(#1150)
+      return this.resourceDAO.save({ ...backup, link });
+    });
+  }
+
+  private async createResourceByBackup(data: ResourceBackup, type: ResourceType): Promise<Resource> {
+    const now = Date.now();
+    const time = data.meta.ts ? Math.min(data.meta.ts, now) : now;
+    const blob = data.source ? new Blob([data.source]) : base64ToBlob(data.base64);
+    const [hash, base64] = await Promise.all([this.calculateHash(blob), blobToBase64(blob)]);
+    const resource: Resource = {
+      url: data.meta.url,
+      content: data.source || "",
+      contentType: data.meta.mimetype || "",
+      hash,
+      base64,
+      link: {},
+      type,
+      createtime: time,
+      updatetime: time,
+    };
+    await this.dropRedundantBase64(resource);
+    return resource;
   }
 
   async getScriptResourcePage(script: Script, offset = 0, limit = RESOURCE_LIST_PAGE_SIZE): Promise<ResourceListPage> {
