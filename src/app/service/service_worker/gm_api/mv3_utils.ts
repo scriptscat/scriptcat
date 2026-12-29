@@ -1,23 +1,32 @@
-import { stackAsyncTask } from "@App/pkg/utils/async_queue";
 import { isFirefox } from "@App/pkg/utils/utils";
-import { type FetchXHR } from "@App/pkg/utils/xhr/fetch_xhr";
 import { scXhrRequests } from "./gm_xhr";
 import { INTERNAL_DNR_PRIORITY } from "../dnr_rule_ids";
 
 const bFirefox = isFirefox();
-type TbgMarkerMapEntry = {
-  markerID: string;
-  reqId?: string;
-  r?: any;
-  url: string;
-  resolvePromise: (r: any) => void;
-};
-const bgMarkerMap = new Map<string, TbgMarkerMapEntry>();
-export const normalizeBackgroundRequestUrl = (url: string) => {
+
+/**
+ * Firefox 把 markerID 附在请求 URL 的 fragment 里：fragment 不会发送到服务器，也不影响缓存与 responseURL，
+ * 但 webRequest 的 details.url 与 DNR 的 urlFilter 都能看到它，因此每个后台请求都能直接辨认。
+ */
+const FRAGMENT_MARKER = "~sc-request-marker~";
+
+const markRequestUrl = (url: string, markerID: string) => {
   const u = new URL(url);
-  // input "https://user:passwd@httpbingo.org/basic-auth/user/passwd?q=1&r=2"
-  // output "https://httpbingo.org/basic-auth/user/passwd?q=1&r=2"
-  return `${u.origin}${u.pathname}${u.search}`;
+  // data: / blob: 不经过 webRequest 与 DNR，不需要标记
+  if (u.protocol !== "http:" && u.protocol !== "https:") return url;
+  u.hash = `${u.hash}${FRAGMENT_MARKER}${markerID}`;
+  return u.href;
+};
+
+export const getMarkerID = (url: string) => {
+  const i = url.lastIndexOf(FRAGMENT_MARKER);
+  return i < 0 ? undefined : url.slice(i + FRAGMENT_MARKER.length);
+};
+
+/** 还原脚本可见的 URL。重定向目标没有自己的 fragment 时会继承标记，所以重定向后的 URL 也要还原 */
+export const stripRequestMarker = (url: string) => {
+  const i = url.lastIndexOf(FRAGMENT_MARKER);
+  return i < 0 ? url : url.slice(0, i).replace(/#$/, "");
 };
 
 /**
@@ -74,31 +83,14 @@ type SetupParams = {
   cleanupOnAPIError: (requestId: string) => void;
 };
 
-type SendContext = {
-  markerID: string;
-  url: string;
-};
-
 export interface GmXhrRequestLinker {
   setup(params: SetupParams): void;
   prepareRequest(details: GMSend.XHRDetails, headers: { [key: string]: string }, markerID: string): void;
-  send(
-    baseXHR: FetchXHR | XMLHttpRequest,
-    data: XMLHttpRequestBodyInit | null | undefined,
-    context: SendContext
-  ): Promise<any> | any;
+  /** 实际发出的 URL；DNR 规则的 urlFilter 必须用同一个 URL */
+  requestUrl(url: string, markerID: string): string;
+  /** 只匹配该请求及其重定向的 DNR urlFilter；浏览器无法按请求辨认时返回 undefined */
+  requestUrlFilter(markerID: string): string | undefined;
 }
-
-const resolver = (o: TbgMarkerMapEntry) => {
-  const resolvePromise = o.resolvePromise;
-  const result = o.r;
-  bgMarkerMap.delete(o.url);
-  bgMarkerMap.delete(o.markerID);
-  scXhrRequests.set(o.reqId!, o.markerID);
-  scXhrRequests.set(o.markerID, o.reqId!);
-  o.r = null;
-  resolvePromise(result);
-};
 
 export class FirefoxWebRequestLinker implements GmXhrRequestLinker {
   private readonly currentOrigin: string = new URL(chrome.runtime.getURL("/")).origin;
@@ -113,16 +105,11 @@ export class FirefoxWebRequestLinker implements GmXhrRequestLinker {
           return undefined;
         }
         if (details.tabId === -1 && isRequestInitiatorOriginMatched(details, this.currentOrigin)) {
-          const wURL = normalizeBackgroundRequestUrl(details.url);
-          const o = bgMarkerMap.get(wURL);
-          if (o) {
-            bgMarkerMap.delete(wURL);
-            o.reqId = details.requestId;
-            resolver(o);
-          } else if (scXhrRequests.has(details.requestId)) {
-            // redirection to new url
-          } else {
-            console.error(`onBeforeRequest: No marker ID record for ${wURL}`);
+          const markerID = getMarkerID(details.url);
+          // 事件可能晚于请求结束才送达：标记已被收尾清理的不再关联，否则留下无人清理的记录
+          if (markerID && scXhrRequests.has(markerID)) {
+            scXhrRequests.set(details.requestId, markerID);
+            scXhrRequests.set(markerID, details.requestId); // 用于清理
           }
         }
       },
@@ -134,32 +121,16 @@ export class FirefoxWebRequestLinker implements GmXhrRequestLinker {
     );
   }
 
-  prepareRequest(_details: GMSend.XHRDetails, _headers: { [key: string]: string }, _markerID: string) {
-    // Firefox links background requests through webRequest requestId capture.
+  prepareRequest(_details: GMSend.XHRDetails, _headers: { [key: string]: string }, markerID: string) {
+    scXhrRequests.set(markerID, ""); // 登记为进行中，requestId 由 onBeforeRequest 填入
   }
 
-  async send(
-    baseXHR: FetchXHR | XMLHttpRequest,
-    data: XMLHttpRequestBodyInit | null | undefined,
-    { markerID, url }: SendContext
-  ) {
-    // Send data (if any)
-    if (!markerID) return baseXHR.send(data);
-    const fn = (resolve: any, _reject: any) => {
-      const wURL = normalizeBackgroundRequestUrl(url);
-      const o: TbgMarkerMapEntry = {
-        url: wURL,
-        markerID,
-        resolvePromise: resolve,
-      };
-      bgMarkerMap.delete(markerID);
-      bgMarkerMap.delete(wURL);
-      bgMarkerMap.set(markerID, o);
-      bgMarkerMap.set(wURL, o);
-      // Send data (if any)
-      o.r = baseXHR.send(data);
-    };
-    return await stackAsyncTask("bg_gm_xhr_queue", () => new Promise(fn));
+  requestUrl(url: string, markerID: string) {
+    return markerID ? markRequestUrl(url, markerID) : url;
+  }
+
+  requestUrlFilter(markerID: string) {
+    return `${FRAGMENT_MARKER}${markerID}|`;
   }
 }
 
@@ -206,8 +177,12 @@ export class ChromiumHeaderMarkerLinker implements GmXhrRequestLinker {
     headers["x-sc-request-marker"] = `${markerID}`;
   }
 
-  send(baseXHR: FetchXHR | XMLHttpRequest, data: XMLHttpRequestBodyInit | null | undefined, _context?: SendContext) {
-    return baseXHR.send(data);
+  requestUrl(url: string, _markerID: string) {
+    return url;
+  }
+
+  requestUrlFilter(_markerID: string) {
+    return undefined;
   }
 }
 

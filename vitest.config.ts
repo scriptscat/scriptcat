@@ -25,6 +25,7 @@ const tplPlugin = {
 //   - module-level sharedInitCopy captured against wrong window: create_context.test.ts
 //   - 沙盒断言依赖 vmThreads 中不可用的原生 happy-dom Window 语义：exec_script.test.ts
 //   - 替换 Dexie 的 IndexedDB 来源并打开 dao.ts 的 Dexie 单例，共享模块会泄漏给其它文件：migrate.test.ts、logger.test.ts
+//   - 浏览器类型在模块加载时判断，需在导入前设为 Firefox：gm_xhr_firefox.test.ts
 const ISOLATED = [
   "src/app/migrate.test.ts",
   "src/app/repo/logger.test.ts",
@@ -32,6 +33,7 @@ const ISOLATED = [
   "src/pkg/utils/skill-zip.test.ts",
   "src/app/service/content/create_context.test.ts",
   "src/app/service/content/exec_script.test.ts",
+  "src/app/service/service_worker/gm_api/gm_xhr_firefox.test.ts",
 ];
 
 const BASE_EXCLUDE = ["**/node_modules/**", "**/.claude/**", "**/.dev-kit/**", "e2e/**"];

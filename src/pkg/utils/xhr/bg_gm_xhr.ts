@@ -391,7 +391,13 @@ export class BgGMXhr {
         baseXHR.onloadend = callback;
       }
 
-      baseXHR.open(details.method ?? "GET", url, true, details.user, details.password);
+      baseXHR.open(
+        details.method ?? "GET",
+        gmXhrRequestLinker.requestUrl(url, this.markerID),
+        true,
+        details.user,
+        details.password
+      );
 
       if (details.responseType === "blob" || details.responseType === "document") {
         const err = new Error(
@@ -475,7 +481,7 @@ export class BgGMXhr {
         rawData = new Blob([rawData], { type: "application/octet-stream" });
       }
 
-      await gmXhrRequestLinker.send(baseXHR, rawData ?? null, { markerID: this.markerID, url });
+      await baseXHR.send(rawData ?? null);
     };
 
     await prepareXHR();
