@@ -33,7 +33,8 @@
 - 定时检查由 `onRegularUpdateCheckAlarm` 根据更新周期与上次调度时间（`checkupdate_script_lasttime`，独立于内存结果缓存）触发 `checkScriptUpdate({ checkType: "system" })`。
   后台定时检查发现可提醒的更新后，站点切换入口可以用 `dontCheckNow: true` 打开更新页，直接使用已有结果。
   `getTargetSites` 排除已忽略对应版本、未启用或不检查更新的脚本。页面的 `?site=` 参数仅影响待更新项展示优先级，并不限制检查范围。
-- 普通 `openBatchUpdatePage` 入口优先复用已有页面，再按 `noUpdateCheck: 10 * 60 * 1000` 检查是否可以跳过重复网络检查。
+- 批量更新页全局只开一个：`openBatchUpdatePage` 优先复用已有页面，几个站点同时触发时共用同一次打开。
+  普通入口随后按 `noUpdateCheck: 10 * 60 * 1000` 检查是否可以跳过重复网络检查。
   页面上的“检查更新”则调用 `checkScriptUpdate({ checkType: "user" })`，不传上述跳过窗口。
   并发检查由 `CHECKING_UPDATE` 状态挡住并返回 `reason: "busy"`；命中跳过窗口返回 `fresh: false` 及原检查时间。
 - `_checkScriptUpdate` 根据更新周期、`checkUpdate`、检查地址及是否检查禁用脚本的配置确定资格，并记录检查开始与汇总日志；
