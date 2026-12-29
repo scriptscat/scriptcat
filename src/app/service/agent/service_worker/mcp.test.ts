@@ -4,6 +4,23 @@ import { ToolRegistry } from "@App/app/service/agent/core/tool_registry";
 import type { MCPClientFactory } from "./mcp";
 import type { MCPServerRepo } from "@App/app/repo/mcp_server_repo";
 
+const clientModule = vi.hoisted(() => ({ loaded: false }));
+vi.mock("@App/app/service/agent/core/mcp_client", () => {
+  clientModule.loaded = true;
+  return {
+    MCPClient: class {
+      async initialize() {}
+      async listTools() {
+        return [{ serverId: "lazy", name: "lazy", description: "lazy tool", inputSchema: {} }];
+      }
+      async close() {}
+      isInitialized() {
+        return true;
+      }
+    },
+  };
+});
+
 // 创建 mock MCPServerRepo
 function createMockRepo() {
   const servers = new Map<string, any>();
@@ -180,6 +197,23 @@ describe("MCPService", () => {
       releaseClose();
       await disconnect;
       expect(settled).toBe(true);
+    });
+
+    // SDK 的模块代码会构建全部协议 schema，Service Worker 每次唤醒都会重新执行
+    it("未指定工厂时，连接服务器才加载 MCP 客户端", async () => {
+      service = new MCPService(toolRegistry, { repo: createMockRepo() });
+      const server = (await service.handleMCPApi({
+        action: "addServer",
+        config: { name: "Lazy", url: "https://mcp.test.com", enabled: false },
+        scriptUuid: "test",
+      })) as any;
+      await service.init();
+      expect(clientModule.loaded).toBe(false);
+
+      await service.connectServer(server.id);
+
+      expect(clientModule.loaded).toBe(true);
+      expect(toolRegistry.getDefinitions().map((tool) => tool.description)).toEqual(["[MCP: Lazy] lazy tool"]);
     });
 
     it("列出工具失败时应关闭已初始化的客户端", async () => {
