@@ -1,3 +1,4 @@
+import LoggerCore from "@App/app/logger/core";
 import { type SystemConfig } from "@App/pkg/config/config";
 import { type Group } from "@Packages/message/server";
 import type { MessageSend } from "@Packages/message/types";
@@ -84,10 +85,15 @@ export class SystemService {
       if (!init) {
         if (await this.systemConfig.getVscodeReconnect()) {
           // 调用连接
-          vscodeConnect.connect({
-            url: await this.systemConfig.getVscodeUrl(),
-            reconnect: true,
-          });
+          vscodeConnect
+            .connect({
+              url: await this.systemConfig.getVscodeUrl(),
+              reconnect: true,
+            })
+            .catch((e) => {
+              // 首次没连上时 offscreen 会自行重连，这里只留日志
+              LoggerCore.logger({ service: "system" }).warn("vscode auto connect failed", { error: String(e) });
+            });
         }
         await cacheInstance.set<boolean>("vscodeReconnect", true);
       }

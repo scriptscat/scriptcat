@@ -116,8 +116,9 @@ const messageQueue = new MessageQueue();           // pub/sub broadcast bus
 if (typeof chrome.offscreen?.createDocument === "function") {
   // Chrome: a real offscreen document
   const server = new Server("serviceWorker", [message, swMessage]);
-  const offscreenReady = setupOffscreenDocument();   // messages to the document wait for this
-  new ServiceWorkerManager(server, messageQueue, new ServiceWorkerMessageSend(offscreenReady)).initManager();
+  const offscreen = new ServiceWorkerMessageSend(setupOffscreenDocument); // sends wait until the document exists
+  new ServiceWorkerManager(server, messageQueue, offscreen).initManager();
+  void offscreen.init().then(() => messageQueue.emit("offscreenDocumentReady", {})); // resyncs keep-alive; error logging omitted
 } else {
   // Firefox MV3: the event page IS the DOM environment, so offscreen → SW stays in-process
   const offscreenToSw = new InProcessMessage();
@@ -173,8 +174,9 @@ Services never see this difference: they receive an `IOffscreenSend` and call `.
 
 ## Message Passing
 
-Everything cross-context flows through [`packages/message`](../packages/message). It provides **two
-communication styles** over **several transports**.
+Choose the interaction first using the [message package guide](../packages/message/README.md).
+Use RPC for a single answer, a connection for a stream or repeated exchange, and a broadcast to
+announce a state change.
 
 ### Transports
 
@@ -189,8 +191,8 @@ communication styles** over **several transports**.
 | `MessageQueue` | [`message_queue.ts`](../packages/message/message_queue.ts) | Broadcast among the contexts that instantiate it — SW, Offscreen, UI pages | `chrome.runtime.sendMessage` + local `EventEmitter` |
 | `MockMessage` | [`mock_message.ts`](../packages/message/mock_message.ts) | Tests | in-memory `EventEmitter` |
 
-All transports implement the small `Message` / `MessageSend` / `MessageConnect` interfaces in
-[`types.ts`](../packages/message/types.ts), so higher layers don't care which one they got.
+The point-to-point interfaces live in [`types.ts`](../packages/message/types.ts).
+The broadcast bus has its own [`IMessageQueue`](../packages/message/message_queue.ts) interface.
 
 ### Style 1 — Request/Reply RPC (`Server` / `Group` / `Client`)
 
@@ -222,24 +224,36 @@ const value = await client.do("value/getScriptValue", { uuid });
 ### Style 2 — Pub/Sub broadcast (`MessageQueue`)
 
 [`MessageQueue`](../packages/message/message_queue.ts) is a fire-and-forget bus for **state changes** that any
-context may care about. `publish(topic, data)` both `chrome.runtime.sendMessage`s the payload to every context
-*and* emits locally; `subscribe(topic, fn)` registers a listener and returns an unsubscribe function; `emit` is
-local-only (no broadcast). `group(name)` namespaces topics and supports middleware.
+context may care about. `publish(topic, data)` sends via `chrome.runtime.sendMessage` and emits locally.
+It can run with [no remote listener](../packages/message/message_queue.test.ts). Its return tells the
+publisher nothing about whether another context observed or applied the change. A view opened later
+should read current state from the owner. If a notification arrives during that read, prevent an older
+snapshot from overwriting the newer state.
 
-This is how data stays consistent without shared memory. For example, when a script is deleted the SW
-`publish`es `deleteScripts`, and `ValueService` reacts by garbage-collecting orphaned values:
+`subscribe(topic, fn)` registers a listener and returns an unsubscribe function. `emit` is local to the
+queue instance. `group(name)` namespaces topics and supports middleware.
+
+This is how data stays consistent without shared memory. Deleting a script normally moves it to the trash and
+`publish`es `trashScripts`; `deleteScripts` follows only when it is removed for good (purged, or the trash is
+disabled). `ValueService` reacts to the latter by garbage-collecting orphaned values. It must also check the
+trash, or a script waiting to be restored would lose values it shares through `@storageName`:
 
 ```ts
 this.mq.subscribe<TDeleteScript[]>("deleteScripts", async (data) => {
   for (const { storageName } of data) {
-    const stillUsed = await this.scriptDAO.find((_, s) => getStorageName(s) === storageName);
-    if (stillUsed.length === 0) await this.valueDAO.delete(storageName);
+    const matcher = (_: string, script: Script) => getStorageName(script) === storageName;
+    const [alive, trashed] = await Promise.all([this.scriptDAO.find(matcher), this.trashScriptDAO.find(matcher)]);
+    if (alive.length === 0 && trashed.length === 0) await this.valueDAO.delete(storageName);
   }
 });
 ```
 
-**Rule of thumb:** use **RPC** when you need an answer; use **MessageQueue** to announce that something
-changed.
+### Streaming and disconnects
+
+For a [`MessageConnect`](../packages/message/types.ts) exchange, decide which side closes the connection and how
+each side handles cancellation, disconnect and late messages. Losing the reply leaves the outcome unknown: if a
+save disconnects after dispatch, check with the owner whether it committed before resending it. When a new
+attempt replaces an old one, discard late progress from the old one.
 
 ### Testing the bus
 
@@ -254,16 +268,10 @@ mock ([`@Packages/chrome-extension-mock`](../packages/chrome-extension-mock)) is
 ## Agent Subsystem
 
 The Agent subsystem (`src/app/service/agent/`) is an AI-agent layer built **on top of** the five contexts
-above — it is not a sixth execution context. `AgentService` is assembled inside `ServiceWorkerManager`
-(`src/app/service/service_worker/index.ts`) from a set of narrower services (chat, task, skill, model, MCP,
-background session, sub-agent, compact, DOM automation, OPFS); a content-side `CAT.agent.*` API
-(`src/app/service/content/gm_api/cat_agent.ts`) exposes conversations to user scripts; offscreen and sandbox
-are used for skill-script execution the same way regular background/scheduled scripts are. The UI (chat/task
-pages) and userscript-driven conversations share the same streaming/tool-loop boundary in
-`core/tool_registry.ts` / `service_worker/tool_loop_orchestrator.ts` — there is one tool loop, not a separate
-implementation per caller. Full write-up, including the global vs. per-session tool registries, LLM
-streaming/retry/compact flow, background-session/sub-agent/scheduled-task lifecycle, storage backend choices,
-and the page/offscreen/sandbox delegation boundaries: [`references/architecture-agent.md`](./references/architecture-agent.md).
+above — it is not a sixth execution context. `AgentService` is assembled inside `ServiceWorkerManager`, and UI
+chat, scheduled tasks and userscript-driven conversations (`CAT.agent.*`) share one tool loop. Composition,
+registries, retry/compaction, storage and delegation boundaries:
+[`references/architecture-agent.md`](./references/architecture-agent.md).
 
 ---
 
@@ -279,9 +287,7 @@ Map a change onto the existing extension points instead of inventing new structu
   data-size/query/lifecycle needs — `Repo<T>`, `DAO<T>`, or `OPFSRepo` — then copy that entity's ownership
   style too; they don't all get constructed in a manager
   ([data layer § Adding an entity](./references/architecture-data.md#adding-an-entity)).
-- **A new service.** First decide what kind: a context service (owned by one of `content/`, `offscreen/`,
-  `sandbox/`, `service_worker/`), an Agent/core component, or another cross-cutting subsystem — these do
-  **not** share one constructor shape. Then copy the nearest existing service of that kind
+- **A new service.** The kinds of service do **not** share one constructor shape; decide which one you are adding
   ([service layer § Adding a service](./references/architecture-services.md#adding-a-service)).
 - **A new GM API.** Decorate the method with `@GMContext.API` on the content side, add a privileged/offscreen
   handler if needed, register the `@grant` (see [GM API system](./references/architecture-gm-api.md#adding-a-gm-api-sketch)).
@@ -298,7 +304,7 @@ premature abstraction.
   [`@Packages/chrome-extension-mock`](../packages/chrome-extension-mock) (`tests/vitest.setup.ts`). For the
   message layer, `MockMessage` and `IMessageQueue` are **not** interchangeable — see
   [architecture-services.md](./references/architecture-services.md) for which to reach for. Run one file:
-  `pnpm test -- --run path/to/file.test.ts`.
+  `pnpm exec vitest run --no-coverage path/to/file.test.ts`.
 - **TDD.** See [AGENTS.md § Engineering Principles](../AGENTS.md#engineering-principles) for the write-failing-
   test-first principle and [develop-testing.md § When TDD doesn't apply](./references/develop-testing.md#when-tdd-doesnt-apply)
   for the narrow exceptions — this section only covers architecture-specific test mechanics, not the policy

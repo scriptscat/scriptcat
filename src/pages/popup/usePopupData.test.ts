@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { cleanup, renderHook, act, waitFor } from "@testing-library/react";
 import { notify } from "@App/pages/components/ui/toast";
 import { initTestLanguage } from "@Tests/initTestLanguage";
 
@@ -56,6 +56,7 @@ vi.mock("@App/pages/components/ui/toast", () => ({ notify: toastMocks }));
 const mockOnlyRunOnUrl = vi.hoisted(() => vi.fn(async () => true));
 const mockExcludeFromMatch = vi.hoisted(() => vi.fn(async () => true));
 const mockAllowUrl = vi.hoisted(() => vi.fn(async () => true));
+const mockDeletes = vi.hoisted(() => vi.fn(async () => true));
 
 vi.mock("../store/features/script", async (importOriginal) => {
   const actual = await importOriginal<typeof ScriptStore>();
@@ -65,6 +66,7 @@ vi.mock("../store/features/script", async (importOriginal) => {
       onlyRunOnUrl: mockOnlyRunOnUrl,
       excludeFromMatch: mockExcludeFromMatch,
       allowUrl: mockAllowUrl,
+      deletes: mockDeletes,
     }),
   };
 });
@@ -347,5 +349,45 @@ describe("usePopupData 站点范围快捷操作", () => {
     expect(result.current.scriptList[0]?.isEffective).toBe(true);
     expect(result.current.errorMessage).toBe("Error: exclude failure");
     expect(notify.success).not.toHaveBeenCalled();
+  });
+});
+
+describe("usePopupData 删除脚本的结果提示", () => {
+  beforeEach(() => {
+    // 配置快照由所有订阅者共用：先卸载前面用例留下的 Hook，新挂载的才会重新读取配置
+    cleanup();
+    vi.clearAllMocks();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const renderAndDelete = async (trashEnabled = true) => {
+    const { result } = renderHook(() => usePopupData());
+    await waitFor(() => expect(result.current.trashEnabled).toBe(trashEnabled));
+    await act(async () => {
+      await result.current.handleDeleteScript("script-1");
+    });
+    return result;
+  };
+
+  it("回收站开启时提示已移入回收站", async () => {
+    await renderAndDelete();
+
+    expect(mockDeletes).toHaveBeenCalledWith(["script-1"]);
+    expect(toastMocks.success).toHaveBeenCalledWith("已移入回收站", { description: "Preloaded script" });
+  });
+
+  it("回收站关闭时只提示删除成功", async () => {
+    vi.spyOn(systemConfig, "getTrashEnabled").mockResolvedValue(false);
+    await renderAndDelete(false);
+
+    expect(toastMocks.success).toHaveBeenCalledWith("删除成功", { description: "Preloaded script" });
+  });
+
+  it("删除失败时不提示成功，并显示错误", async () => {
+    mockDeletes.mockRejectedValueOnce(new Error("boom"));
+    const result = await renderAndDelete();
+
+    expect(toastMocks.success).not.toHaveBeenCalled();
+    expect(result.current.errorMessage).toContain("boom");
   });
 });

@@ -28,16 +28,6 @@
 7. 現行翻訳に複数の表現がある場合は、監査が完了するまで新しい統一ルールを推測して導入しません。
 8. UI ラベルは短く明確にし、動作の詳細や注意事項は説明文またはツールチップで補います。
 
-## 分類
-
-| 分類 | 扱い |
-| --- | --- |
-| **A. 製品・機能の標準用語** | 同じ機能を示す文言では、現行の用語を優先して使用します。 |
-| **B. UI 操作・状態の標準表現** | ボタン、メニュー、列名、状態表示などで現在採用されている表現です。 |
-| **C. 文脈を確認する用語** | 用途により語が変わるため、自動置換しません。 |
-| **D. 固定して扱う技術用語** | 技術的な意味を保つため、別表現へ安易に変更しません。 |
-| **E. 後日レビュー対象** | 現行ファイルに複数表現があるため、現時点では統一を強制しません。 |
-
 ## A. 製品・機能の標準用語
 
 | 概念 | 使用する表記 | 現行用例 key | 備考 |
@@ -50,7 +40,7 @@
 | scheduled script | `スケジュールスクリプト` | `create_scheduled_script`, `scheduled_script`, `scheduled_script_description_title` | 定時実行のスクリプト種別です。 |
 | ScriptCat extension | `ScriptCat拡張機能` | `welcome_title`, `ext_update_notification` | locale ファイルの現行表記を基準とします。 |
 | script center | `スクリプトセンター` | `script_list_title`, `script_list_content` | README にも使用例があります。 |
-| sync deletion state | `削除状態を同期` / `スクリプトの削除状態を同期` | `sync_delete`, `notification.script_sync_delete` | 削除操作そのものではなく、削除済み状態を同期する機能です。 |
+| sync deletion | `同期削除` / `スクリプト同期削除` | `sync_delete`, `notification.script_sync_delete` | 設定ラベルと通知タイトルの現行表記です。動作の詳細は説明文で補います。 |
 
 ## B. UI 操作・状態の標準表現
 
@@ -65,14 +55,14 @@
 | settings | `設定` | `settings`, `script_setting`, `editor_config` | 現行 UI と揃えます。 |
 | permission | `権限` / `許可` | `permission`, `permission_management`, `duration_once` | 権限の種類は `権限`、許可する操作は `許可` を使用します。 |
 | connection | `接続` | `connect`, `connection_success`, `sync_system_connect_failed` | 状態を表す `closed` は機能の意味に応じて訳します。 |
-| synchronization | `同期` | `script_sync`, `sync_status`, `setting_sync_title` | 対象がある場合は `削除状態を同期` のように対象を明示します。 |
+| synchronization | `同期` | `script_sync`, `sync_status`, `setting_sync_title` | 名詞ラベルでは `スクリプト同期` のように対象を添えます。 |
 | restore | `復元` | `restore`, `restore_default_values` | 現行 UI と揃えます。 |
 | load / reload | `読み込み` / `再読み込み` | `loading`, `loading_title`, `click_to_reload` | 現行 UI と揃えます。 |
 | tabs | `タブ` | `close_current_tab`, `script_run_env.all`, `script_run_env.normal-tabs` | 現行の外来語表記を維持します。 |
 | interface display | `表示` / `非表示` | `badge_type_none`, `editor.show_script_list`, `editor.hide_script_list` | 表示状態および表示操作に使用します。 |
-| action / operation | `操作` | `action`, `script_list_action_title` | UI の列名、操作欄、メニュー文脈では `操作` を使用します。 |
-| silent update | `サイレントで更新する` | `silent_update_non_critical_changes` | 通知を抑えた更新を示す現行表記です。 |
-| issue report | `バグ報告 / 問題のフィードバック` | `report_issue` | 読みやすい区切りを維持します。 |
+| action / operation | `アクション` / `操作` | `action`, `script_list_action_title` | 列名と操作欄の見出しは `アクション`、説明文では `操作` を使用します。 |
+| silent update | `静かに更新する` | `silent_update_non_critical_changes` | 設定項目の現行表記です。更新結果の表示では `サイレント` も使用されています。 |
+| issue report | `バグ/問題フィードバック` | `report_issue` | 現行表記です。 |
 
 ## C. 文脈を確認する用語
 
@@ -83,8 +73,8 @@
 | panel / console | `パネル` / `コンソール` | `panel` は `パネル`、開発者ツールの console は `コンソール` とし、相互に置換しません。 | `background_script_description`, `build_success_message` |
 | check / confirm | `チェック` / `確認` | 更新確認の UI には両表現が現存します。新しい文言では周辺 UI に合わせ、統一はレビュー後に行います。 | `check_update`, `updatepage.main_header`, `updatepage.status_checking_updates` |
 | source | `ソース` / `インストール元` | 外部リソースや出所一般は `ソース`、導入元を明示する欄では `インストール元` を使用しています。 | `source`, `importpage.col_source` |
-| query / filter | `検索` / `絞り込み` / `クエリ` | ログ検索 UI の操作名は `検索`、結果を条件で狭める説明は `絞り込み` を優先します。API や問い合わせ言語など技術文脈では `クエリ` を使用できます。 | `query`, `enter_filter_conditions`, `filtered_logs` |
-| match / exclude | `対象` / `除外`、ラベルでは `対象サイト（@match）` / `除外サイト（@exclude）` | ユーザー向け操作では現行の `対象` / `除外` を優先します。`@match` / `@exclude` は識別子として保持します。現行の `マッチ` 文言は後日レビュー対象です。 | `add_match`, `add_exclude`, `website_match`, `website_exclude`, `match` |
+| query / filter | `クエリ` / `検索` / `絞り込み` | ログ画面の query ボタンは `クエリ`、一般の検索操作は `検索`、結果を条件で狭める説明は `絞り込み` を使用します。 | `query`, `enter_filter_conditions`, `filtered_logs` |
+| match / exclude | `マッチ` / `除外`、ラベルでは `ウェブサイトマッチ（@match）` / `ウェブサイト除外（@exclude）` | エディターの現行表記です。`@match` / `@exclude` は識別子として保持します。 | `add_match`, `add_exclude`, `website_match`, `website_exclude`, `match` |
 | storage access / operation | `ストレージにアクセス` / `ストレージ` | 許可ダイアログは一般のファイルストレージへのアクセス確認であり、同期機能に限定しません。タイトルでは対象への `アクセス` を明確にし、説明文で具体的操作を補います。 | `script_operation_title`, `script_storage`, `storage_api` |
 
 ## D. 固定して扱う技術用語
@@ -109,18 +99,3 @@
 | subscription | `サブスクライブ` と `サブスクリプション` が使用されています。機能名としてどちらを採用するか確認が必要です。 | `subscribe`, `subscribe_url`, `source_subscribe_link`, `notification.subscribe_update` |
 | documentation link locale | locale 文言内のドキュメントリンクに `/en/` または locale を含まない URL があります。利用可能な日本語ページを確認してから変更します。 | `develop_mode_guide`, `allow_user_script_guide`, `script_list_action_content` |
 | 外来語の語末長音 | 外来語表記の既定では長音符号を付けますが、現行文言に `エディタ`、`エディタ設定` など既存表記があります。製品内での統一範囲を確認してから変更します。 | `editor_config`, `editor_type_definition`, `editor_config_description`, `editor_type_definition_description`, `editor_config_reset`, `editor_config_saved`, `editor_config_format_error`, `editor_type_definition_reset`, `editor_type_definition_saved` |
-| match 表記 | 操作ラベルは `対象` / `除外` ですが、説明文や一部ラベルに `マッチ` が使用されています。UI 上の概念名としてどちらを採用するか確認してから統一します。 | `match`, `after_deleting_match_item`, `confirm_delete_match`, `add_match`, `website_match` |
-
-## AI・コントリビューター向けチェックリスト
-
-日本語の文言を追加または修正する場合：
-
-1. 対象 locale が `ja-JP` であることを確認し、まず本書と既存の近接文言を確認してください。
-2. 同じ機能の既存文言がある場合は、「製品・機能の標準用語」と「UI 操作・状態の標準表現」を優先してください。
-3. 「文脈を確認する用語」は、英語原文、表示場所、ユーザー操作を確認してから選択してください。
-4. 「固定して扱う技術用語」は、明確なレビュー判断なしに別表現へ変更しないでください。
-5. 個別指定がない新規の外来語は、`JIS Z 8301:2019` が主として参照する「外来語の表記」に沿って表記してください。
-6. 「後日レビュー対象」は、個別の翻訳変更と同時に根拠を確認できる場合のみ統一してください。
-7. placeholder、HTML/React タグ、i18next 補間、URL、コード識別子を文言整理だけを理由に壊さないでください。
-8. UI ラベルを変更する場合は、同じ概念の通知、ツールチップ、説明文も確認してください。
-9. `@match`、`@exclude`、`@grant` などのメタデータ識別子は翻訳せず、必要であれば日本語ラベルに併記してください。

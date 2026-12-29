@@ -28,6 +28,8 @@ const MERGE_WEIGHT = 32 * 1024;
 const KEY_WEIGHT = 128;
 
 const valueKey = (storageName: string) => VALUE_PREFIX + storageName;
+/** 某个储存空间在 chrome.storage.local 中的键，供页面订阅变更 */
+export const valueStorageKey = valueKey;
 
 // 片数写进 key，不同布局的分片互不覆盖
 const shardKey = (storageName: string, shards: number, index: number) =>

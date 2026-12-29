@@ -15,7 +15,7 @@ Verification is not how the committed suite grows: do not run `pnpm run test:e2e
 
 1. Run `pnpm run typecheck` and the focused Vitest file with `pnpm exec vitest run --no-coverage <file>`; run the full
    `pnpm test` only when the blast radius is not confirmed local or a gate requires it.
-2. Build the extension with `pnpm run dev` (or `pnpm run build`). The session loads `dist/ext`, so a stale build
+2. Build the extension with `pnpm run build`, or keep `pnpm run dev` watching in another terminal. The session loads `dist/ext`, so a stale build
    silently verifies old code — `session.mjs` refuses to start when `dist/ext/manifest.json` is missing, but it cannot
    tell you the build is _old_.
 3. Start a session and drive it. Everything it produces lands in `e2e/scratch/<scenario>/`, which is gitignored.
@@ -33,7 +33,8 @@ Verification is not how the committed suite grows: do not run `pnpm run test:e2e
    [`references/verification-report-template.md`](references/verification-report-template.md); update it as evidence
    arrives.
 5. Record how the target was driven, deciding runtime observations, gaps and shortest user reproduction steps.
-   `actions.log` already holds the driving record verbatim — quote it rather than reconstructing it.
+   Quote `actions.log` rather than reconstructing the run, but note what it leaves out: failed commands, the value given
+   to `fill`, and anything past the first 80 characters of an `eval` / `sw` script.
 
 ## Choosing the form
 
@@ -68,7 +69,7 @@ expose directly — the `example/tests/` in-page self-tests, Service Worker mess
   land in `console.log`, tagged with their origin — including output produced before you thought to look. That is what
   makes a console-asserting userscript self-test observable without authoring a spec. `example/tests/lib/sctest.js` also
   emits a stable `[SCTEST_RESULT]` JSON marker containing per-case `category`, `status`, `expected`, `actual`, `detail`,
-  and the `PASS`/`FAIL`/`WARN`/`INFO`/`SKIP`/`MANUAL` counts. Every `drive.mjs` command appends to `actions.log`.
+  and the `PASS`/`FAIL`/`WARN`/`INFO`/`SKIP`/`MANUAL` counts. Every successful `drive.mjs` command appends to `actions.log`.
 - **Screenshots are captured while the run is alive**, into `<scenario>/shots/`, numbered in capture order.
 - **`sw` runs _inside_ the Service Worker**, so `chrome.runtime.sendMessage` there does not reach the extension — send
   those from an extension page with `drive.mjs eval`.
@@ -80,9 +81,7 @@ pass.
 
 ## Running more than one at a time
 
-Each session takes its own kernel-allocated CDP port, its own throwaway Chrome profile and its own scenario directory,
-so sessions in different worktrees — or two in the same one — do not collide. The one globally contended resource is the
-port, and nothing hardcodes it.
+Sessions do not collide, in different worktrees or the same one ([details](../e2e/README.md#concurrency)).
 
 `drive.mjs` targets the only live session automatically. With more than one live it refuses to guess:
 

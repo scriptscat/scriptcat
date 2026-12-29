@@ -9,7 +9,7 @@
 ```
 context bundles : service_worker · offscreen · sandbox · content · inject · scripting
 shared          : common (pre-React bootstrap, e.g. early theme init — see src/pages/common.ts)
-UI pages (React): popup · options · install · batchupdate · confirm · import
+UI pages (React): popup · options · install · batchupdate · confirm · import · external_access_confirm
 workers         : editor.worker · ts.worker · json.worker (Monaco) · linter.worker
 ```
 
@@ -22,7 +22,7 @@ Output goes to `dist/ext/src/[name].js` (cleaned each build). Notable behavior:
 - **Dev vs prod** via `NODE_ENV`: dev enables watch + inline source maps (skipped when `NO_MAP=true`, needed
   for incognito); prod minifies with SWC + Lightning CSS and drops debug.
 - **Code splitting** pulls big libs into named `lib_*` chunks (react, monaco, radix-ui, dnd-kit, eslint, message),
-  but **never splits** `service_worker`, `content`, `inject`, `scripting`, or the workers — MV3 requires those
+  but **never splits** `service_worker`, `content`, `inject`, `scripting`, `common`, or the workers — MV3 requires those
   to be single self-contained files. `offscreen` and `sandbox` are not split either: they stay resident, and
   sharing chunks with the UI pages would make them load page-only code.
 - **Keep page-only code out of the background bundles.** `service_worker` and `sandbox` register only the

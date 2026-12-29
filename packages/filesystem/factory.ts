@@ -7,7 +7,7 @@ import WebDAVFileSystem from "./webdav/webdav";
 import ZipFileSystem from "./zip/zip";
 import S3FileSystem from "./s3/s3";
 import { t } from "@App/locales/locales";
-import LimiterFileSystem from "./limiter";
+import LimiterFileSystem, { RateLimiter, type RetryOptions } from "./limiter";
 import type { WebDAVClientOptions, OAuthToken } from "webdav";
 
 export type FileSystemType = "zip" | "webdav" | "baidu-netdsik" | "onedrive" | "googledrive" | "dropbox" | "s3";
@@ -25,7 +25,8 @@ export type FileSystemParams = {
 };
 
 export default class FileSystemFactory {
-  static create(type: FileSystemType, params: any): Promise<FileSystem> {
+  /** retry 用于用户正在等待结果的操作；后台同步等不传，沿用默认的重试次数 */
+  static create(type: FileSystemType, params: any, retry?: RetryOptions): Promise<FileSystem> {
     let fs: FileSystem;
     let options;
     switch (type) {
@@ -85,7 +86,7 @@ export default class FileSystemFactory {
       default:
         throw new Error("not found filesystem");
     }
-    const limitedFs = new LimiterFileSystem(fs);
+    const limitedFs = new LimiterFileSystem(fs, retry && new RateLimiter(undefined, retry));
     return limitedFs.verify().then(() => limitedFs);
   }
 

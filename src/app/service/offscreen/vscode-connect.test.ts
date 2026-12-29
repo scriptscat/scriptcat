@@ -1,5 +1,6 @@
 import { initTestEnv } from "@Tests/utils";
 import { VSCodeConnect, type VSCodeConnectParam } from "./vscode-connect";
+import { VscodeConnectClient } from "./client";
 import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 import { MockMessage } from "@Packages/message/mock_message";
 import { Server } from "@Packages/message/server";
@@ -78,6 +79,7 @@ let wsInstances: MockWebSocket[] = [];
 describe("VSCodeConnect", () => {
   let vscodeConnect: VSCodeConnect;
   let mockInstallByCode: ReturnType<typeof vi.fn>;
+  let client: VscodeConnectClient;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -109,6 +111,7 @@ describe("VSCodeConnect", () => {
     // 替换内部 scriptClient
     (vscodeConnect as any).scriptClient = { installByCode: mockInstallByCode };
     vscodeConnect.init();
+    client = new VscodeConnectClient(mockMessage);
   });
 
   afterEach(() => {
@@ -154,6 +157,68 @@ describe("VSCodeConnect", () => {
       ws.simulateOpen();
 
       expect((vscodeConnect as any).reconnectDelay).toBe(2000);
+    });
+  });
+
+  // ────────────────────────────────────────────────
+  // 连接请求的回执
+  // ────────────────────────────────────────────────
+
+  describe("连接请求的回执", () => {
+    const request = async (params: VSCodeConnectParam) => {
+      const settled = vi.fn();
+      const result = client.connect(params).then(
+        () => settled("connected"),
+        (e) => settled(`failed: ${e}`)
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      return { settled, result, ws: wsInstances[wsInstances.length - 1] };
+    };
+
+    it("WebSocket 真正打开后才回报成功", async () => {
+      const { settled, result, ws } = await request({ url: "ws://localhost:8642", reconnect: false });
+      expect(settled).not.toHaveBeenCalled();
+
+      ws.simulateOpen();
+      await result;
+      expect(settled).toHaveBeenCalledWith("connected");
+    });
+
+    it("连不上时回报失败；开启自动连接时后台仍继续重试", async () => {
+      const { settled, result, ws } = await request({ url: "ws://localhost:8642", reconnect: true });
+      ws.simulateError();
+      ws.simulateClose();
+      await result;
+
+      expect(settled).toHaveBeenCalledWith(expect.stringContaining("failed"));
+      vi.advanceTimersByTime(2000);
+      expect(wsInstances).toHaveLength(2);
+    });
+
+    it("一直没有响应时在连接超时后回报失败", async () => {
+      const { settled, result } = await request({ url: "ws://localhost:8642", reconnect: false });
+      await vi.advanceTimersByTimeAsync(30_000);
+      // 看门狗关闭连接后，close 事件在下一个任务里才到
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+      expect(settled).toHaveBeenCalledWith(expect.stringContaining("failed"));
+    });
+
+    it("没有填写地址时回报失败，而不是一直等待", async () => {
+      const { settled, result } = await request({ url: "", reconnect: false });
+      await result;
+      expect(settled).toHaveBeenCalledWith(expect.stringContaining("failed"));
+    });
+
+    it("等待期间又发起新的连接时，前一次请求以失败结束", async () => {
+      const first = await request({ url: "ws://localhost:1", reconnect: false });
+      const second = await request({ url: "ws://localhost:2", reconnect: false });
+      await first.result;
+      expect(first.settled).toHaveBeenCalledWith(expect.stringContaining("failed"));
+
+      second.ws.simulateOpen();
+      await second.result;
+      expect(second.settled).toHaveBeenCalledWith("connected");
     });
   });
 

@@ -24,6 +24,9 @@ const logger = new LoggerCore({
 logger.logger().debug("content start");
 
 const envInfo = { ...initEnvInfo, isIncognito: queryIncognito() };
+// @inject-into content 的脚本在 USER_SCRIPT 中与页面共享 DOM，但即使通过 unsafeWindow 也无法访问页面的 JS 对象
+const pageSandboxMode = "raw";
+const contentSandboxMode = "dom";
 
 // 页面环境（inject.js）的脚本
 const pageMsg: Message = new CustomEventMessage(UserBridgeKey, false, ScriptEnvTag.inject);
@@ -31,8 +34,10 @@ const starter: PageStarter =
   typeof exportFunction === "function"
     ? new PageReceiver(PageRuntimeCode, MainBridgeKey, NoticeName)
     : new PageLauncher(PageRuntimeCode, MainBridgeKey);
-const pageHost = new PageHost(MainBridgeKey, pageMsg, envInfo, (registrar) => starter.confirmReady(registrar));
-serveScripts(new Server("inject", pageMsg), pageHost.executor);
+const pageHost = new PageHost(MainBridgeKey, pageMsg, { ...envInfo, sandboxMode: pageSandboxMode }, (registrar) =>
+  starter.confirmReady(registrar)
+);
+serveScripts(new Server("inject", pageMsg), pageHost.executor, pageSandboxMode);
 
 // 这些网站没有页面脚本时，也要由 inject.js 提供对外接口
 if (isExternalWhitelisted(window.location.hostname)) starter.start();
@@ -42,5 +47,5 @@ const server = new Server("content", msg);
 serveScriptCode(server, starter);
 listenPageScripts(starter, UserBridgeKey, NoticeName);
 const scriptExecutor = new ScriptExecutor(msg);
-serveScripts(server, scriptExecutor);
-scriptExecutor.listenScripts(UserBridgeKey, envInfo, NoticeName);
+serveScripts(server, scriptExecutor, contentSandboxMode);
+scriptExecutor.listenScripts(UserBridgeKey, { ...envInfo, sandboxMode: contentSandboxMode }, NoticeName);

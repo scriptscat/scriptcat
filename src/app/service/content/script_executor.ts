@@ -2,7 +2,7 @@ import type { Message } from "@Packages/message/types";
 import { getStorageName } from "@App/pkg/utils/utils";
 import type { EmitEventRequest } from "../service_worker/types";
 import ExecScript, { type ExecScriptOptions, type RunningScript } from "./exec_script";
-import type { GMInfoEnv, ScriptFunc, ValueSnapshot, ValueUpdateDataEncoded } from "./types";
+import type { GMInfoEnv, PageEnvInfo, ScriptFunc, ValueSnapshot, ValueUpdateDataEncoded } from "./types";
 import { addStyleSheet, isScriptletUnwrap, scheduleScriptExec } from "./utils";
 import type { TScriptInfo } from "@App/app/repo/scripts";
 import { SCRIPT_REGISTRAR } from "../service_worker/runtime.consts";
@@ -31,17 +31,15 @@ const localizeObject = isFFContent
 /** 创建可运行的脚本。脚本函数在哪个环境、如何执行，由登记的一方决定 */
 export type ScriptFactory = (scriptRes: TScriptInfo, options: Omit<ExecScriptOptions, "code">) => RunningScript;
 
-export const initEnvInfo: GMInfoEnv = {
+export const initEnvInfo: PageEnvInfo = {
   /** userAgentData - 从全局变量获取 */
   userAgentData: typeof UserAgentData === "object" ? UserAgentData : {},
-  /** sandboxMode - 预留字段，当前固定为 raw */
-  sandboxMode: "raw",
   /** isIncognito - 启动时询问 scripting.js（见 queryIncognito），未得到应答时由 updateEarlyScriptGMInfo 更正 */
   /** 使用者可透过 「 await navigator.storage.persisted() 」来判断，但ScriptCat不会主动执行此代码来判断 */
   isIncognito: false,
   /** userLanguage - 页面环境未到达前未知，由 updateEarlyScriptGMInfo 补上 */
   userLanguage: "",
-} satisfies GMInfoEnv;
+};
 
 // 脚本的数据不继承 Object.prototype：否则 GM_getValue("toString") 等读取没有的键时，会得到原型上的同名成员
 const detachStores = ({ value, resource, metadata }: TScriptInfo) => {

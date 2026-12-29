@@ -2,7 +2,7 @@ import type { Server } from "@Packages/message/server";
 import { openEntry, type ScriptExecutor } from "./script_executor";
 import type { TScriptInfo } from "@App/app/repo/scripts";
 import type { EmitEventRequest } from "../service_worker/types";
-import type { GMInfoEnv, ValueSnapshot, ValueUpdateDataEncoded } from "./types";
+import type { GMInfoEnv, PageEnvInfo, ValueSnapshot, ValueUpdateDataEncoded } from "./types";
 import type { PageStarter } from "./page_launcher";
 import { PAGE_SCRIPT_LAUNCHER } from "../service_worker/runtime.consts";
 
@@ -28,7 +28,7 @@ export function listenPageScripts(starter: PageStarter, bridgeKey: string, notic
 }
 
 /** 接收 scripting.js 发来的脚本名单、事件与值更新，交给对应环境的执行器 */
-export function serveScripts(server: Server, scriptExecutor: ScriptExecutor) {
+export function serveScripts(server: Server, scriptExecutor: ScriptExecutor, sandboxMode: GMInfoEnv["sandboxMode"]) {
   server.on("runtime/emitEvent", (data: EmitEventRequest) => {
     // 转发给脚本
     scriptExecutor.emitEvent(data);
@@ -39,7 +39,7 @@ export function serveScripts(server: Server, scriptExecutor: ScriptExecutor) {
   server.on("runtime/valueSnapshot", (data: ValueSnapshot) => {
     scriptExecutor.valueSnapshot(data);
   });
-  server.on("pageLoad", (data: { scripts: TScriptInfo[]; envInfo: GMInfoEnv }) => {
-    scriptExecutor.startScripts(data.scripts, data.envInfo);
+  server.on("pageLoad", (data: { scripts: TScriptInfo[]; envInfo: PageEnvInfo }) => {
+    scriptExecutor.startScripts(data.scripts, { ...data.envInfo, sandboxMode });
   });
 }

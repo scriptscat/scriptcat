@@ -1,4 +1,4 @@
-import type { ChatStreamEvent, ChatRequest, ContentBlock } from "../types";
+import type { ChatStreamEvent, ChatRequest, ContentBlock, IncompleteReason } from "../types";
 import type { AgentModelConfig } from "../types";
 import { isContentBlocks } from "../content_utils";
 import { getReservedOutputTokens } from "../model_context";
@@ -208,6 +208,8 @@ export function parseAnthropicStream(
   // 标记是否已发出终态事件（message_stop / message_delta 带 usage / error），
   // 避免连接在收到终态帧前就断开时，调用方（LLMClient.callLLM）的外层 Promise 永远不 settle
   let doneSent = false;
+  // 内容不完整的原因，必须随 done 传给调用方
+  let incompleteReason: IncompleteReason | undefined;
 
   const toolUseByIndex = new Map<number, { id: string }>();
 
@@ -308,6 +310,12 @@ export function parseAnthropicStream(
             break;
           }
           case "message_delta": {
+            const stopReason = json.delta?.stop_reason;
+            if (stopReason === "max_tokens" || stopReason === "model_context_window_exceeded") {
+              incompleteReason = "output_limit";
+            } else if (stopReason === "refusal") {
+              incompleteReason = "content_filter";
+            }
             // 消息结束，合并 message_start 的 input usage 和 message_delta 的 output usage
             if (json.usage) {
               doneSent = true;
@@ -319,6 +327,7 @@ export function parseAnthropicStream(
                   cacheCreationInputTokens: cachedUsage?.cacheCreationInputTokens,
                   cacheReadInputTokens: cachedUsage?.cacheReadInputTokens,
                 },
+                ...(incompleteReason ? { incompleteReason } : {}),
               });
               return true;
             }
@@ -330,6 +339,7 @@ export function parseAnthropicStream(
             onEvent({
               type: "done",
               usage: cachedUsage ? { ...cachedUsage, outputTokens: 0 } : undefined,
+              ...(incompleteReason ? { incompleteReason } : {}),
             });
             return true;
           }

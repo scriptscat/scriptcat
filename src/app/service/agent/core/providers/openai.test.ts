@@ -155,6 +155,49 @@ describe("parseOpenAIStream", () => {
     expect(events[2]).toEqual({ type: "done" });
   });
 
+  it("finish_reason=length 时应在 done 事件标记 output_limit", async () => {
+    const reader = createMockReader([
+      'data: {"choices":[{"delta":{"content":"<analysis>partial"},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n',
+      "data: [DONE]\n\n",
+    ]);
+
+    const events: ChatStreamEvent[] = [];
+    const controller = new AbortController();
+
+    await parseOpenAIStream(reader, (e) => events.push(e), controller.signal);
+
+    expect(events.at(-1)).toEqual({ type: "done", incompleteReason: "output_limit" });
+  });
+
+  it("finish_reason=content_filter 时应在 done 事件标记 content_filter", async () => {
+    const reader = createMockReader([
+      'data: {"choices":[{"delta":{"content":"<summary>partial"},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"delta":{},"finish_reason":"content_filter"}]}\n\n',
+      "data: [DONE]\n\n",
+    ]);
+
+    const events: ChatStreamEvent[] = [];
+    const controller = new AbortController();
+
+    await parseOpenAIStream(reader, (e) => events.push(e), controller.signal);
+
+    expect(events.at(-1)).toEqual({ type: "done", incompleteReason: "content_filter" });
+  });
+
+  it("没有 [DONE] 且 finish_reason=length 时也应在 done 事件标记 output_limit", async () => {
+    const reader = createMockReader([
+      'data: {"choices":[{"delta":{"content":"<analysis>partial"},"finish_reason":"length"}]}\n\n',
+    ]);
+
+    const events: ChatStreamEvent[] = [];
+    const controller = new AbortController();
+
+    await parseOpenAIStream(reader, (e) => events.push(e), controller.signal);
+
+    expect(events.at(-1)).toEqual({ type: "done", incompleteReason: "output_limit" });
+  });
+
   it("应正确解析 tool_call_start 和 tool_call_delta", async () => {
     const reader = createMockReader([
       'data: {"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"name":"get_weather","arguments":""}}]}}]}\n\n',

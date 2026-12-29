@@ -6,6 +6,7 @@ import {
   buildMonthGrid,
   countLevels,
   filterLogs,
+  parseMessageSearch,
   formatLogLine,
   formatLogsJson,
   formatLogsText,
@@ -259,6 +260,37 @@ describe("日志过滤 (filterLogs)", () => {
     });
 
     expect(result).toEqual([]);
+  });
+});
+
+describe("消息搜索词解析 (parseMessageSearch)", () => {
+  const hit = (search: string, message: string) => parseMessageSearch(search)!.test(message);
+
+  it("空搜索词不按正文过滤", () => {
+    expect(parseMessageSearch("")).toBeNull();
+  });
+
+  it("默认按普通文字匹配，正则元字符没有特殊含义", () => {
+    expect(hit("[error]", "[error] 请求失败")).toBe(true);
+    expect(hit("[error]", "e")).toBe(false);
+    expect(hit("[error", "[error] 请求失败")).toBe(true);
+    expect(hit("a.b", "axb")).toBe(false);
+  });
+
+  it("写成 /…/ 时按正则匹配，结尾的 i 忽略大小写", () => {
+    expect(hit("/time(out)?|started/", "job started")).toBe(true);
+    expect(hit("/ERROR/", "error")).toBe(false);
+    expect(hit("/ERROR/i", "error")).toBe(true);
+  });
+
+  it("斜杠里的内容不是合法正则时按原文匹配，不会变成不过滤", () => {
+    expect(hit("/[/", "path /[/ x")).toBe(true);
+    expect(hit("/[/", "其他日志")).toBe(false);
+  });
+
+  it("路径形式的搜索词按原文匹配", () => {
+    expect(hit("/v1/items", "GET /v1/items 200")).toBe(true);
+    expect(hit("/v1/items", "GET /v1 200")).toBe(false);
   });
 });
 

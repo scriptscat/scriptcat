@@ -17,7 +17,7 @@
 | `foreground` | `#1a1a1a` | `#e5e5e5` | Primary text |
 | `card` | `#ffffff` | `#151515` | Card / surface |
 | `card-foreground` | `#1a1a1a` | `#e5e5e5` | Text on cards |
-| `popover` | `#ffffff` | `#151515` | Floating layers (dropdown/tooltip/toast) surface |
+| `popover` | `#ffffff` | `#151515` | Floating layers (dropdown/popover/select/toast) surface; `Tooltip` uses `primary-background` |
 | `popover-foreground` | `#1a1a1a` | `#e5e5e5` | Text in floating layers |
 | `overlay` | `rgb(0 0 0 / 0.5)` | `rgb(0 0 0 / 0.6)` | Modal scrim — Dialog / Sheet / AlertDialog backdrop (`bg-overlay`; never hard-code `bg-black/50`) |
 | `fg-secondary` | `#666666` | `#b5b5b5` | Secondary text (slightly stronger than `muted-foreground`) |
@@ -41,7 +41,7 @@
 | `secondary` | `#f0f0f0` | `#2a2a2a` | Secondary buttons / fills |
 | `secondary-foreground` | `#1a1a1a` | `#e5e5e5` | Text on secondary |
 | `muted` | `#f0f0f0` | `#2a2a2a` | Muted background (group fills, placeholders) |
-| `muted-foreground` | `#767676` | `#8a8a8a` | De-emphasized / descriptive text. **AA-tuned** (≥4.5:1 on `card`/`background`) — reserve for secondary/large text, not dense body copy ([state & a11y](./design-patterns.md#accessibility)) |
+| `muted-foreground` | `#767676` | `#8a8a8a` | De-emphasized / descriptive text. Light mode reaches 4.54:1 on `card` but only 4.35:1 on `background` — reserve for secondary/large text, not dense body copy ([state & a11y](./design-patterns.md#accessibility)) |
 | `accent` | `#f0f0f0` | `#2a2a2a` | Hover / selected background (menu items, etc.) |
 | `accent-foreground` | `#1a1a1a` | `#e5e5e5` | Text on accent |
 
@@ -124,7 +124,7 @@ Add the `.scrollbar-custom` class to any scroll container to get a thin, rounded
 
 ### Elevation (shadows)
 
-Shadows signal *how high* a surface floats. There are **no `--shadow-*` tokens** — use the Tailwind utilities, but pick from this fixed ladder so elevation maps to meaning instead of drifting (the codebase currently mixes `shadow-xs … shadow-2xl` ad hoc — converge on these three):
+Shadows signal *how high* a surface floats. There are **no `--shadow-*` tokens** — use the Tailwind utilities, but pick from this fixed ladder so elevation maps to meaning:
 
 | Level | Class | Use |
 | --- | --- | --- |
@@ -134,4 +134,4 @@ Shadows signal *how high* a surface floats. There are **no `--shadow-*` tokens**
 
 - **Don't reach past `shadow-lg`.** `shadow-xl` / `shadow-2xl` read as heavy and inconsistent; if something needs more separation it usually needs a scrim/backdrop, not a bigger shadow.
 - **Shadows barely render in dark mode.** On `#151515` cards a black shadow is nearly invisible, so depth in dark relies on the `border` + the surface step (`background #1e1e1e` → `card #151515`). Don't lean on shadow alone to separate layers in dark — keep the border. (If dark-specific depth becomes necessary, introduce `--shadow-*` tokens with separate `.dark` values and document them here — don't hand-tune per component.)
-- Pair elevation with the matching radius ([typography & radius](../design.md#typography--radius)): raised → `rounded-lg`, overlay → `rounded-xl`.
+- Pair elevation with the matching radius ([typography & radius](../design.md#typography--radius)): raised → `rounded-md`, overlay → `rounded-lg`.

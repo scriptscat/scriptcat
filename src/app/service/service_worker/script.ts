@@ -55,6 +55,7 @@ import {
   type TBatchUpdateResult,
   type TCheckScriptUpdateResult,
   type TOpenUpdatePageResult,
+  type ScriptSearchResult,
 } from "./types";
 import { getSimilarityScore, ScriptUpdateCheck } from "./script_update_check";
 import { LocalStorageDAO } from "@App/app/repo/localStorage";
@@ -66,6 +67,7 @@ import { TempStorageDAO, TempStorageItemType } from "@App/app/repo/tempStorage";
 import { EnableAgent } from "@App/app/const";
 import { TrashScriptDAO } from "@App/app/repo/trash_script";
 import type { TrashScript } from "@App/app/repo/trash_script";
+import { PendingUpdateCodeDAO } from "@App/app/repo/pending_update_code";
 import { SubscribeDAO } from "@App/app/repo/subscribe";
 import { listenScriptInstallNavigation } from "./script_install_navigation";
 import { isSkillInstallUrl } from "@App/pkg/utils/script_install_url";
@@ -120,6 +122,7 @@ export class ScriptService {
   compiledResourceDAO: CompiledResourceDAO = new CompiledResourceDAO();
   trashScriptDAO: TrashScriptDAO = new TrashScriptDAO();
   subscribeDAO: SubscribeDAO = new SubscribeDAO();
+  pendingUpdateCodeDAO: PendingUpdateCodeDAO = new PendingUpdateCodeDAO();
   private readonly scriptUpdateCheck;
   private normalizeScriptSortTask: Promise<void> | null = null;
 
@@ -719,14 +722,14 @@ export class ScriptService {
     // 空格分开关键字搜索
     const keys = keyword.split(/\s+/).filter((e) => e.length);
 
-    const results: Partial<Record<string, string | boolean>>[] = [];
+    const results: ScriptSearchResult[] = [];
     const codeCache: Partial<Record<string, string>> = {}; // temp cache
     if (!keys.length) return results;
     for (let i = 0, l = scripts.length; i < l; i++) {
       const script = scripts[i];
       const scriptCode = scriptCodes[i];
       const uuid = script.uuid;
-      const result: Partial<Record<string, string | boolean>> = { uuid };
+      const result: ScriptSearchResult = { uuid };
 
       const searchName = (keyword: string) => {
         if (OPTION_CASE_INSENSITIVE) {
@@ -976,13 +979,16 @@ export class ScriptService {
       | {
           updateAvailable: true;
           code: string;
+          codeUrl: string;
           metadata: Partial<Record<string, string[]>>;
         }
+      | { updateAvailable?: undefined; failure: TCheckUpdateFailure }
     >();
 
-    // 预初始化 Map 确保顺序
-    for (const uuid of uuids as string[]) {
-      results.set(uuid, false);
+    // 预初始化 Map 确保顺序。参与检查的先记为未完成，超时中止时没跑完的才不会被当成「已是最新」
+    for (let idx = 0; idx < uuids.length; idx++) {
+      const eligible = scripts[idx] && checkScripts.includes(scripts[idx]);
+      results.set(uuids[idx], eligible ? { failure: { kind: "network", message: "check update timeout" } } : false);
     }
 
     const abortController = new AbortController();
@@ -1011,12 +1017,14 @@ export class ScriptService {
             // 超时中止引发的取消不计入 failed，归到 unfinished
             if (!abortController.signal.aborted) {
               failedScripts.push(script.name);
+              results.set(uuid, { failure: toCheckUpdateFailure(e) });
             }
             throw e;
           }
           if (!res) {
             if (!abortController.signal.aborted) {
               noUpdate++;
+              results.set(uuid, false);
             }
             return false;
           }
@@ -1062,7 +1070,7 @@ export class ScriptService {
     },
     delayFn?: () => Promise<any>,
     signal?: AbortSignal
-  ): Promise<false | { updateAvailable: true; code: string; metadata: SCMetadata }> {
+  ): Promise<false | { updateAvailable: true; code: string; codeUrl: string; metadata: SCMetadata }> {
     const { uuid, name, checkUpdateUrl, downloadUrl } = script;
 
     if (!checkUpdateUrl) {
@@ -1082,7 +1090,7 @@ export class ScriptService {
       const code = await fetchScriptBody(url, signal);
       const metadata = parseMetadata(code);
       if (!metadata) throw new ScriptSourceError("invalid", "parse metadata failed");
-      return { code, metadata };
+      return { code, codeUrl: url, metadata };
     };
     try {
       if (delayFn) {
@@ -1090,28 +1098,29 @@ export class ScriptService {
         await delayFn();
       }
       if (signal?.aborted) return false;
-      let fetched: { code: string; metadata: SCMetadata };
+      let fetched: Awaited<ReturnType<typeof fetchMetadata>>;
       try {
         fetched = await fetchMetadata(checkUpdateUrl);
       } catch (e) {
         if (!fallbackUrl || signal?.aborted) throw e;
         fetched = await fetchMetadata(fallbackUrl);
       }
-      const { code, metadata } = fetched;
+      const { code, codeUrl, metadata } = fetched;
       const newVersion = metadata.version?.[0] || "0.0";
       const oldVersion = script.metadata.version?.[0] || "0.0";
       // 对比版本大小
       if (ltever(newVersion, oldVersion)) {
         return false;
       }
-      return { updateAvailable: true, code, metadata };
+      // codeUrl 是实际取到 code 的地址：回退后它就是下载地址，code 即新版全文，调用方不必再下载
+      return { updateAvailable: true, code, codeUrl, metadata };
     } catch (e) {
       logger.error("check update failed", {
         ...Logger.E(e),
         check_update_url: checkUpdateUrl,
         fallback_url: fallbackUrl,
       });
-      // 失败必须与「已是最新」区分开：手动检查据此提示失败，批量检查由 allSettled 吸收为无更新
+      // 失败必须与「已是最新」区分开：手动检查据此提示失败，批量检查记入汇总的 failures
       throw e;
     }
   }
@@ -1229,8 +1238,22 @@ export class ScriptService {
     }
   }
 
+  private openingBatchUpdatePage: Promise<void> | null = null;
+
   async openBatchUpdatePage(opts: TOpenBatchUpdatePageOption) {
     const { q, dontCheckNow } = opts;
+    // 标签页建好之前 tabs.query 查不到它，同时进来的调用必须共用这一次打开，否则会各开一个更新页
+    this.openingBatchUpdatePage ??= this.focusOrCreateBatchUpdatePage(q).finally(() => {
+      this.openingBatchUpdatePage = null;
+    });
+    await this.openingBatchUpdatePage;
+    if (!dontCheckNow) {
+      await this.checkScriptUpdate({ checkType: "user", noUpdateCheck: 10 * 60 * 1000 });
+    }
+    return true;
+  }
+
+  private async focusOrCreateBatchUpdatePage(q: string) {
     const p = q ? `?${q}` : "";
     const pageUrl = chrome.runtime.getURL(`/src/batchupdate.html${p}`);
     const pageBaseUrl = chrome.runtime.getURL("/src/batchupdate.html");
@@ -1244,15 +1267,55 @@ export class ScriptService {
     } else {
       await openInCurrentTab(pageUrl);
     }
-    if (!dontCheckNow) {
-      await this.checkScriptUpdate({ checkType: "user", noUpdateCheck: 10 * 60 * 1000 });
-    }
-    return true;
   }
 
   shouldIgnoreUpdate(script: Script, newMeta: Partial<Record<string, string[]>> | null) {
     const newVersion = newMeta?.version?.[0];
     return typeof newVersion === "string" && script.ignoreVersion === newVersion;
+  }
+
+  /**
+   * 取待更新脚本的新版代码：同一地址、同一份元数据（含版本号）只下载一次。
+   * 用户可能长期不处理更新，而检查结果只在内存里，不落盘就会每轮都重新下载整份代码。
+   * 用户主动检查时不复用：作者可能没改版本号就重新发布了代码，得有办法拿到新的那份。
+   */
+  private async getPendingUpdateCode(
+    uuid: string,
+    url: string,
+    metadata: SCMetadata,
+    checkType: TCheckScriptUpdateOption["checkType"]
+  ): Promise<string> {
+    const logger = this.logger.with({ uuid, url });
+    const metadataText = JSON.stringify(metadata);
+    if (checkType !== "user") {
+      try {
+        const saved = await this.pendingUpdateCodeDAO.get(uuid);
+        if (saved?.url === url && saved.metadata === metadataText) return saved.code;
+      } catch (e) {
+        logger.warn("read pending update code failed", Logger.E(e));
+      }
+    }
+    const code = await fetchScriptBody(url);
+    // 下载地址可能还没同步到新版，或返回了错误页：这种内容存下来会一直被当成新版复用
+    const downloaded = parseMetadata(code);
+    if (downloaded && downloaded.version?.[0] === metadata.version?.[0]) {
+      try {
+        await this.pendingUpdateCodeDAO.save({ uuid, url, metadata: metadataText, code });
+      } catch (e) {
+        logger.warn("save pending update code failed", Logger.E(e));
+      }
+    }
+    return code;
+  }
+
+  /** 清掉不再待更新（已安装、已删除、不再检查）的脚本留下的新版代码 */
+  private async prunePendingUpdateCodes(keep: Set<string>) {
+    try {
+      const uuids = await this.pendingUpdateCodeDAO.uuids();
+      await Promise.all(uuids.filter((uuid) => !keep.has(uuid)).map((uuid) => this.pendingUpdateCodeDAO.delete(uuid)));
+    } catch (e) {
+      this.logger.warn("prune pending update codes failed", Logger.E(e));
+    }
   }
 
   // 用于定时自动检查脚本更新
@@ -1303,10 +1366,13 @@ export class ScriptService {
     );
     const checkResults = [];
     const slienceUpdates = [];
+    const failures: TCheckUpdateFailure[] = [];
     for (let i = 0, l = checkScripts.length; i < l; i++) {
       const script = checkScripts[i];
       const result = checkScriptsResult[i];
-      if (result) {
+      if (result && !result.updateAvailable) {
+        failures.push(result.failure);
+      } else if (result) {
         const withNewConnect = !checkSilenceUpdate(script.metadata, result.metadata);
         if (executeSlienceUpdate && !withNewConnect && !this.shouldIgnoreUpdate(script, result.metadata)) {
           slienceUpdates.push({
@@ -1334,9 +1400,9 @@ export class ScriptService {
         const url = script.downloadUrl || script.checkUpdateUrl;
         try {
           return url
-            ? url === script.checkUpdateUrl
-              ? (entry.result.code as string)
-              : await fetchScriptBody(url)
+            ? url === entry.result.codeUrl
+              ? entry.result.code
+              : await this.getPendingUpdateCode(script.uuid, url, entry.result.metadata, opts.checkType)
             : "";
         } catch (_e) {
           return "";
@@ -1349,11 +1415,7 @@ export class ScriptService {
         const script = entry.script;
         const url = script.downloadUrl || script.checkUpdateUrl;
         try {
-          return url
-            ? url === script.checkUpdateUrl
-              ? (entry.result.code as string)
-              : await fetchScriptBody(url)
-            : "";
+          return url ? (url === entry.result.codeUrl ? entry.result.code : await fetchScriptBody(url)) : "";
         } catch (_e) {
           return "";
         }
@@ -1373,6 +1435,14 @@ export class ScriptService {
         upsertBy: "system",
       });
     }
+
+    // 检查失败的脚本不代表没有更新，保留已下载的代码，免得恢复后又重新下载
+    const silentUpdated = new Set(slienceUpdates.map((entry) => entry.uuid));
+    await this.prunePendingUpdateCodes(
+      new Set(
+        checkScripts.filter((script, i) => checkScriptsResult[i] && !silentUpdated.has(script.uuid)).map((s) => s.uuid)
+      )
+    );
 
     const checkScriptsScores = await Promise.all(
       checkResults.map(async (entry, i) => {
@@ -1427,6 +1497,7 @@ export class ScriptService {
     this.scriptUpdateCheck.setCacheFull({
       checktime: Date.now(),
       list: batchUpdateRecord,
+      summary: { total: checkScripts.length, failures },
     });
 
     // set CHECKED_BEFORE

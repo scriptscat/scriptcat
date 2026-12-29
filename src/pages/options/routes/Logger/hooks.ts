@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { Logger } from "@App/app/repo/logger";
 import { systemConfig } from "@App/pages/store/global";
@@ -50,31 +50,34 @@ export function useLogger() {
   // 自动刷新间隔；off 为关闭
   const [refreshInterval, setRefreshInterval] = useState<RefreshInterval>("off");
 
-  const load = useCallback((r: LogRange) => {
-    setLoading(true);
-    return fetchLogs(r.start, r.end).then((list) => {
-      setLogs(list);
-      setLoading(false);
-      return list;
-    });
-  }, []);
+  // 已有日志时的重新查询：旧列表留在原处，由页面用细进度条表示，避免滚动位置和展开项被重建冲掉
+  const [refreshing, setRefreshing] = useState(false);
+  // 刷新与改选范围可能重叠，只采用最后一次查询的结果
+  const querySeq = useRef(0);
 
-  // range 变化时同步进入加载态。用「渲染期比较上一次 range 后 setState」模式（上一值存于 state，
-  // 符合 React 在渲染中调整状态的写法），等价于原先在 effect 中同步调用 setLoading(true)，但不触发
-  // set-state-in-effect 的级联渲染告警（挂载时 loading 初值即 true，与初值一致不会产生额外渲染）。
-  const [lastRange, setLastRange] = useState(range);
-  if (lastRange !== range) {
-    setLastRange(range);
-    setLoading(true);
-  }
+  const query = useCallback((r: LogRange) => {
+    const seq = ++querySeq.current;
+    return fetchLogs(r.start, r.end)
+      .then((list) => {
+        if (seq !== querySeq.current) return;
+        setLogs(list);
+        setLoading(false);
+      })
+      .finally(() => {
+        if (seq === querySeq.current) setRefreshing(false);
+      });
+  }, []);
 
   // 按当前范围加载日志：挂载与 range 变化时触发。setState 只发生在异步回调中，避免 effect 体内同步 setState。
   useEffect(() => {
-    void fetchLogs(range.start, range.end).then((list) => {
-      setLogs(list);
-      setLoading(false);
-    });
-  }, [range]);
+    void query(range);
+  }, [range, query]);
+
+  // 用户改选范围：旧列表不属于新范围，回到加载态而不是继续展示
+  const selectRange = useCallback((next: LogRange) => {
+    setLoading(true);
+    setRange(next);
+  }, []);
 
   useEffect(() => {
     void systemConfig.getLogCleanCycle().then((v) => setCleanCycleState(v));
@@ -82,12 +85,13 @@ export function useLogger() {
 
   // 刷新：锁定「至今」时把结束时间推进到当前再查询，否则按当前范围重查
   const reload = useCallback(() => {
+    setRefreshing(true);
     if (isNow && preset) {
       setRange(presetRange(preset, Date.now()));
     } else {
-      void load(range);
+      void query(range);
     }
-  }, [isNow, preset, range, load]);
+  }, [isNow, preset, range, query]);
 
   // 自动刷新：按所选间隔重新拉取日志（锁定「至今」时把结束时间推进到当前）
   useEffect(() => {
@@ -115,6 +119,7 @@ export function useLogger() {
   return {
     logs,
     loading,
+    refreshing,
     reload,
     clearLogs,
     deleteLogs,
@@ -125,7 +130,7 @@ export function useLogger() {
     preset,
     setPreset,
     range,
-    setRange,
+    setRange: selectRange,
     isNow,
     setIsNow,
     initialQueries,

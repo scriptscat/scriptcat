@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronRight, Download, Loader2, Rss, ShieldCheck, Tag, TriangleAlert, X } from "lucide-react";
+import { ChevronRight, Loader2, Rss, ShieldCheck, Tag, TriangleAlert, X } from "lucide-react";
 import { cn } from "@App/pkg/utils/cn";
 import { Button } from "@App/pages/components/ui/button";
 import { Checkbox } from "@App/pages/components/ui/checkbox";
@@ -11,7 +11,9 @@ import { importableScriptIds, importableSubscribeIds, type ScriptImportItem, typ
 import {
   DataCell,
   EmptyBackup,
+  ImportButton,
   ImportComplete,
+  OverwriteLocalLabel,
   ImportErrorScreen,
   ImportLoading,
   ImportStatusIcon,
@@ -268,7 +270,7 @@ function MobileActions({ view }: { view: ImportView }) {
               checked={view.overwriteLocal}
               onCheckedChange={view.onToggleOverwrite}
             />
-            {t("install:importpage.overwrite_local")}
+            <OverwriteLocalLabel view={view} />
           </label>
           {view.hasConfig && (
             <div className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5">
@@ -310,10 +312,7 @@ function MobileActions({ view }: { view: ImportView }) {
             <Button variant="outline" className="h-11 flex-1" onClick={view.onClose}>
               {t("common:close")}
             </Button>
-            <Button data-testid="import-btn" className="h-11 flex-1" disabled={!canImport} onClick={view.onImport}>
-              <Download />
-              {importLabel}
-            </Button>
+            <ImportButton view={view} canImport={canImport} label={importLabel} className="h-11 flex-1" />
           </div>
         </>
       )}

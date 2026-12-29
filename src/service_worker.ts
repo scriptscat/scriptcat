@@ -1,4 +1,5 @@
 import ServiceWorkerManager from "./app/service/service_worker";
+import { setupOffscreenDocument } from "./app/service/service_worker/offscreen_document";
 import LoggerCore from "./app/logger/core";
 import DBWriter from "./app/logger/db_writer";
 import { LoggerDAO } from "./app/repo/logger";
@@ -19,53 +20,6 @@ function registerMigrationApi(server: Server) {
   server.group("system").on("migrateToChromeStorage", () => migrateToChromeStorage());
 }
 
-const OFFSCREEN_DOCUMENT_PATH = "src/offscreen.html";
-
-let creating: Promise<void> | null | boolean = null;
-
-async function hasDocument() {
-  const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH);
-  const existingContexts = await chrome.runtime.getContexts({
-    contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
-    documentUrls: [offscreenUrl],
-  });
-  return existingContexts.length > 0;
-}
-
-async function setupOffscreenDocument() {
-  if (typeof chrome.offscreen?.createDocument !== "function") {
-    // Firefox 不支持 offscreen document。
-    console.error("Your browser does not support chrome.offscreen.createDocument");
-    return;
-  }
-  //if we do not have a document, we are already setup and can skip
-  if (!(await hasDocument())) {
-    // create offscreen document
-    if (!creating) {
-      const promise = chrome.offscreen
-        .createDocument({
-          url: OFFSCREEN_DOCUMENT_PATH,
-          reasons: [
-            chrome.offscreen.Reason.BLOBS,
-            chrome.offscreen.Reason.CLIPBOARD,
-            chrome.offscreen.Reason.DOM_SCRAPING,
-            chrome.offscreen.Reason.LOCAL_STORAGE,
-          ],
-          justification: "offscreen page",
-        })
-        .then(() => {
-          if (creating !== promise) {
-            console.log("setupOffscreenDocument() calling is invalid.");
-            return;
-          }
-          creating = true; // chrome.offscreen.createDocument 只执行一次
-        });
-      creating = promise;
-    }
-    await creating;
-  }
-}
-
 function main() {
   cleanInvalidKeys();
   // 初始化管理器
@@ -80,14 +34,14 @@ function main() {
   const messageQueue = new MessageQueue();
   const hasOffscreenDocument = typeof chrome.offscreen?.createDocument === "function";
   if (hasOffscreenDocument) {
-    const offscreenReady = setupOffscreenDocument();
-    const offscreen = new ServiceWorkerMessageSend(offscreenReady);
+    const offscreen = new ServiceWorkerMessageSend(setupOffscreenDocument);
     // 同时接收ExtensionMessage(chrome.runtime)和ServiceWorkerMessageSend(postMessage)的消息
     const server = new Server("serviceWorker", [message, swMessage]);
     registerMigrationApi(server);
     const manager = new ServiceWorkerManager(server, messageQueue, offscreen);
     manager.initManager();
-    void offscreenReady
+    void offscreen
+      .init()
       .then(() => messageQueue.emit("offscreenDocumentReady", {}))
       .catch((error) => console.error("Failed to setup offscreen document:", error));
   }

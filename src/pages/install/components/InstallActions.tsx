@@ -117,6 +117,9 @@ export function InstallActions({
   const PrimaryIcon =
     phase === "installing" ? Loader2 : phase === "installed" ? Check : isUpdate ? RefreshCw : Download;
 
+  // 订阅没有检查更新开关，回收站里的脚本不参与检查更新，对它们提供该项不会有任何效果
+  const canStopUpdates = isUpdate && !isSubscribe && !inTrash;
+
   const large = placement === "card";
   const size = large ? "lg" : "default";
   const iconSize = large ? "icon-lg" : "icon";
@@ -151,7 +154,7 @@ export function InstallActions({
         >
           {t("external_access:decision_reject")}
         </Button>
-      ) : isUpdate ? (
+      ) : canStopUpdates ? (
         <div className="flex">
           <Button
             data-testid="close-primary"

@@ -37,6 +37,7 @@ import {
 } from "@App/pages/components/ui/dropdown-menu";
 import { EmptyState } from "@App/pages/components/ui/empty-state";
 import { LoadingState } from "@App/pages/components/ui/loading-state";
+import { Progress } from "@App/pages/components/ui/progress";
 import { Popconfirm } from "@App/pages/components/ui/popconfirm";
 import { SearchInput } from "@App/pages/components/ui/search-input";
 import { useLogger } from "./hooks";
@@ -44,6 +45,7 @@ import {
   aggregateLabels,
   countLevels,
   filterLogs,
+  parseMessageSearch,
   formatLogLine,
   formatLogsJson,
   formatLogsText,
@@ -69,6 +71,7 @@ export default function Logger() {
   const {
     logs,
     loading,
+    refreshing,
     reload,
     clearLogs,
     deleteLogs,
@@ -90,20 +93,14 @@ export default function Logger() {
   const [activeLevels, setActiveLevels] = useState<Set<LevelBucket>>(() => new Set(LEVEL_BUCKETS));
   const [advancedOpen, setAdvancedOpen] = useState(initialQueries.length > 0);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [showTop, setShowTop] = useState(false);
   const streamRef = useRef<HTMLDivElement>(null);
 
   const labelsMap = useMemo(() => aggregateLabels(logs), [logs]);
   const counts = useMemo(() => countLevels(logs), [logs]);
-  const messageRegex = useMemo(() => {
-    if (!search) return null;
-    try {
-      return new RegExp(search);
-    } catch {
-      return null;
-    }
-  }, [search]);
+  const messageRegex = useMemo(() => parseMessageSearch(search), [search]);
   const filtered = useMemo(
     () => filterLogs(logs, { queries, messageRegex, activeLevels }),
     [logs, queries, messageRegex, activeLevels]
@@ -171,6 +168,22 @@ export default function Logger() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("logs:delete_current_logs")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("logs:delete_current_logs_confirm", { count: filtered.length })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("editor:cancel")}</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={handleDeleteCurrent}>
+              {t("delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {/* 顶栏 */}
       <div className="flex items-center justify-between h-14 px-4 md:px-5 shrink-0 border-b border-border bg-card">
         <div className="flex items-center gap-2 md:gap-3 min-w-0">
@@ -219,7 +232,7 @@ export default function Logger() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem disabled={!filtered.length} onSelect={handleDeleteCurrent}>
+                <DropdownMenuItem disabled={!filtered.length} onSelect={() => setDeleteConfirmOpen(true)}>
                   <Trash />
                   {t("logs:delete_current_logs")}
                 </DropdownMenuItem>
@@ -234,10 +247,18 @@ export default function Logger() {
             </DropdownMenu>
           ) : (
             <>
-              <Button variant="outline" size="sm" onClick={handleDeleteCurrent}>
-                <Trash className="w-3.5 h-3.5" />
-                {t("logs:delete_current_logs")}
-              </Button>
+              <Popconfirm
+                description={t("logs:delete_current_logs_confirm", { count: filtered.length })}
+                destructive
+                confirmText={t("delete")}
+                cancelText={t("editor:cancel")}
+                onConfirm={handleDeleteCurrent}
+              >
+                <Button variant="outline" size="sm" disabled={!filtered.length}>
+                  <Trash className="w-3.5 h-3.5" />
+                  {t("logs:delete_current_logs")}
+                </Button>
+              </Popconfirm>
               <Popconfirm
                 description={t("logs:clear_logs_confirm")}
                 destructive
@@ -361,6 +382,11 @@ export default function Logger() {
           />
           <span>{t("logs:days_ago_logs")}</span>
         </div>
+      </div>
+
+      {/* 零高度容器：进度条浮在日志流上沿，出现与消失都不推动列表 */}
+      <div className="relative z-10 h-0 shrink-0">
+        {refreshing && !loading && <Progress variant="top" indeterminate aria-label={t("loading")} />}
       </div>
 
       {/* 日志流 */}

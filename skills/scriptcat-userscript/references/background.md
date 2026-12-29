@@ -2,6 +2,8 @@
 
 Both run in ScriptCat's background sandbox, not in a web page. A background script (`@background`) starts when it
 is enabled and when the browser starts. A scheduled script (`@crontab`) runs whenever its cron expression fires.
+Neither runs until it is enabled, and a first install leaves it **disabled** unless the user turns on the switch on the
+install page.
 
 ## Lifecycle
 
@@ -37,7 +39,7 @@ reject(new CATRetryError("try again later", new Date(Date.now() + 3600e3)));
 `CATRetryError` is a global in background scripts and needs no grant of its own, but it is undefined under
 `@grant none` (that mode skips everything ScriptCat injects); any other grant, or no `@grant` line, has it. The retry queue is checked every 5
 seconds, so a retry fires up to 5 seconds after the requested time. Keep run time plus retry delay shorter than the
-cron interval, or runs overlap.
+cron interval: when the next run starts, it clears the previous run's timers and discards its retry request.
 
 ## Cron expressions
 
@@ -85,11 +87,12 @@ To test an expression in an external cron tool, replace `once` with `*` and `onc
 
 ## What is not available
 
-No web page: no site DOM, `GM_getTab`/`GM_saveTab`/`GM_getTabs` do not work, and `unsafeWindow` is not a page.
+No web page: no site DOM, and `unsafeWindow` is not a page. These do not work: `GM_getTab`/`GM_saveTab`/`GM_getTabs`,
+`GM_addStyle`/`GM_addElement`, `CAT_fetchBlob`/`CAT_fetchDocument`, and `CAT_fileStorage("download")`.
 Open a page with `GM_openInTab` and do DOM work in a page script, or fetch data with `GM_xmlhttpRequest`.
 `GM_registerMenuCommand` does work: the menu appears in ScriptCat's popup.
 
 ## `@run-in`
 
-`@run-in normal-tabs` / `incognito-tabs` / `all` restricts which browser context (normal or incognito) the
-background script runs in.
+`@run-in normal-tabs` / `incognito-tabs` / `all` restricts which browser context (normal or incognito) a script runs in,
+page scripts included. On Firefox it has no effect on background and scheduled scripts.

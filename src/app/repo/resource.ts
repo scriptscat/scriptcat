@@ -112,8 +112,8 @@ export class ResourceDAO extends Repo<Resource> {
   }
 }
 
-// CompiledResource结构或 matches 计算规则变更时，建议修改 CompiledResourceNamespace 以删除旧Cache
-export const CompiledResourceNamespace = "595649d1-3102-4c41-bb3d-cbcf984c3e04";
+// CompiledResource结构或 matches、runAt 计算规则变更时，建议修改 CompiledResourceNamespace 以删除旧Cache
+export const CompiledResourceNamespace = "18e6f2d5-386f-4720-8c7c-3041994e70a8";
 
 export class CompiledResourceDAO extends Repo<CompiledResource> {
   constructor() {

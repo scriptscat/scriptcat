@@ -12,7 +12,6 @@ import {
 } from "@App/app/repo/scripts";
 import {
   requestDeleteScripts,
-  requestRestoreScripts,
   requestEnableScript,
   requestRunScript,
   requestStopScript,
@@ -30,6 +29,7 @@ import ScriptTable from "./ScriptTable";
 import type { ScriptTableProps } from "./ScriptTable";
 import { SearchFilter, type SearchFilterRequest } from "./SearchFilter";
 import { type TSelectFilter, useScriptDataManagement, useScriptFilters, useTrashCount } from "./hooks";
+import { notifyMovedToTrash } from "./notifyMovedToTrash";
 import type { FilterBarProps } from "./FilterBar";
 import type { BatchActionsBarProps } from "./BatchActionsBar";
 import { useIsMobile } from "@App/pages/components/use-is-mobile";
@@ -41,6 +41,7 @@ import { Button } from "@App/pages/components/ui/button";
 import { StateScreen } from "@App/pages/components/ui/state-screen";
 import { useUserConfigPreload } from "./preload";
 import { reindexScriptList } from "./sort";
+import { keepVisible, toggleAllVisible } from "./selection";
 import type { SortState } from "./sort";
 import { type ScriptListPreferences, readScriptListPreferences, writeScriptListPreferences } from "./preferences";
 import { useOnboardingDemoActive } from "@App/pages/options/onboarding/OnboardingProvider";
@@ -52,6 +53,7 @@ type SelectionProps = {
   selectedUuids: Set<string>;
   toggleSelect: (uuid: string) => void;
   toggleSelectAll: () => void;
+  deselectHidden: () => void;
   clearSelection: () => void;
 };
 
@@ -113,6 +115,8 @@ export default function ScriptList() {
   const isMobile = useIsMobile();
   const { stats, filterItems } = useScriptFilters(scriptList, selectedFilters, searchRequest);
   const [filterScriptList, setFilterScriptList] = useState<ScriptLoading[]>([]);
+  // 首次过滤完成前列表是空的，但那不是「没有匹配」
+  const [filterReady, setFilterReady] = useState(false);
   const [activeTab, setActiveTab] = useState<"installed" | "trash">("installed");
 
   const demoActive = useOnboardingDemoActive();
@@ -174,10 +178,17 @@ export default function ScriptList() {
   );
 
   // 5. 选择状态
-  const [selectedUuids, setSelectedUuids] = useState<Set<string>>(new Set());
+  const [selection, setSelection] = useState<Set<string>>(new Set());
+  // 脚本可能在别处（其他窗口、同步）被删除，批量操作只作用于仍然存在的脚本
+  const knownScripts = demoActive ? demoScripts : scriptList;
+  const selectedUuids = useMemo(
+    () => new Set(knownScripts.filter((s) => selection.has(s.uuid)).map((s) => s.uuid)),
+    [knownScripts, selection]
+  );
+  const visibleUuids = useMemo(() => displayScripts.map((s) => s.uuid), [displayScripts]);
 
   const toggleSelect = useCallback((uuid: string) => {
-    setSelectedUuids((prev) => {
+    setSelection((prev) => {
       const next = new Set(prev);
       if (next.has(uuid)) next.delete(uuid);
       else next.add(uuid);
@@ -185,14 +196,14 @@ export default function ScriptList() {
     });
   }, []);
 
-  const toggleSelectAll = useCallback(() => {
-    setSelectedUuids((prev) => {
-      if (prev.size === filterScriptList.length && prev.size > 0) return new Set();
-      return new Set(filterScriptList.map((s) => s.uuid));
-    });
-  }, [filterScriptList]);
+  const toggleSelectAll = useCallback(
+    () => setSelection((prev) => toggleAllVisible(prev, visibleUuids)),
+    [visibleUuids]
+  );
 
-  const clearSelection = useCallback(() => setSelectedUuids(new Set()), []);
+  const deselectHidden = useCallback(() => setSelection((prev) => keepVisible(prev, visibleUuids)), [visibleUuids]);
+
+  const clearSelection = useCallback(() => setSelection(new Set()), []);
 
   // 回收站开关：决定删除后是「移入回收站可撤销」还是「彻底销毁不可撤销」，deleteScripts 需要提前拿到它
   const [trashEnabled] = useSystemConfig("trash_enabled");
@@ -206,32 +217,14 @@ export default function ScriptList() {
       updateScripts(uuids, { actionLoading: true });
       try {
         await requestDeleteScripts(uuids);
+        setSelection((prev) => new Set([...prev].filter((uuid) => !uuids.includes(uuid))));
         // 回收站关闭时 requestDeleteScripts 已彻底销毁脚本，不能再提供撤销入口；
         // 配置尚未加载完成（undefined）时无法确认回收站状态，同样不承诺撤销，与行内/批量删除的确认逻辑一致
         if (trashEnabled !== true) {
           notify.success(t("delete_success"), { description: firstName });
           return;
         }
-        const undo = async () => {
-          try {
-            const ret = await requestRestoreScripts(uuids);
-            if (ret?.restored.length) {
-              // 还原会广播 installScript，列表经 hooks 的订阅自动刷新，无需手动 reload
-              notify.success(t("script:trash_undo_success"));
-            } else {
-              notify.error(t("script:trash_undo_failed"));
-            }
-          } catch {
-            notify.error(t("script:trash_undo_failed"));
-          }
-        };
-        notify.success(
-          uuids.length === 1 ? t("script:trash_moved_single") : t("script:trash_moved_batch", { count: uuids.length }),
-          {
-            description: firstName,
-            action: { label: t("script:trash_undo"), onClick: () => void undo() },
-          }
-        );
+        notifyMovedToTrash(t, uuids, firstName);
       } catch (e) {
         updateScripts(uuids, { actionLoading: false });
         notify.error(`${t("script:delete_failed")}: ${e}`);
@@ -258,7 +251,7 @@ export default function ScriptList() {
     [updateScripts, t]
   );
 
-  // 7. 批量操作（操作后保留选中状态）
+  // 7. 批量操作（除删除外，操作后保留选中状态）
   const handleBatchEnable = useCallback(() => {
     selectedUuids.forEach((uuid) => void requestEnableScript({ uuid, enable: true }));
   }, [selectedUuids]);
@@ -373,18 +366,25 @@ export default function ScriptList() {
       return true;
     });
 
-    // 统一走 requestFilterResult 的异步回调里 setState：无关键字时它会清空缓存并立即 resolve，
-    // 有关键字时再按命中结果过滤。避免在 effect 体内同步 setState 触发级联渲染。
-    const hasKeyword = Boolean(searchRequest.keyword);
+    // 统一在异步回调里 setState（无关键字时立即 resolve），避免在 effect 体内同步 setState 触发级联渲染。
     let alive = true;
-    void SearchFilter.requestFilterResult(searchRequest).then(() => {
-      if (!alive) return;
-      setFilterScriptList(hasKeyword ? list.filter((s) => SearchFilter.checkByUUID(s.uuid)) : list);
-    });
+    const apply = (next: ScriptLoading[]) => {
+      // 脚本还没加载完时只是提前发出查询，结果留给加载完的那一次用
+      if (!alive || loadingList) return;
+      setFilterScriptList(next);
+      setFilterReady(true);
+    };
+    SearchFilter.match(searchRequest).then(
+      (matches) => apply(list.filter((s) => matches(s.uuid))),
+      (e) => {
+        if (alive) notify.error(`${t("script:operation_failed")}: ${e instanceof Error ? e.message : e}`);
+        apply(list);
+      }
+    );
     return () => {
       alive = false;
     };
-  }, [scriptList, selectedFilters, stats, searchRequest]);
+  }, [scriptList, loadingList, selectedFilters, stats, searchRequest, t]);
 
   // 用户配置面板（桌面端 / 移动端共用）
   const userConfigDialog = userConfigScript?.config && (
@@ -402,7 +402,7 @@ export default function ScriptList() {
   const showTrashTab = trashCount > 0;
 
   // 回落：showTrashTab 转 false 时若仍停留在 trash tab，跳回 installed。用「渲染期比较」模式
-  // （见 Logger/hooks.ts 同类写法）而非 effect 内同步 setState，避免级联渲染告警。
+  // 而非 effect 内同步 setState，避免级联渲染告警。
   const [lastShowTrashTab, setLastShowTrashTab] = useState(showTrashTab);
   if (lastShowTrashTab !== showTrashTab) {
     setLastShowTrashTab(showTrashTab);
@@ -410,7 +410,8 @@ export default function ScriptList() {
   }
 
   const tabs = (
-    <div className="flex items-center gap-0.5 p-[3px] rounded-md shrink-0 bg-muted">
+    // 顶栏极窄且语言较长时由标签让位（截断并保留 title），保证搜索框仍可输入
+    <div className="flex min-w-0 items-center gap-0.5 p-[3px] rounded-md bg-muted">
       {(showTrashTab ? (["installed", "trash"] as const) : (["installed"] as const)).map((tab) => {
         const active = activeTab === tab;
         const count = tab === "installed" ? scriptList.length : trashCount;
@@ -418,13 +419,14 @@ export default function ScriptList() {
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
-            className={`flex items-center gap-1.5 h-7 px-3 rounded-md text-[13px] ${
+            title={tab === "installed" ? t("script:tab_installed") : t("script:trash_tab")}
+            className={`flex min-w-0 items-center gap-1.5 h-7 px-3 rounded-md text-[13px] ${
               active ? "bg-card font-semibold text-foreground" : "text-muted-foreground"
             }`}
           >
-            {tab === "installed" ? t("script:tab_installed") : t("script:trash_tab")}
+            <span className="truncate">{tab === "installed" ? t("script:tab_installed") : t("script:trash_tab")}</span>
             <span
-              className={`rounded-full px-1.5 text-[11px] font-medium tabular-nums ${
+              className={`shrink-0 rounded-full px-1.5 text-[11px] font-medium tabular-nums ${
                 active ? "bg-primary/10 text-primary" : "text-muted-foreground"
               }`}
             >
@@ -464,7 +466,7 @@ export default function ScriptList() {
         <div className="flex flex-col h-full">
           <ScriptListMobile
             scriptList={displayScripts}
-            loadingList={loadingList}
+            loadingList={loadingList || !filterReady}
             updateScripts={updateScripts}
             handleDelete={handleDelete}
             handleRunStop={handleRunStop}
@@ -500,7 +502,7 @@ export default function ScriptList() {
           <MainContent
             leading={showTrashTab ? tabs : undefined}
             scriptList={displayScripts}
-            loadingList={loadingList}
+            loadingList={loadingList || !filterReady}
             updateScripts={updateScripts}
             handleDelete={handleDelete}
             handleRunStop={handleRunStop}
@@ -516,6 +518,7 @@ export default function ScriptList() {
             selectedUuids={selectedUuids}
             toggleSelect={toggleSelect}
             toggleSelectAll={toggleSelectAll}
+            deselectHidden={deselectHidden}
             clearSelection={clearSelection}
             onBatchEnable={handleBatchEnable}
             onBatchDisable={handleBatchDisable}

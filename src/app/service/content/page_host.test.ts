@@ -14,7 +14,7 @@ let counter = 0;
 /** 由用例扮演持有 MAIN 密钥的一方 */
 const connect = (onReady: ConstructorParameters<typeof PageHost>[3]) => {
   const key = `page-host-test-${++counter}`;
-  const host = new PageHost(key, {} as Message, initEnvInfo, onReady);
+  const host = new PageHost(key, {} as Message, { ...initEnvInfo, sandboxMode: "raw" }, onReady);
   const register = vi.spyOn(host.executor, "register").mockImplementation(() => {});
   const peer = new RemotePeer<HostMethods>(new SyncChannel(key, "page"), {} as PageMethods, pageValueConverter);
   return { register, peer };

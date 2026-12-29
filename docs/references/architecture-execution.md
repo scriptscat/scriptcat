@@ -2,7 +2,8 @@
 
 ## Script Execution
 
-There are three execution paths; all share one **compilation** step.
+There are three execution paths. All share the compilation wrapper below, except page scripts with `@unwrap`, which
+`compileScriptletCode()` emits without the `with` scope.
 
 ### Compilation — the `with(){}` sandbox wrapper
 

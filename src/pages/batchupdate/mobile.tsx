@@ -11,6 +11,7 @@ import { splitBySite, type RowState, type UpdateItem } from "./logic";
 import {
   BatchSummary,
   CHECKBOX_HIT,
+  CheckFailedNotice,
   ConnectBadge,
   EmptyState,
   LoadErrorScreen,
@@ -19,6 +20,7 @@ import {
   RiskBadge,
   RowStatus,
   RowWorkingBar,
+  retryFailedAction,
   rowPhaseClass,
   SelectAllCheckbox,
   SelectAllLabel,
@@ -126,7 +128,7 @@ function MobileCard({
 }) {
   const { t } = useTranslation();
   const dim = item.enabled ? "" : "opacity-55";
-  const primaryAction = () => (ignoredCard ? onRestore?.(item) : onUpdate?.(item));
+  const retry = () => retryFailedAction(item, state, !!ignoredCard, { onUpdate, onIgnore, onRestore });
   return (
     <Surface
       data-testid={ignoredCard ? "ignored-update-card" : "update-card"}
@@ -162,7 +164,7 @@ function MobileCard({
           <SourceCell source={item.source} />
         </span>
         <div className="flex-1" />
-        <RowStatus item={item} state={state} onRetry={primaryAction}>
+        <RowStatus item={item} state={state} onRetry={retry}>
           {ignoredCard ? (
             <button
               type="button"
@@ -306,6 +308,7 @@ export function MobileView({ view }: { view: BatchUpdateViewProps }) {
 
       {view.checking && <TopProgressBar />}
       {view.recordExpired && <RecordExpiredNotice onCheckNow={view.onCheckNow} className="px-4" />}
+      <CheckFailedNotice view={view} className="px-4" />
       {view.batchProgress && (
         <BatchSummary progress={view.batchProgress} onOpenScriptList={view.onOpenScriptList} className="px-4" />
       )}
@@ -334,7 +337,7 @@ export function MobileView({ view }: { view: BatchUpdateViewProps }) {
         ) : skeleton ? (
           <SkeletonCards />
         ) : empty ? (
-          <EmptyState totalChecked={view.totalChecked} />
+          <EmptyState view={view} />
         ) : (
           <div className="flex flex-col gap-2.5 p-4">
             {groups ? (

@@ -643,6 +643,10 @@ export default function ChatArea({
         (event) => {
           if (event.type === "compact_done") {
             void loadMessages();
+          } else if (event.type === "error") {
+            // 部分失败（如历史过大）不会写入会话，只重新载入消息看不到原因
+            if (event.errorCode !== "cancelled") notify.error(event.message);
+            void loadMessages();
           }
         },
         () => {},

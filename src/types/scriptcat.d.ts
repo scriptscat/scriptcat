@@ -51,8 +51,8 @@ declare const GM_info: {
    * Captured when the script starts; empty string while still unknown (e.g. read synchronously by an early-start script).
    */
   userLanguage: string;
-  /** Sandbox mode (ScriptCat always uses `"raw"`). */
-  sandboxMode: "raw";
+  /** `"dom"` for content injection, `"raw"` otherwise. */
+  sandboxMode: "raw" | "dom";
   userAgentData: {
     brands?: { brand: string; version: string }[];
     mobile?: boolean;

@@ -135,6 +135,92 @@ describe("网络规则的成败反馈", () => {
   });
 });
 
+/** 每次写入都推进 revision，便于确认提示里的后续操作用的是最新版本而不是保存前的 */
+function statefulClient(initial: NetworkRuleSnapshot): NetworkRuleClient {
+  let state = initial.state;
+  const commit = (next: Partial<NetworkRuleSnapshot["state"]>): NetworkRuleMutationResult => {
+    state = { ...state, ...next, revision: state.revision + 1 };
+    return { state, apply: { state: "applied", revision: state.revision, appliedAt: 1 }, outcome: "applied" };
+  };
+  return clientFor(initial, {
+    updateRule: vi.fn(async ({ id, patch }: { id: string; patch: Partial<NetworkRule> }) =>
+      commit({ rules: state.rules.map((r) => (r.id === id ? { ...r, ...patch } : r)) as NetworkRule[] })
+    ),
+    setMasterEnabled: vi.fn(async ({ enabled }: { enabled: boolean }) => commit({ masterEnabled: enabled })),
+    setRulesEnabled: vi.fn(async ({ ids, enabled }: { ids: string[]; enabled: boolean }) =>
+      commit({ rules: state.rules.map((r) => (ids.includes(r.id) ? { ...r, enabled } : r)) })
+    ),
+    deleteRules: vi.fn(async ({ ids }: { ids: string[] }) =>
+      commit({ rules: state.rules.filter((r) => !ids.includes(r.id)) })
+    ),
+  } as unknown as Partial<NetworkRuleClient>);
+}
+
+async function editFirstRuleAndSave() {
+  await openRowMenu(screen.getAllByTestId("network-rule-row")[0]);
+  fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await settle();
+}
+
+describe("网络规则保存后是否生效的提示", () => {
+  it("总开关与规则都开启时提示已生效", async () => {
+    await renderPage(statefulClient(snapshot([rule(1)])));
+    await editFirstRuleAndSave();
+
+    expect(notify.success).toHaveBeenCalledWith("规则已生效", expect.anything());
+    expect(notify.info).not.toHaveBeenCalled();
+  });
+
+  it("总开关关闭时说明暂不生效，点提示里的按钮打开总开关后才提示已生效", async () => {
+    const client = statefulClient(snapshot([rule(1)], { masterEnabled: false }));
+    await renderPage(client);
+    await editFirstRuleAndSave();
+
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(notify.info).toHaveBeenCalledWith(
+      "规则已保存，暂不生效",
+      expect.objectContaining({
+        description: "网络规则总开关已关闭",
+        action: expect.objectContaining({ label: "打开总开关" }),
+      })
+    );
+
+    await act(async () => vi.mocked(notify.info).mock.calls[0][1]!.action!.onClick());
+    expect(client.setMasterEnabled).toHaveBeenCalledWith({ baseRevision: 4, enabled: true });
+    expect(notify.success).toHaveBeenCalledWith("规则已生效", expect.anything());
+  });
+
+  it("保存已停用的规则时说明暂不生效，并可直接启用这条规则", async () => {
+    const client = statefulClient(snapshot([rule(1, { enabled: false })]));
+    await renderPage(client);
+    await editFirstRuleAndSave();
+
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(notify.info).toHaveBeenCalledWith(
+      "规则已保存，暂不生效",
+      expect.objectContaining({
+        description: "这条规则已停用",
+        action: expect.objectContaining({ label: "启用规则" }),
+      })
+    );
+
+    await act(async () => vi.mocked(notify.info).mock.calls[0][1]!.action!.onClick());
+    expect(client.setRulesEnabled).toHaveBeenCalledWith({ baseRevision: 4, ids: ["r1"], enabled: true });
+    expect(notify.success).toHaveBeenCalledWith("规则已生效", expect.anything());
+  });
+
+  it("总开关关闭时删除规则不建议刷新页面", async () => {
+    await renderPage(statefulClient(snapshot([rule(1)], { masterEnabled: false })));
+    await openRowMenu(screen.getAllByTestId("network-rule-row")[0]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "删除规则" }));
+    await settle();
+
+    expect(notify.success).toHaveBeenCalledWith("规则已删除。");
+  });
+});
+
 describe("网络规则列表页的状态指示", () => {
   it("总开关关闭时列表页自己说明规则已暂停", async () => {
     await renderPage(clientFor(snapshot([rule(1)], { masterEnabled: false })));

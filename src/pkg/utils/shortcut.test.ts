@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { formatShortcut, isMacOS } from "./shortcut";
+import { formatShortcut, isMacOS, isModShortcut } from "./shortcut";
 
 describe("formatShortcut 快捷键格式化", () => {
   it("在 Windows/Linux 下应以 Ctrl 加号连接", () => {
@@ -48,5 +48,27 @@ describe("isMacOS 平台判定", () => {
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     });
     expect(isMacOS()).toBe(false);
+  });
+});
+
+describe("isModShortcut 主修饰键组合判定", () => {
+  const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
+
+  it("Windows 认 Ctrl、Mac 只认 ⌘", () => {
+    expect(isModShortcut(key({ key: "s", ctrlKey: true }), "S", false)).toBe(true);
+    expect(isModShortcut(key({ key: "s", metaKey: true }), "S", false)).toBe(false);
+    expect(isModShortcut(key({ key: "s", metaKey: true }), "S", true)).toBe(true);
+    expect(isModShortcut(key({ key: "s", ctrlKey: true }), "S", true)).toBe(false);
+  });
+
+  it("非拉丁布局按物理键位、重映射布局按键帽字符都应命中", () => {
+    expect(isModShortcut(key({ key: "ы", code: "KeyS", ctrlKey: true }), "S", false)).toBe(true);
+    expect(isModShortcut(key({ key: "s", code: "Semicolon", ctrlKey: true }), "S", false)).toBe(true);
+  });
+
+  it("没有主修饰键或多按了 Shift/Alt 时不命中", () => {
+    expect(isModShortcut(key({ key: "s" }), "S", false)).toBe(false);
+    expect(isModShortcut(key({ key: "S", ctrlKey: true, shiftKey: true }), "S", false)).toBe(false);
+    expect(isModShortcut(key({ key: "s", ctrlKey: true, altKey: true }), "S", false)).toBe(false);
   });
 });

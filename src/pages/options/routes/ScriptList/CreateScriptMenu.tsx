@@ -85,12 +85,14 @@ export function CreateScriptMenu({ variant = "default" }: { variant?: "default" 
               size="sm"
               data-testid="create-script"
               data-tour="install-entry"
-              className="gap-1.5 h-[34px] px-4"
+              className="gap-1.5 h-[34px] px-4 @max-[960px]/toolbar:px-2.5"
+              aria-label={t("script:create_script")}
+              title={t("script:create_script")}
               {...triggerActionProps}
             >
               <Plus className="w-4 h-4" />
-              <span className="text-[13px] font-medium">{t("script:create_script")}</span>
-              <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+              <span className="text-[13px] font-medium @max-[960px]/toolbar:hidden">{t("script:create_script")}</span>
+              <ChevronDown className="w-3.5 h-3.5 opacity-70 @max-[960px]/toolbar:hidden" />
             </Button>
           )}
         </DropdownMenuTrigger>

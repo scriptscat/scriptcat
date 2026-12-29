@@ -73,6 +73,18 @@ describe("InstallActions 操作区", () => {
     expect(p.onClose).toHaveBeenCalledWith({ noMoreUpdates: true });
   });
 
+  it.each([
+    ["订阅没有检查更新开关", { isSubscribe: true }],
+    ["回收站里的脚本本就不检查更新", { inTrash: true }],
+  ])("%s，更新态关闭只保留普通按钮", (_reason, over) => {
+    const p = baseProps();
+    render(<InstallActions {...p} isUpdate {...over} />);
+
+    expect(screen.queryByTestId("close-more")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("close-primary"));
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("本地文件显示监听按钮,点击切换监听", () => {
     const p = baseProps();
     render(<InstallActions {...p} localFile />);

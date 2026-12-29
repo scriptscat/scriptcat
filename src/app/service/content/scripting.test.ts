@@ -20,7 +20,7 @@ const pageLoadInfo = (inject: string[], content: string[]): TClientPageLoadInfo 
   ok: true,
   injectScriptList: inject.map(makeScript),
   contentScriptList: content.map(makeScript),
-  envInfo: { sandboxMode: "raw", isIncognito: false, userAgentData: {}, userLanguage: "" },
+  envInfo: { isIncognito: false, userAgentData: {}, userLanguage: "" },
 });
 
 const gmRequest = (uuid: string, param = "") => ({ uuid, api: "GM_test", params: [param], runFlag: "" });

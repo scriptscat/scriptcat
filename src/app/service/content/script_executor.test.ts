@@ -1,5 +1,9 @@
 import type ExecScript from "./exec_script";
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
+import EventEmitter from "eventemitter3";
+import { Client } from "@Packages/message/client";
+import { MockMessage } from "@Packages/message/mock_message";
+import { Server } from "@Packages/message/server";
 import type { Message } from "@Packages/message/types";
 import type { ScriptLoadInfo } from "../service_worker/types";
 import type { TScriptInfo } from "@App/app/repo/scripts";
@@ -9,6 +13,8 @@ import { compileInjectScript, compilePreInjectScript, compileScriptCode } from "
 import { pageAddEventListener } from "@Packages/message/common";
 import { SCRIPT_REGISTRAR } from "../service_worker/runtime.consts";
 import { extractUrlPatterns } from "@App/pkg/utils/url_matcher";
+import { serveScripts } from "./script_runtime";
+import type { GMInfoEnv } from "./types";
 
 const styleUrl = "https://example.com/style.css";
 const secondStyleUrl = "https://example.com/second-style.css";
@@ -38,7 +44,7 @@ function makeScript(overrides: Partial<ScriptLoadInfo & Pick<TScriptInfo, "requi
 
 const bridgeKey = "executor-test-key";
 const registration = { via: "entry", key: bridgeKey, notice: "ready" } as const;
-const envInfo = initEnvInfo;
+const envInfo: GMInfoEnv = { ...initEnvInfo, sandboxMode: "raw" };
 
 // 换上全新的页面 window，返回在其中执行注册代码的方法
 function openPage(props: Record<string, unknown> = {}) {
@@ -73,6 +79,37 @@ describe("ScriptExecutor", () => {
   afterEach(() => {
     vi.stubGlobal("window", originalWindow);
     vi.restoreAllMocks();
+  });
+
+  it.each(["dom", "raw"] as const)("环境的 sandboxMode 为 %s 时，普通脚本和早期脚本都如实报告", async (mode) => {
+    const msg = new MockMessage(new EventEmitter());
+    const executor = new ScriptExecutor(msg);
+    const { inject } = openPage();
+    const script = makeScript({ metadata: { grant: ["none"] } });
+    const early = makeScript({
+      uuid: "early",
+      flag: "earlyFlag",
+      metadata: { grant: ["none"], "run-at": ["document-start"], "early-start": [""] },
+    });
+    const report = vi.fn();
+    vi.stubGlobal("report", report);
+    serveScripts(new Server("content", msg), executor, mode);
+    executor.listenScripts(bridgeKey, { ...envInfo, sandboxMode: mode }, "ready");
+    const code = "report(GM.info, GM_info)";
+    inject(compilePreInjectScript(early, compileScriptCode(early, code), registration));
+    const [[earlyInfo]] = report.mock.calls;
+    expect(earlyInfo.sandboxMode).toBe(mode);
+
+    inject(compileInjectScript(script, compileScriptCode(script, code), registration));
+    // SW 下发的环境信息不含 sandboxMode
+    await new Client(msg, "content").do("pageLoad", {
+      scripts: [early, script],
+      envInfo: { ...initEnvInfo, userLanguage: "ja-JP" },
+    });
+    expect(earlyInfo).toMatchObject({ sandboxMode: mode, userLanguage: "ja-JP" });
+    const [info, legacyInfo] = report.mock.calls[1];
+    expect(info.sandboxMode).toBe(mode);
+    expect(legacyInfo.sandboxMode).toBe(mode);
   });
 
   describe("脚本登记", () => {
@@ -315,7 +352,7 @@ describe("ScriptExecutor", () => {
       executor.execScriptEntry(
         script,
         runLocally(() => undefined),
-        initEnvInfo
+        envInfo
       );
 
       expect(styles()).toEqual(["body { color: red; }", "body { color: blue; }"]);
@@ -348,7 +385,7 @@ describe("ScriptExecutor", () => {
       executor.execScriptEntry(
         script,
         runLocally(() => undefined),
-        initEnvInfo
+        envInfo
       );
 
       expect(styles()).toEqual(["body { color: green; }"]);
