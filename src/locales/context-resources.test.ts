@@ -54,6 +54,11 @@ function collectKeys(entry: string) {
   return { keys, dynamic, modules: seen.size };
 }
 
+const leafKeys = (value: object, prefix = ""): string[] =>
+  Object.entries(value).flatMap(([key, child]) =>
+    typeof child === "object" ? leafKeys(child, `${prefix}${key}.`) : `${prefix}${key}`
+  );
+
 describe.each([
   { name: "Service Worker", entry: "src/service_worker.ts", init: () => initBackgroundLanguage("en-US") },
   { name: "sandbox", entry: "src/sandbox.ts", init: () => initSandboxLanguage() },
@@ -78,5 +83,19 @@ describe.each([
       }
     }
     expect(missing).toEqual([]);
+  });
+
+  // 每个语言都会带上这些文案，用不到的也要在每次启动时解析并常驻内存
+  it("除整个打包的 common 与 permission 外，不应包含该入口用不到的文案", () => {
+    init();
+    const used = [...collectKeys(entry).keys].map(([key, { prefix }]) => ({ key: key.replace(/\.$/, ""), prefix }));
+    const isUsed = (key: string) => used.some((u) => key === u.key || (u.prefix && key.startsWith(`${u.key}.`)));
+
+    const unused: string[] = [];
+    for (const [ns, bundle] of Object.entries(i18n.store.data["en-US"])) {
+      if (ns === "common" || ns === "permission") continue;
+      for (const key of leafKeys(bundle as object)) if (!isUsed(`${ns}:${key}`)) unused.push(`${ns}:${key}`);
+    }
+    expect(unused).toEqual([]);
   });
 });
