@@ -32,8 +32,20 @@ const SHARED_SHARD_CLEANUP_DELAY = 5_000;
 
 type PendingWrite = {
   params: TSetValuesParams;
+  config: Script["config"];
   resolve: (entries: ValueUpdateDataREntry[]) => void;
   reject: (e: unknown) => void;
+};
+
+// 未保存过的配置项，脚本读到的是默认值。与 getScriptValueDetails 的组装规则一致
+const configDefault = (config: Script["config"], key: string): unknown => {
+  for (const tabKey of Object.keys(config ?? {})) {
+    const tab = config![tabKey];
+    if (!(tab instanceof Object) || !key.startsWith(`${tabKey}.`)) continue;
+    const value = tab[key.slice(tabKey.length + 1)]?.default;
+    if (value !== undefined) return value;
+  }
+  return undefined;
 };
 
 export class ValueService {
@@ -127,9 +139,13 @@ export class ValueService {
 
   // 该 storageName 的队列为空时立即开始，没有防抖延迟。批次在读完当前记录、开始落盘前停止接收请求，
   // 之后到达的请求合并成下一批，每批只落盘一次
-  private write(storageName: string, params: TSetValuesParams): Promise<ValueUpdateDataREntry[]> {
+  private write(
+    storageName: string,
+    params: TSetValuesParams,
+    config: Script["config"]
+  ): Promise<ValueUpdateDataREntry[]> {
     return new Promise((resolve, reject) => {
-      const pending: PendingWrite = { params, resolve, reject };
+      const pending: PendingWrite = { params, config, resolve, reject };
       const open = this.openBatches.get(storageName);
       if (open) {
         open.push(pending);
@@ -149,7 +165,7 @@ export class ValueService {
       const record = stored ?? this.createRecord(storageName, batch[0].params);
       // 尚未落盘的改动，值为 undefined 表示删除
       const changes = new Map<string, unknown>();
-      const results = batch.map(({ params }) => this.applyWrite(record, changes, params));
+      const results = batch.map(({ params, config }) => this.applyWrite(record, changes, params, config));
       // 首次写入即使没有内容也建立记录，保留 updatetime
       if (!stored || changes.size) {
         const staleShards = await this.valueDAO.commit(storageName, record, changes);
@@ -172,7 +188,8 @@ export class ValueService {
   private applyWrite(
     record: ValueRecord,
     changes: Map<string, unknown>,
-    { keyValuePairs, isReplace }: TSetValuesParams
+    { keyValuePairs, isReplace }: TSetValuesParams,
+    config: Script["config"]
   ): ValueUpdateDataREntry[] {
     const entries: ValueUpdateDataREntry[] = [];
     const current = (key: string) => (changes.has(key) ? changes.get(key) : record.get(key));
@@ -180,9 +197,12 @@ export class ValueService {
     for (const [key, rTyped1] of keyValuePairs) {
       containedKeys.add(key);
       const value = decodeRValue(rTyped1);
-      const oldValue = current(key);
+      const storedValue = current(key);
+      // 默认值不落库，页面却持有它：以它为旧值，否则保存未改动的配置也会触发值变更监听
+      const oldValue = storedValue === undefined && !changes.has(key) ? configDefault(config, key) : storedValue;
+      // 与默认值相同时仍要保存，脚本以后更新默认值不应改变用户保存过的值
+      if (storedValue !== value || oldValue !== value) changes.set(key, value);
       if (oldValue === value) continue;
-      changes.set(key, value);
       entries.push([key, rTyped1, encodeRValue(oldValue)]);
     }
     if (isReplace) {
@@ -223,7 +243,7 @@ export class ValueService {
       throw new Error("script not found");
     }
     const storageName = getStorageName(script);
-    const entries = await this.write(storageName, params);
+    const entries = await this.write(storageName, params, script.config);
     // 推送到所有加载了本脚本的tab中
     const sendData = {
       id,

@@ -432,4 +432,64 @@ describe("ValueService —— UserConfig 默认值", () => {
     script.config = { tab: { opt: { title: "opt", default: "new" } } } as unknown as Script["config"];
     expect((await service.getScriptValue(script))["tab.opt"]).toBe("new");
   });
+
+  describe("尚未保存过的配置项以默认值为旧值", () => {
+    const setup = () => {
+      const service = createService();
+      const script = createScript();
+      script.config = {
+        tab: { opt: { title: "opt", default: "D" }, plain: { title: "plain" } },
+      } as unknown as Script["config"];
+      vi.spyOn(service.scriptDAO, "get").mockResolvedValue(script);
+      const write = async (pairs: [string, unknown][], isReplace = false) => {
+        const { entries, valueUpdated } = await service.setValues({
+          uuid: script.uuid,
+          keyValuePairs: pairs.map(([key, value]): TKeyValuePair => [key, encodeRValue(value)]),
+          isReplace,
+        });
+        return { entries, valueUpdated };
+      };
+      const read = async () => (await new ValueDAO().get(getStorageName(script)))?.data;
+      return { service, script, write, read };
+    };
+
+    it("首次修改时旧值是默认值，之后是已保存的值", async () => {
+      const { write } = setup();
+      expect((await write([["tab.opt", "E"]])).entries).toEqual([["tab.opt", encodeRValue("E"), encodeRValue("D")]]);
+      expect((await write([["tab.opt", "D"]])).entries).toEqual([["tab.opt", encodeRValue("D"), encodeRValue("E")]]);
+    });
+
+    it("保存与默认值相同的值不算改变，但会落库，脚本更新默认值后仍保持用户保存的值", async () => {
+      const { service, script, write, read } = setup();
+      expect(await write([["tab.opt", "D"]])).toEqual({ entries: [], valueUpdated: false });
+      expect(await read()).toEqual({ "tab.opt": "D" });
+
+      script.config = { tab: { opt: { title: "opt", default: "new" } } } as unknown as Script["config"];
+      expect((await service.getScriptValue(script))["tab.opt"]).toBe("D");
+    });
+
+    it("删除时通知页面值从默认值变为 undefined，同一批里随后的写入以 undefined 为旧值", async () => {
+      const { write } = setup();
+      const { entries } = await write([
+        ["tab.opt", undefined],
+        ["tab.opt", "E"],
+      ]);
+      expect(entries).toEqual([
+        ["tab.opt", R_UNDEFINED, encodeRValue("D")],
+        ["tab.opt", encodeRValue("E"), R_UNDEFINED],
+      ]);
+    });
+
+    it("没有默认值的配置项与普通 key 的旧值仍是 undefined", async () => {
+      const { write } = setup();
+      const { entries } = await write([
+        ["tab.plain", 1],
+        ["opt", 1],
+      ]);
+      expect(entries).toEqual([
+        ["tab.plain", encodeRValue(1), R_UNDEFINED],
+        ["opt", encodeRValue(1), R_UNDEFINED],
+      ]);
+    });
+  });
 });
