@@ -16,7 +16,8 @@ const locales = fs
   .map((entry) => entry.name)
   .sort();
 
-const IMPORT = /^\s*(?:import|export)\s+(?!type\b)([^;]*?)from\s*"([^"]+)"|^\s*import\s*"([^"]+)"/gm;
+const IMPORT =
+  /^\s*(?:import|export)\s+(?!type\b)([^;]*?)from\s*"([^"]+)"|^\s*import\s*"([^"]+)"|\bimport\((?:\s*\/\*[^*]*\*\/)?\s*"([^"]+)"/gm;
 const TYPE_ONLY = /^\{\s*(type\s+\w+(\s+as\s+\w+)?\s*,?\s*)+\}\s*$/;
 const T_CALL = /(?:\bi18n(?:ext)?\.t|(?<![\w$.])(?:i18n_)?t)\(\s*(?:"([^"]+)"|`([^`$]*)(\$\{)?|([\w$]))/g;
 
@@ -26,6 +27,7 @@ function resolveModule(from: string, specifier: string): string | undefined {
   else if (specifier.startsWith("@Packages/")) base = path.join(root, "packages", specifier.slice(10));
   else if (specifier.startsWith(".")) base = path.resolve(path.dirname(from), specifier);
   else return undefined;
+  if (/\.tsx?$/.test(base)) return fs.existsSync(base) ? base : undefined;
   return [".ts", ".tsx", "/index.ts", "/index.tsx"].map((ext) => base + ext).find((file) => fs.existsSync(file));
 }
 
@@ -42,9 +44,9 @@ function collectKeys(entry: string) {
       if (identifier) dynamic.push(relative);
       else keys.set(literal ?? template, { prefix: !!interpolated, at: relative });
     }
-    for (const [, clause, from, bare] of source.matchAll(IMPORT)) {
+    for (const [, clause, from, bare, dynamicImport] of source.matchAll(IMPORT)) {
       if (clause && TYPE_ONLY.test(clause)) continue;
-      const target = resolveModule(file, from ?? bare);
+      const target = resolveModule(file, from ?? bare ?? dynamicImport);
       if (target && !seen.has(target)) {
         seen.add(target);
         queue.push(target);
