@@ -19,14 +19,14 @@ const absentGlobals = ["cloneInto"];
  * 因此把该属性换成锁死的访问器，替换掉相关的栈帧后再调用网页设的函数。
  *
  * 网页能往 CallSite.prototype 上添加方法，替换的栈帧若以真正的 CallSite 调用它们，就会把它交出去。因此只转发事先取得的
- * 方法，且只返回基本类型
+ * 方法，且只返回基本类型。CallSite 的方法由访问器装好后的 new Error().stack 触发 current 取得；没有 CallSite 的浏览器
+ * （Firefox）不会调用它。Error 若已被其他扩展包装，锁住包装没有用，因此直接报错
  */
 export const guardCallStack = `(clean, sandboxes) => {
   "use strict";
   const { Error, Object, Reflect, WeakMap } = clean;
   const { create, defineProperty, getOwnPropertyDescriptor, getOwnPropertyNames, getPrototypeOf } = Object;
   const { apply } = Reflect;
-  // 其他扩展可能先包装了它，锁住包装没有用
   if (!apply(clean.Function.prototype.toString, Error, []).includes("[native code]")) throw new Error("Error is replaced");
   const define = (owner, name, value) => {
     const descriptor = create(null);
@@ -76,7 +76,7 @@ export const guardCallStack = `(clean, sandboxes) => {
   accessor.set = (value) => { current = wrap(value); };
   accessor.enumerable = accessor.configurable = false;
   defineProperty(Error, "prepareStackTrace", accessor);
-  new Error().stack; // 触发上面的 current；没有 CallSite 的浏览器（Firefox）不会调用
+  new Error().stack;
   current = previous;
 }`;
 
@@ -94,7 +94,14 @@ export const guardCallStack = `(clean, sandboxes) => {
  *   否则除 PageRealm 所说的之外，iframe 移除后流也不再工作
  * - performance：用干净的访问器取得网页真正的 performance，不读取可被替换的全局变量
  *
- * 以源码文本维护：写成函数再转成源码，会被压缩器改写或引用打包产物里的辅助函数
+ * 其中：
+ * - parse、isArray 启动之后还要用到，须在启动时取得：网页可能从那边抛出的错误进入干净环境，再改写它们
+ * - instances 是以语法或浏览器创建的实例，网页改不了它们的类。Error 的 new.target 没有可用的 prototype，
+ *   规范规定此时采用它所在环境的 Error.prototype
+ * - rebuild 以本函数里的字面量重建，结果因此属于页面
+ *
+ * 以源码文本维护：写成函数再转成源码，会被压缩器改写或引用打包产物里的辅助函数。
+ * 文本里只能有 Latin-1 字符，说明都写在这里：它随 content.js 常驻每个 frame，只要有一个汉字，V8 就把整份脚本按 UTF-16 保存
  */
 export const createRealm = `(clean) => {
   "use strict";
@@ -102,7 +109,6 @@ export const createRealm = `(clean) => {
   const { defineProperties, getOwnPropertyDescriptor, getOwnPropertyDescriptors, getPrototypeOf, setPrototypeOf } = NativeObject;
   const { freeze, create, defineProperty, getOwnPropertyNames, keys } = NativeObject;
   const { apply, construct } = NativeReflect;
-  // 启动之后还要用到，须现在取得：网页可能从那边抛出的错误进入干净环境，再改写它们
   const { parse } = clean.JSON;
   const { isArray } = clean.Array;
   const toSource = clean.Function.prototype.toString;
@@ -131,11 +137,9 @@ export const createRealm = `(clean) => {
     return isNative(value, cleanOwner[name]) ? value : void 0;
   };
   const createEvent = (type) => apply(clean.Document.prototype.createEvent, window.document, [type]);
-  // 以语法或浏览器创建的实例，网页改不了它们的类
   const instances = {
     __proto__: null,
     Promise: () => (async () => {})(),
-    // new.target 没有可用的 prototype 时，规范规定采用它所在环境的 Error.prototype
     Error: () => {
       const target = function () {};
       target.prototype = null;
@@ -157,7 +161,6 @@ export const createRealm = `(clean) => {
       }
     } catch {}
   };
-  // 以本函数里的字面量重建，它们属于页面
   const rebuild = (value) => {
     if (typeof value !== "object" || value === null) return value;
     const result = isArray(value) ? [] : {};

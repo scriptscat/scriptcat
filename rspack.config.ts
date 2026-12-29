@@ -1,5 +1,5 @@
 import * as path from "path";
-import { rspack, NormalModule, type Configuration } from "@rspack/core";
+import { rspack, NormalModule, type Configuration, type SwcJsMinimizerRspackPluginOptions } from "@rspack/core";
 import { ZipExecutionPlugin } from "./rspack-plugins/ZipExecutionPlugin";
 import { BundleGuardPlugin } from "./rspack-plugins/BundleGuardPlugin";
 // inject.js 可以打包的模块。它与网页同环境，新增前先确认：这段代码能否放到 content.js 或后台执行
@@ -42,6 +42,47 @@ const chunkExcludeSet = new Set([
   "scripting",
   "common",
 ]);
+
+// V8 对含有非 Latin-1 字符的脚本整份按 UTF-16 保存，只要有一个汉字，常驻内存就是原来的两倍。
+// 后台与每个 frame 都要加载的脚本因此把这些字符写成转义；页面脚本以文案为主，转义后反而更大
+const oneByteAssets = /^(?:service_worker|offscreen|sandbox|content|scripting|inject)\.js$/;
+
+const jsMinimizerOptions = (asciiOnly: boolean): SwcJsMinimizerRspackPluginOptions["minimizerOptions"] => ({
+  minify: !isDev,
+  mangle: {
+    keep_classnames: false,
+    keep_fnames: false,
+    keep_private_props: false,
+    ie8: false,
+    toplevel: true,
+  },
+  module: true,
+  compress: {
+    passes: 2,
+    drop_console: false,
+    drop_debugger: !isDev,
+    ecma: 2022,
+    arrows: true,
+    dead_code: true,
+    ie8: false,
+    keep_classnames: false,
+    keep_fargs: false,
+    keep_fnames: false,
+    toplevel: true,
+    sequences: true,
+    hoist_props: false,
+    hoist_vars: false,
+    reduce_funcs: true,
+    reduce_vars: true,
+    pure_getters: "strict",
+  },
+  format: {
+    comments: false,
+    beautify: false,
+    ecma: 2022,
+    ascii_only: asciiOnly,
+  },
+});
 
 export default {
   ...(isDev
@@ -270,41 +311,12 @@ export default {
   optimization: {
     minimizer: [
       new rspack.SwcJsMinimizerRspackPlugin({
-        minimizerOptions: {
-          minify: !isDev,
-          mangle: {
-            keep_classnames: false,
-            keep_fnames: false,
-            keep_private_props: false,
-            ie8: false,
-            toplevel: true,
-          },
-          module: true,
-          compress: {
-            passes: 2,
-            drop_console: false,
-            drop_debugger: !isDev,
-            ecma: 2022,
-            arrows: true,
-            dead_code: true,
-            ie8: false,
-            keep_classnames: false,
-            keep_fargs: false,
-            keep_fnames: false,
-            toplevel: true,
-            sequences: true,
-            hoist_props: false,
-            hoist_vars: false,
-            reduce_funcs: true,
-            reduce_vars: true,
-            pure_getters: "strict",
-          },
-          format: {
-            comments: false,
-            beautify: false,
-            ecma: 2022,
-          },
-        },
+        include: oneByteAssets,
+        minimizerOptions: jsMinimizerOptions(true),
+      }),
+      new rspack.SwcJsMinimizerRspackPlugin({
+        exclude: oneByteAssets,
+        minimizerOptions: jsMinimizerOptions(false),
       }),
       new rspack.LightningCssMinimizerRspackPlugin({
         minimizerOptions: { targets },
