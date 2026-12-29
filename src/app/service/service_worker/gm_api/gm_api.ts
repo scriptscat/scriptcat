@@ -307,6 +307,9 @@ export const getExtensionSiteAccessOriginPattern = (url: URL): string | undefine
   return `${url.protocol}//${url.hostname}/*`;
 };
 
+const NOTIFICATION_ALARM_PREFIX = "GM_notification:";
+const NOTIFICATION_ALARM_MIN_MS = 30_000;
+
 type NotificationData = {
   uuid: string;
   details: GMTypes.NotificationDetails;
@@ -1396,24 +1399,18 @@ export default class GMApi {
         sender: sender.getExtMessageSender(),
       });
       if (details.timeout) {
-        setTimeout(async () => {
-          chrome.notifications.clear(notificationId);
-          const sender = await cacheInstance.get<NotificationData>(`GM_notification:${notificationId}`);
-          if (sender) {
-            this.gmExternalDependencies.emitEventToTab(sender.sender, {
-              event: "GM_notification",
-              eventId: notificationId,
-              uuid: sender.uuid,
-              data: {
-                event: "close",
-                params: {
-                  byUser: false,
-                },
-              } as NotificationMessageOption,
+        setTimeout(() => this.closeExpiredNotification(notificationId), details.timeout);
+        // 后台空闲约 30s 会被终止，计时器随之消失，由 alarm 唤醒后台补上。
+        // 不能只用 alarm：它可能延迟触发，且 Chrome 不支持短于 30s 的
+        if (details.timeout >= NOTIFICATION_ALARM_MIN_MS) {
+          try {
+            await chrome.alarms.create(`${NOTIFICATION_ALARM_PREFIX}${notificationId}`, {
+              when: Date.now() + Number(details.timeout),
             });
+          } catch (e) {
+            this.logger.warn("GM_notification create timeout alarm", Logger.E(e));
           }
-          cacheInstance.del(`GM_notification:${notificationId}`);
-        }, details.timeout);
+        }
       }
       return notificationId;
     }
@@ -1604,7 +1601,41 @@ export default class GMApi {
     }
   }
 
+  // 计时器与 alarm 都会执行：取出记录的一方负责通知脚本，另一方不再重复
+  private async closeExpiredNotification(notificationId: string) {
+    chrome.alarms.clear(`${NOTIFICATION_ALARM_PREFIX}${notificationId}`);
+    const data = await cacheInstance.tx(
+      `GM_notification:${notificationId}`,
+      (data: NotificationData | undefined, tx) => {
+        if (data) tx.del();
+        return data;
+      }
+    );
+    chrome.notifications.clear(notificationId);
+    if (!data) return;
+    this.gmExternalDependencies.emitEventToTab(data.sender, {
+      event: "GM_notification",
+      eventId: notificationId,
+      uuid: data.uuid,
+      data: {
+        event: "close",
+        params: {
+          byUser: false,
+        },
+      } as NotificationMessageOption,
+    });
+  }
+
   handlerNotification() {
+    chrome.alarms.onAlarm.addListener((alarm) => {
+      const lastError = chrome.runtime.lastError;
+      if (lastError) {
+        console.error("chrome.runtime.lastError in chrome.alarms.onAlarm:", lastError);
+      }
+      if (alarm.name.startsWith(NOTIFICATION_ALARM_PREFIX)) {
+        this.closeExpiredNotification(alarm.name.slice(NOTIFICATION_ALARM_PREFIX.length));
+      }
+    });
     const send = async (
       event: NotificationMessageOption["event"],
       notificationId: string,
@@ -1651,6 +1682,7 @@ export default class GMApi {
         byUser,
       });
       cacheInstance.del(`GM_notification:${notificationId}`);
+      chrome.alarms.clear(`${NOTIFICATION_ALARM_PREFIX}${notificationId}`);
     });
     chrome.notifications.onClicked.addListener((notificationId) => {
       const lastError = chrome.runtime.lastError;
