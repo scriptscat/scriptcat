@@ -38,6 +38,8 @@ export class Runtime {
     retryTime: number;
   }[] = [];
 
+  private retryTimer: ReturnType<typeof setInterval> | undefined;
+
   // 供 GM_info.userLanguage 使用，由 SW 经 setSandboxLanguage 同步；收到之前未知，为空串
   userLanguage = "";
 
@@ -47,26 +49,29 @@ export class Runtime {
     private readonly extensionEnvAsync: Promise<TExtensionEnv | undefined>
   ) {
     this.logger = LoggerCore.getInstance().logger({ component: "sandbox" });
-    // 重试队列,5s检查一次
-    setInterval(() => {
-      if (!this.retryList.length) {
-        return;
+  }
+
+  // 重试队列,5s检查一次，队列为空时停止
+  private checkRetryList() {
+    if (!this.retryList.length) {
+      clearInterval(this.retryTimer);
+      this.retryTimer = undefined;
+      return;
+    }
+    const now = Date.now();
+    const retryList = [];
+    for (let i = 0; i < this.retryList.length; i += 1) {
+      const item = this.retryList[i];
+      if (item.retryTime < now) {
+        this.retryList.splice(i, 1);
+        i -= 1;
+        retryList.push(item.script);
       }
-      const now = Date.now();
-      const retryList = [];
-      for (let i = 0; i < this.retryList.length; i += 1) {
-        const item = this.retryList[i];
-        if (item.retryTime < now) {
-          this.retryList.splice(i, 1);
-          i -= 1;
-          retryList.push(item.script);
-        }
-      }
-      for (const script of retryList) {
-        script.nextruntime = 0;
-        this.execScript(script);
-      }
-    }, 5000);
+    }
+    for (const script of retryList) {
+      script.nextruntime = 0;
+      this.execScript(script);
+    }
   }
 
   joinRetryList(script: ScriptLoadInfo) {
@@ -76,6 +81,7 @@ export class Runtime {
         retryTime: script.nextruntime,
       });
       this.retryList.sort((a, b) => a.retryTime - b.retryTime);
+      this.retryTimer ??= setInterval(() => this.checkRetryList(), 5000);
     }
   }
 

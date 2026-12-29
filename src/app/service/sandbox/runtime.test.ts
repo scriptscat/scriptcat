@@ -257,4 +257,25 @@ describe("Runtime.execScript 被停止的旧运行迟到结束", () => {
     expect(proxyUpdateRunStatus).not.toHaveBeenCalled();
     expect(runtime.retryList).toEqual([]);
   });
+
+  it("重试队列为空时不留定时器，到期的脚本重试后停止检查", async () => {
+    vi.useFakeTimers();
+    try {
+      const runtime = setup({ inIncognitoContext: false });
+      expect(vi.getTimerCount()).toBe(0);
+      const execScript = vi.spyOn(runtime, "execScript").mockResolvedValue(undefined);
+      const script = { ...buildScript(undefined, SCRIPT_TYPE_CRONTAB), nextruntime: Date.now() + 7_000 };
+
+      runtime.joinRetryList(script);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(execScript).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(execScript).toHaveBeenCalledExactlyOnceWith(script);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
