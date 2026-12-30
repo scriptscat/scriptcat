@@ -65,10 +65,6 @@ export function parseMetadataLines(code: string): MetadataLine[] {
 
 // 从脚本代码抽出Metadata
 export function parseMetadata(code: string): SCMetadata | null {
-  return readMetadataHeader(code, (m) => !!m.name && Object.keys(m).length >= 3);
-}
-
-export function readMetadataHeader(code: string, accept: (m: SCMetadata, sub: boolean) => boolean): SCMetadata | null {
   let isSubscribe = false;
   let headerContent: string;
   let m: RegExpExecArray | null;
@@ -86,7 +82,7 @@ export function readMetadataHeader(code: string, accept: (m: SCMetadata, sub: bo
     const values = metadata[key] || (metadata[key] = []);
     values.push(val);
   }
-  if (!accept(metadata, isSubscribe)) return null;
+  if (!metadata.name) return null;
   if (!metadata.namespace) metadata.namespace = [""];
   if (isSubscribe) metadata.usersubscribe = []; // 如果是 user.sub.js, 在 metadata 会有一个额外的 usersubscribe
   return metadata;

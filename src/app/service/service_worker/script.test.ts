@@ -25,7 +25,7 @@ import { SELF_METADATA_ONLY_RUN_ON_URL } from "@App/app/repo/metadata";
 import { BatchUpdateListActionCode } from "./types";
 import { stackAsyncTask } from "@App/pkg/utils/async_queue";
 import type * as ScriptUtils from "@App/pkg/utils/script";
-import { parseScriptFromCode, ScriptSourceError } from "@App/pkg/utils/script";
+import { ScriptSourceError } from "@App/pkg/utils/script";
 import type * as Utils from "@App/pkg/utils/utils";
 
 // 打开更新详情页会真的发网络请求并开标签页；这两处替换成可断言的桩
@@ -2341,18 +2341,6 @@ describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退
 
     await expect(service.checkUpdateAvailable("u-fallback")).resolves.toMatchObject({ uuid: "u-fallback" });
     expect(h.fetchScriptBody.mock.calls.map(([url]) => url)).toEqual([checkUpdateUrl]);
-  });
-
-  it("检查和下载共用地址时精简元数据可用于检查，但不能直接安装", async () => {
-    const { service, scriptDAO } = buildService();
-    await saveTarget(scriptDAO, { checkUpdateUrl: USER_URL });
-    h.fetchScriptBody.mockResolvedValue(minimalMeta);
-
-    await expect(service.checkUpdateAvailable("u-fallback")).resolves.toMatchObject({ uuid: "u-fallback" });
-    expect(() => parseScriptFromCode(minimalMeta, USER_URL)).toThrow();
-    h.fetchScriptBody.mockClear();
-    await expect(service.requestCheckUpdate("u-fallback")).resolves.toMatchObject({ status: "failed" });
-    expect(h.fetchScriptBody).toHaveBeenCalledTimes(1);
   });
 
   it("meta.js 请求失败时改用安装地址检查，仅日期后缀变化也判定为有更新", async () => {

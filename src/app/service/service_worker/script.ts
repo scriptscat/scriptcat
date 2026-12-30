@@ -2,7 +2,6 @@ import {
   deriveMetaUrl,
   fetchScriptBody,
   parseMetadata,
-  readMetadataHeader,
   prepareScriptByCode,
   ScriptSourceError,
   type ScriptSourceErrorKind,
@@ -1090,11 +1089,9 @@ export class ScriptService {
         : undefined;
     const fetchMetadata = async (url: string) => {
       const code = await fetchScriptBody(url, signal);
-      const metadata = readMetadataHeader(
-        code,
-        (m, sub) => !sub && !!m.name?.[0] && (!!m.version?.[0] || Object.keys(m).length >= 3)
-      );
-      if (!metadata) throw new ScriptSourceError("invalid", "parse metadata failed");
+      const metadata = parseMetadata(code);
+      if (!metadata?.name?.[0] || metadata.usersubscribe)
+        throw new ScriptSourceError("invalid", "parse metadata failed");
       return { code, codeUrl: url, metadata };
     };
     try {

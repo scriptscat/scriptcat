@@ -633,7 +633,7 @@ console.log('Hello World');
     expect(result).toBeNull();
   });
 
-  it.concurrent("元数据字段少于3个应返回null", () => {
+  it.concurrent("只有 @name 和 @version 的精简元数据应能解析 (#1945)", () => {
     const code = `
 // ==UserScript==
 // @name         测试脚本
@@ -644,7 +644,7 @@ console.log('Hello World');
 `;
 
     const result = parseMetadata(code);
-    expect(result).toBeNull();
+    expect(result).toEqual({ name: ["测试脚本"], version: ["1.0.0"], namespace: [""] });
   });
 
   it.concurrent("没有UserScript或UserSubscribe标签应返回null", () => {
