@@ -524,7 +524,8 @@ export class RuntimeService {
       }
 
       // valueUpdate 消息用于 early script 的处理
-      if (sendData.valueUpdated) {
+      // resync 来自安装时保存默认值，随后的安装事件会注册，这里再注册会与它并发
+      if (sendData.valueUpdated && !sendData.resync) {
         if (
           script.status === SCRIPT_STATUS_ENABLE &&
           isEarlyStartScript(getCombinedMeta(script.metadata, script.selfMetadata))

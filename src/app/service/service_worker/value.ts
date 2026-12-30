@@ -1,6 +1,6 @@
 import LoggerCore from "@App/app/logger/core";
 import Logger from "@App/app/logger/logger";
-import { type Script, ScriptDAO, type ValueStore } from "@App/app/repo/scripts";
+import { type ConfigGroup, type Script, ScriptDAO, type ValueStore } from "@App/app/repo/scripts";
 import { ValueDAO, ValueRecord } from "@App/app/repo/value";
 import { TrashScriptDAO } from "@App/app/repo/trash_script";
 import type { IGetSender, Group } from "@Packages/message/server";
@@ -32,20 +32,9 @@ const SHARED_SHARD_CLEANUP_DELAY = 5_000;
 
 type PendingWrite = {
   params: TSetValuesParams;
-  config: Script["config"];
+  onlyMissing: boolean;
   resolve: (entries: ValueUpdateDataREntry[]) => void;
   reject: (e: unknown) => void;
-};
-
-// 未保存过的配置项，脚本读到的是默认值。与 getScriptValueDetails 的组装规则一致
-const configDefault = (config: Script["config"], key: string): unknown => {
-  for (const tabKey of Object.keys(config ?? {})) {
-    const tab = config![tabKey];
-    if (!(tab instanceof Object) || !key.startsWith(`${tabKey}.`)) continue;
-    const value = tab[key.slice(tabKey.length + 1)]?.default;
-    if (value !== undefined) return value;
-  }
-  return undefined;
 };
 
 export class ValueService {
@@ -142,10 +131,10 @@ export class ValueService {
   private write(
     storageName: string,
     params: TSetValuesParams,
-    config: Script["config"]
+    onlyMissing: boolean = false
   ): Promise<ValueUpdateDataREntry[]> {
     return new Promise((resolve, reject) => {
-      const pending: PendingWrite = { params, config, resolve, reject };
+      const pending: PendingWrite = { params, onlyMissing, resolve, reject };
       const open = this.openBatches.get(storageName);
       if (open) {
         open.push(pending);
@@ -165,7 +154,7 @@ export class ValueService {
       const record = stored ?? this.createRecord(storageName, batch[0].params);
       // 尚未落盘的改动，值为 undefined 表示删除
       const changes = new Map<string, unknown>();
-      const results = batch.map(({ params, config }) => this.applyWrite(record, changes, params, config));
+      const results = batch.map((pending) => this.applyWrite(record, changes, pending));
       // 首次写入即使没有内容也建立记录，保留 updatetime
       if (!stored || changes.size) {
         const staleShards = await this.valueDAO.commit(storageName, record, changes);
@@ -188,8 +177,7 @@ export class ValueService {
   private applyWrite(
     record: ValueRecord,
     changes: Map<string, unknown>,
-    { keyValuePairs, isReplace }: TSetValuesParams,
-    config: Script["config"]
+    { params: { keyValuePairs, isReplace }, onlyMissing }: PendingWrite
   ): ValueUpdateDataREntry[] {
     const entries: ValueUpdateDataREntry[] = [];
     const current = (key: string) => (changes.has(key) ? changes.get(key) : record.get(key));
@@ -197,12 +185,9 @@ export class ValueService {
     for (const [key, rTyped1] of keyValuePairs) {
       containedKeys.add(key);
       const value = decodeRValue(rTyped1);
-      const storedValue = current(key);
-      // 默认值不落库，页面却持有它：以它为旧值，否则保存未改动的配置也会触发值变更监听
-      const oldValue = storedValue === undefined && !changes.has(key) ? configDefault(config, key) : storedValue;
-      // 与默认值相同时仍要保存，脚本以后更新默认值不应改变用户保存过的值
-      if (storedValue !== value || oldValue !== value) changes.set(key, value);
-      if (oldValue === value) continue;
+      const oldValue = current(key);
+      if (oldValue === value || (onlyMissing && oldValue !== undefined)) continue;
+      changes.set(key, value);
       entries.push([key, rTyped1, encodeRValue(oldValue)]);
     }
     if (isReplace) {
@@ -243,7 +228,7 @@ export class ValueService {
       throw new Error("script not found");
     }
     const storageName = getStorageName(script);
-    const entries = await this.write(storageName, params, script.config);
+    const entries = await this.write(storageName, params);
     // 推送到所有加载了本脚本的tab中
     const sendData = {
       id,
@@ -255,6 +240,34 @@ export class ValueService {
     } as ValueUpdateDataEncoded;
     this.pushValueUpdate(script, sendData);
     return sendData;
+  }
+
+  /**
+   * 安装 / 更新脚本时把 UserConfig 的默认值存成普通的值，已有的值不覆盖。
+   * 之后的读写与其他 GM 值相同：存储里没有就是被删除了，不必再猜页面持有的是默认值还是 undefined。
+   */
+  async saveConfigDefaults(script: Script) {
+    const keyValuePairs: TKeyValuePair[] = [];
+    for (const [tabKey, tab] of Object.entries(script.config ?? {})) {
+      if (!(tab instanceof Object)) continue;
+      for (const [key, item] of Object.entries(tab as ConfigGroup)) {
+        if (item?.default !== undefined) keyValuePairs.push([`${tabKey}.${key}`, encodeRValue(item.default)]);
+      }
+    }
+    if (!keyValuePairs.length) return;
+    const { uuid } = script;
+    const storageName = getStorageName(script);
+    const entries = await this.write(storageName, { uuid, keyValuePairs, isReplace: false }, true);
+    if (!entries.length) return;
+    // 已打开的页面可能已持有读取时补上的默认值，由页面与自己的值比较，没有变化就不触发监听
+    this.pushValueUpdate(script, {
+      entries,
+      uuid,
+      storageName,
+      sender: { runFlag: "user", tabId: -2 },
+      valueUpdated: true,
+      resync: true,
+    });
   }
 
   async setScriptValues(

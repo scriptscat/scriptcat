@@ -408,7 +408,7 @@ describe("ValueService —— 共享 storagename 的回收站感知", () => {
 });
 
 describe("ValueService —— UserConfig 默认值", () => {
-  it("读取脚本值后写入其他 key，默认值不落库，脚本更新默认值后立即生效", async () => {
+  it("安装时没有存过默认值的脚本：读取时补上，写入其他 key 不会把它存下来，脚本更新默认值后立即生效", async () => {
     const service = new ValueService(
       new Server("test", new MockMessage(new EventEmitter<string, any>())).group("value"),
       new MessageQueue()
@@ -433,62 +433,93 @@ describe("ValueService —— UserConfig 默认值", () => {
     expect((await service.getScriptValue(script))["tab.opt"]).toBe("new");
   });
 
-  describe("尚未保存过的配置项以默认值为旧值", () => {
-    const setup = () => {
+  describe("安装 / 更新脚本时保存默认值", () => {
+    const D = encodeRValue("D");
+    const configOf = (defaults: Record<string, unknown>) =>
+      ({
+        tab: Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key, { title: key, default: value }])),
+      }) as unknown as Script["config"];
+    const setup = (defaults: Record<string, unknown>, storageName: string = randomUUID()) => {
       const service = createService();
-      const script = createScript();
-      script.config = {
-        tab: { opt: { title: "opt", default: "D" }, plain: { title: "plain" } },
-      } as unknown as Script["config"];
+      const script = { ...createScript(storageName), config: configOf(defaults) };
       vi.spyOn(service.scriptDAO, "get").mockResolvedValue(script);
-      const write = async (pairs: [string, unknown][], isReplace = false) => {
-        const { entries, valueUpdated } = await service.setValues({
-          uuid: script.uuid,
-          keyValuePairs: pairs.map(([key, value]): TKeyValuePair => [key, encodeRValue(value)]),
-          isReplace,
-        });
-        return { entries, valueUpdated };
-      };
-      const read = async () => (await new ValueDAO().get(getStorageName(script)))?.data;
+      const write = async (values: Record<string, unknown>) =>
+        (
+          await service.setValues({
+            uuid: script.uuid,
+            keyValuePairs: Object.entries(values).map(([key, value]): TKeyValuePair => [key, encodeRValue(value)]),
+            isReplace: false,
+          })
+        ).entries;
+      const read = async () => (await new ValueDAO().get(storageName))?.data;
       return { service, script, write, read };
     };
 
-    it("首次修改时旧值是默认值，之后是已保存的值", async () => {
-      const { write } = setup();
-      expect((await write([["tab.opt", "E"]])).entries).toEqual([["tab.opt", encodeRValue("E"), encodeRValue("D")]]);
-      expect((await write([["tab.opt", "D"]])).entries).toEqual([["tab.opt", encodeRValue("D"), encodeRValue("E")]]);
+    it("只保存存储里没有的项，不覆盖已有的值，没有默认值的项不保存", async () => {
+      const { service, script, write, read } = setup({
+        text: "D",
+        off: true,
+        empty: "D",
+        list: ["a"],
+        plain: undefined,
+      });
+      await write({ "tab.off": false, "tab.empty": "" });
+
+      await service.saveConfigDefaults(script);
+
+      expect(await read()).toEqual({ "tab.text": "D", "tab.off": false, "tab.empty": "", "tab.list": ["a"] });
     });
 
-    it("保存与默认值相同的值不算改变，但会落库，脚本更新默认值后仍保持用户保存的值", async () => {
-      const { service, script, write, read } = setup();
-      expect(await write([["tab.opt", "D"]])).toEqual({ entries: [], valueUpdated: false });
-      expect(await read()).toEqual({ "tab.opt": "D" });
+    it("脚本更新时保留已存的值，只补上新增的项", async () => {
+      const { service, script, read } = setup({ opt: "D" });
+      await service.saveConfigDefaults(script);
 
-      script.config = { tab: { opt: { title: "opt", default: "new" } } } as unknown as Script["config"];
-      expect((await service.getScriptValue(script))["tab.opt"]).toBe("D");
+      await service.saveConfigDefaults({ ...script, config: configOf({ opt: "new", added: 1 }) });
+
+      expect(await read()).toEqual({ "tab.opt": "D", "tab.added": 1 });
     });
 
-    it("删除时通知页面值从默认值变为 undefined，同一批里随后的写入以 undefined 为旧值", async () => {
-      const { write } = setup();
-      const { entries } = await write([
-        ["tab.opt", undefined],
-        ["tab.opt", "E"],
-      ]);
-      expect(entries).toEqual([
-        ["tab.opt", R_UNDEFINED, encodeRValue("D")],
-        ["tab.opt", encodeRValue("E"), R_UNDEFINED],
-      ]);
+    it("首次修改时旧值是默认值，没有改动的项不通知", async () => {
+      const { service, script, write } = setup({ opt: "D", other: "keep" });
+      await service.saveConfigDefaults(script);
+
+      expect(await write({ "tab.opt": "E", "tab.other": "keep" })).toEqual([["tab.opt", encodeRValue("E"), D]]);
     });
 
-    it("没有默认值的配置项与普通 key 的旧值仍是 undefined", async () => {
-      const { write } = setup();
-      const { entries } = await write([
-        ["tab.plain", 1],
-        ["opt", 1],
-      ]);
-      expect(entries).toEqual([
-        ["tab.plain", encodeRValue(1), R_UNDEFINED],
-        ["opt", encodeRValue(1), R_UNDEFINED],
+    it("删除后再写回默认值，两次都通知", async () => {
+      const { service, script, write } = setup({ opt: "D" });
+      await service.saveConfigDefaults(script);
+
+      expect(await write({ "tab.opt": undefined })).toEqual([["tab.opt", R_UNDEFINED, D]]);
+      expect(await write({ "tab.opt": "D" })).toEqual([["tab.opt", D, R_UNDEFINED]]);
+    });
+
+    it("共用 storageName 时以先保存的默认值为准", async () => {
+      const first = setup({ opt: "D1" });
+      const second = { ...createScript(getStorageName(first.script)), config: configOf({ opt: "D2" }) };
+      await first.service.saveConfigDefaults(first.script);
+      await first.service.saveConfigDefaults(second);
+
+      expect(await first.service.getScriptValue(second)).toEqual({ "tab.opt": "D1" });
+    });
+
+    // 已打开的页面可能持有读取时补上的默认值，也可能在删除后持有 undefined，由页面与自己的值比较
+    it("只把新存的项推送给已打开的页面，由页面自行判断有没有变化；没有新存的项时不推送", async () => {
+      const { service, script, write } = setup({ opt: "D", saved: "D" });
+      await write({ "tab.saved": "E" });
+      vi.mocked(service.pushValueUpdate).mockClear();
+
+      await service.saveConfigDefaults(script);
+      await service.saveConfigDefaults(script);
+
+      expect(vi.mocked(service.pushValueUpdate).mock.calls.map(([, data]) => data)).toEqual([
+        expect.objectContaining({
+          uuid: script.uuid,
+          storageName: getStorageName(script),
+          entries: [["tab.opt", D, R_UNDEFINED]],
+          valueUpdated: true,
+          resync: true,
+        }),
       ]);
     });
   });

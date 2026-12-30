@@ -69,7 +69,7 @@ const makeTrashScript = (overrides: Partial<TrashScript> = {}): TrashScript => (
 });
 
 /** 构造一个依赖齐备的 ScriptService,并返回可断言的协作者 */
-export const buildService = () => {
+export const buildService = (valueService: Partial<ValueService> = {}) => {
   const mq = new MessageQueue();
   const server = new Server("test", new MockMessage(new EventEmitter<string, any>()));
   const group = server.group("script");
@@ -77,7 +77,7 @@ export const buildService = () => {
   const scriptDAO = new ScriptDAO();
   // installScript 会调 updateResourceByTypes 下载资源;单元测试不关心资源下载,给个 no-op 即可
   const resourceService = { updateResourceByTypes: async () => {} } as unknown as ResourceService;
-  const service = new ScriptService(systemConfig, group, mq, {} as ValueService, resourceService, scriptDAO);
+  const service = new ScriptService(systemConfig, group, mq, valueService as ValueService, resourceService, scriptDAO);
   service.scriptCodeDAO.useCache = false;
   // 复用 service 自己持有的实例（而非各 new 一份）：ScriptService 只给这两个 DAO 开了缓存，
   // 若测试另起一份未缓存的实例，写读会各自维护一份模块内缓存，读写顺序一旦不再是先写后读就会静默错数据。
@@ -642,6 +642,42 @@ describe("installScript —— 回收站 uuid 不变量", () => {
     });
 
     expect(await trashDAO.get("keep-me")).toBeDefined();
+  });
+});
+
+describe("installScript —— UserConfig 默认值", () => {
+  beforeEach(resetActiveScriptData);
+
+  const script = makeScript({
+    uuid: "uc",
+    config: { tab: { opt: { title: "opt", default: "D" } } } as unknown as Script["config"],
+  });
+
+  it("安装与更新时都先保存默认值，再广播 installScript", async () => {
+    const events: string[] = [];
+    const { service, mq } = buildService({
+      saveConfigDefaults: async ({ uuid }) => {
+        await Promise.resolve();
+        events.push(`defaults:${uuid}`);
+      },
+    });
+    vi.spyOn(mq, "publish").mockImplementation((topic) => void events.push(topic));
+
+    await service.installScript({ script, code: "// v1" });
+    await service.installScript({ script, code: "// v2" });
+
+    expect(events).toEqual(["defaults:uc", "installScript", "defaults:uc", "installScript"]);
+  });
+
+  it("默认值保存失败不影响安装，读取时仍会补上默认值", async () => {
+    const { service, scriptDAO } = buildService({
+      saveConfigDefaults: async () => {
+        throw new Error("quota exceeded");
+      },
+    });
+
+    await expect(service.installScript({ script, code: "// v1" })).resolves.toMatchObject({ update: false });
+    expect(await scriptDAO.get("uc")).toBeTruthy();
   });
 });
 

@@ -418,6 +418,13 @@ export class ScriptService {
       }
       logger.info("install success");
 
+      // 必须先于安装广播：收到广播后会读取值来注册脚本。失败时不影响安装，读取时仍会补上默认值
+      if (script.config) {
+        await this.valueService.saveConfigDefaults(script).catch((e) => {
+          logger.error("save config defaults failed", Logger.E(e));
+        });
+      }
+
       // Cache更新 & 下载资源
       await Promise.all([
         compiledResourceUpdatePromise,
