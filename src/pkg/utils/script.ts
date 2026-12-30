@@ -63,6 +63,11 @@ export function parseMetadataLines(code: string): MetadataLine[] {
   return lines;
 }
 
+/** 元数据块之外是否还有内容；只靠 @require 运行的脚本没有正文 */
+export function hasScriptBody(code: string): boolean {
+  return code.replace(HEADER_BLOCK, "").trim() !== "";
+}
+
 // 从脚本代码抽出Metadata
 export function parseMetadata(code: string): SCMetadata | null {
   let isSubscribe = false;

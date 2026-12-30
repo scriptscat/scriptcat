@@ -1,6 +1,7 @@
 import {
   deriveMetaUrl,
   fetchScriptBody,
+  hasScriptBody,
   parseMetadata,
   prepareScriptByCode,
   ScriptSourceError,
@@ -1103,6 +1104,10 @@ export class ScriptService {
       let fetched: Awaited<ReturnType<typeof fetchMetadata>>;
       try {
         fetched = await fetchMetadata(checkUpdateUrl);
+        // 推算的 meta.js 没有版本号就无从比较，按 0.0 处理会误报已是最新
+        if (fallbackUrl && !fetched.metadata.version?.[0]) {
+          throw new ScriptSourceError("invalid", "inferred metadata has no version");
+        }
       } catch (e) {
         if (!fallbackUrl || signal?.aborted) throw e;
         fetched = await fetchMetadata(fallbackUrl);
@@ -1141,11 +1146,13 @@ export class ScriptService {
   }
 
   private async prepareUpdate(code: string, url: string, uuid: string) {
-    const { oldScript, oldInTrash, script } = await prepareScriptByCode(code, url, uuid);
+    const { oldScript, oldScriptCode, oldInTrash, script } = await prepareScriptByCode(code, url, uuid);
     if (!oldScript || oldInTrash || oldScript.uuid !== uuid || script.metadata.usersubscribe) return;
     if ((oldScript.downloadUrl || oldScript.checkUpdateUrl) !== url) return;
     if (ltever(script.metadata.version?.[0] || "0.0", oldScript.metadata.version?.[0] || "0.0")) return;
-    return { oldScript, script };
+    // 下载地址误返回 meta.js 时版本号照样匹配，静默安装会清空正文，且同版本恢复后不会再触发更新
+    const bodyLost = !hasScriptBody(code) && hasScriptBody(oldScriptCode ?? "");
+    return { oldScript, script, bodyLost };
   }
 
   async openUpdateOrInstallPage(
@@ -1172,16 +1179,16 @@ export class ScriptService {
       try {
         const prepared = await this.prepareUpdate(code, url, uuid);
         if (!prepared) throw new ScriptSourceError("invalid", "update no longer applicable");
-        const { oldScript, script } = prepared;
-        // 订阅脚本始终静默更新，信任关系由订阅建立
-        if (oldScript.subscribeUrl) {
+        const { oldScript, script, bodyLost } = prepared;
+        // 订阅脚本始终静默更新，信任关系由订阅建立；正文丢失时例外
+        if (oldScript.subscribeUrl && !bodyLost) {
           logger?.info("silence update subscribe script");
           await this.installScript({ script, code, upsertBy });
           return 2;
         }
-        // 普通脚本：检查静默更新开关和 connect 变化
+        // 普通脚本：检查静默更新开关、正文是否丢失和 connect 变化
         if (await this.systemConfig.getSilenceUpdateScript()) {
-          if (checkSilenceUpdate(oldScript.metadata, script.metadata)) {
+          if (!bodyLost && checkSilenceUpdate(oldScript.metadata, script.metadata)) {
             logger?.info("silence update script");
             await this.installScript({ script, code, upsertBy });
             return 2;
@@ -1313,10 +1320,10 @@ export class ScriptService {
       }
     }
     const code = await fetchScriptBody(url);
-    // 下载地址可能还没同步到新版，或返回了错误页：这种内容存下来会一直被当成新版复用
+    // 下载地址可能还没同步到新版，或返回了错误页、只有元数据的内容：存下来会一直被当成新版复用
     if (!code) throw new ScriptSourceError("invalid", "empty script");
     const downloaded = parseMetadata(code);
-    if (keep(downloaded)) {
+    if (keep(downloaded) && hasScriptBody(code)) {
       try {
         await this.pendingUpdateCodeDAO.save({ uuid, url, metadata: metadataText, code });
       } catch (e) {
@@ -1453,11 +1460,11 @@ export class ScriptService {
       try {
         const prepared = await this.prepareUpdate(code, url, uuid);
         if (!prepared) continue;
-        const { oldScript, script } = prepared;
+        const { oldScript, script, bodyLost } = prepared;
         if (oldScript.checkUpdate === false || oldScript.checkUpdateUrl !== entry.script.checkUpdateUrl) continue;
         if (!checkDisableScript && oldScript.status === SCRIPT_STATUS_DISABLE) continue;
         const withNewConnect = !checkSilenceUpdate(oldScript.metadata, script.metadata);
-        if (withNewConnect || this.shouldIgnoreUpdate(oldScript, script.metadata)) {
+        if (withNewConnect || bodyLost || this.shouldIgnoreUpdate(oldScript, script.metadata)) {
           checkResults.push({ ...entry, script: oldScript, withNewConnect });
           checkScriptsNewCode.push(code);
           continue;

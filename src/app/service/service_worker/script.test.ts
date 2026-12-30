@@ -2391,6 +2391,30 @@ describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退
     expect(h.fetchScriptBody.mock.calls.map(([url]) => url)).toEqual([explicitUpdateUrl]);
   });
 
+  const noVersionMeta = userscript("2.0").replace(/.*@version.*\n/, "");
+
+  it.each([
+    ["只有 @name", "// ==UserScript==\n// @name 回退目标\n// ==/UserScript=="],
+    ["字段齐全但没有 @version", noVersionMeta.replace("// ==/", "// @description 说明\n// ==/")],
+  ])("推算的 meta.js %s时改用安装地址检查", async (_label, meta) => {
+    const { service, scriptDAO } = buildService();
+    await saveTarget(scriptDAO);
+    h.fetchScriptBody.mockImplementation(async (url: string) => (url === META_URL ? meta : userscript("2.0")));
+
+    await expect(service.checkUpdateAvailable("u-fallback")).resolves.toMatchObject({ uuid: "u-fallback" });
+    expect(h.fetchScriptBody.mock.calls.map(([url]) => url)).toEqual([META_URL, USER_URL]);
+  });
+
+  it("作者显式声明的检查地址没有 @version 时不回退，判定为已是最新", async () => {
+    const { service, scriptDAO } = buildService();
+    const explicitUpdateUrl = "https://updates.example.test/script.meta.js";
+    await saveTarget(scriptDAO, { checkUpdateUrl: explicitUpdateUrl });
+    h.fetchScriptBody.mockResolvedValue(noVersionMeta);
+
+    await expect(service.checkUpdateAvailable("u-fallback")).resolves.toBe(false);
+    expect(h.fetchScriptBody.mock.calls.map(([url]) => url)).toEqual([explicitUpdateUrl]);
+  });
+
   it("批量检查中单个脚本失败不影响其它脚本的检查结果", async () => {
     const { service, scriptDAO } = buildService();
     const brokenUrl = "https://broken.example.test/a.meta.js";
@@ -2499,6 +2523,61 @@ describe("ScriptService 检查更新 —— 推算的 meta.js 不可用时回退
       await vi.runAllTimersAsync();
       await expect(checking).resolves.toMatchObject({ ok: true });
       expect((await scriptDAO.get("u-fallback"))?.metadata.version).toEqual(["3.0"]);
+    });
+
+    const headerOnly = userscript("2.0").replace("\nconsole.log(1);", "\n");
+
+    it.each([
+      ["只有 @name 和 @version", minimalMeta],
+      ["字段齐全", headerOnly],
+      ["带 @require", headerOnly.replace("// ==/", "// @require https://example.test/lib.js\n// ==/")],
+    ])("新版丢失正文时批量检查不静默覆盖，转入待确认列表：%s", async (_label, code) => {
+      buildService().systemConfig.setSilenceUpdateScript(true);
+
+      const { service, scriptDAO, codeDAO } = await checkRound(code, minimalMeta);
+
+      expect((await codeDAO.get("u-fallback"))?.code).toBe(userscript("1.9.4.4-2026-11-01"));
+      expect((await scriptDAO.get("u-fallback"))?.metadata.version).toEqual(["1.9.4.4-2026-11-01"]);
+      expect(service["scriptUpdateCheck"].cacheFull?.list).toMatchObject([
+        { uuid: "u-fallback", checkUpdate: true, newCode: code },
+      ]);
+    });
+
+    it.each([
+      ["普通脚本", undefined],
+      ["订阅安装的脚本", "https://example.test/list.user.sub.js"],
+    ])("新版丢失正文时单条更新打开安装页确认：%s", async (_label, subscribeUrl) => {
+      const { service, scriptDAO, codeDAO, systemConfig } = buildService();
+      systemConfig.setSilenceUpdateScript(true);
+      await scriptDAO.update("u-fallback", { subscribeUrl });
+      h.openInCurrentTab.mockReset().mockResolvedValue({ id: 1 });
+      h.fetchScriptBody.mockResolvedValueOnce(minimalMeta).mockResolvedValueOnce(headerOnly);
+
+      await expect(service.requestCheckUpdate("u-fallback")).resolves.toEqual({ status: "found" });
+
+      expect(h.openInCurrentTab).toHaveBeenCalledWith("/src/install.html?uuid=u-fallback");
+      expect((await codeDAO.get("u-fallback"))?.code).toBe(userscript("1.9.4.4-2026-11-01"));
+    });
+
+    it("关闭静默更新时，下载地址恢复返回同版本全文后，待确认列表换成全文", async () => {
+      buildService().systemConfig.setSilenceUpdateScript(false);
+      await checkRound(headerOnly, minimalMeta);
+
+      const { service, urls } = await checkRound(userscript("2.0"), minimalMeta);
+
+      expect(urls).toEqual([META_URL, USER_URL]);
+      expect(service["scriptUpdateCheck"].cacheFull?.list?.[0]?.newCode).toBe(userscript("2.0"));
+    });
+
+    it("原本就只靠 @require、没有正文的脚本仍可静默更新", async () => {
+      const { codeDAO, systemConfig } = buildService();
+      systemConfig.setSilenceUpdateScript(true);
+      const requireOnly = headerOnly.replace("// ==/", "// @require https://example.test/lib.js\n// ==/");
+      await codeDAO.save({ uuid: "u-fallback", code: requireOnly.replace("2.0", "1.9.4.4-2026-11-01") });
+
+      const second = await checkRound(requireOnly, minimalMeta);
+
+      expect((await second.codeDAO.get("u-fallback"))?.code).toBe(requireOnly);
     });
 
     it("静默更新直接安装检查时取到的全文，不再下载一遍", async () => {

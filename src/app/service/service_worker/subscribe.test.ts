@@ -275,6 +275,39 @@ describe("SubscribeService —— 手动检查更新", () => {
     expect(tabsCreate).toHaveBeenCalledWith({ url: expect.stringContaining("/src/install.html?uuid=") });
   });
 
+  it.each([
+    ["只有 @name 和 @version", subscribeCode("0.3.4").replace(/.*@namespace.*\n/, "")],
+    ["字段齐全", subscribeCode("0.3.4")],
+  ])("远端缺少 @scriptURL 时不静默清空订阅，打开安装页确认：%s", async (_label, code) => {
+    const { client, tabsCreate } = await setup(code);
+    const installed = makeSubscribe({
+      metadata: { usersubscribe: [], scripturl: [SCRIPT_URL], version: ["0.3.3"] },
+    });
+    await new SubscribeDAO().save(installed);
+
+    await expect(client.checkUpdate(SUB_URL)).resolves.toBe("confirm");
+
+    expect(tabsCreate).toHaveBeenCalledWith({ url: expect.stringContaining("/src/install.html?uuid=") });
+    await expect(new SubscribeDAO().get(SUB_URL)).resolves.toMatchObject({
+      metadata: installed.metadata,
+      scripts: installed.scripts,
+    });
+  });
+
+  it("远端只减少部分 @scriptURL 时仍静默更新", async () => {
+    const { client, tabsCreate } = await setup(
+      subscribeCode("0.3.4").replace("// ==/", `// @scriptURL ${SCRIPT_URL}\n// ==/`)
+    );
+    await new SubscribeDAO().save(
+      makeSubscribe({
+        metadata: { usersubscribe: [], scripturl: [SCRIPT_URL, "https://example.com/b.user.js"], version: ["0.3.3"] },
+      })
+    );
+
+    await expect(client.checkUpdate(SUB_URL)).resolves.toBe("updated");
+    expect(tabsCreate).not.toHaveBeenCalled();
+  });
+
   it("安装确认页创建完成后才返回 confirm", async () => {
     const { client, tabsCreate } = await setup(subscribeCode("0.3.4", ["new.example.com"]));
     let finishCreate!: (tab: chrome.tabs.Tab) => void;
