@@ -699,8 +699,8 @@ export class SystemConfig {
       // 如果是隐身窗口，主窗口设置为false，直接返回false
       // 主窗口和隐身窗口都是true的情况下才会返回true
       const [enableNormal, enableIncognito] = await Promise.all([
-        this._get<boolean>("enable_script", true),
-        this._get<boolean>("enable_script_incognito", true),
+        this.readEnableFlag("enable_script"),
+        this.readEnableFlag("enable_script_incognito"),
       ]);
       return enableNormal && enableIncognito;
     } else {
@@ -713,7 +713,24 @@ export class SystemConfig {
   }
 
   async getEnableScriptIncognito() {
-    return this._get<boolean>("enable_script_incognito", true);
+    // split 模式下 storage 在普通/隐身进程间共享，但 runtime 消息只在本进程内可见。
+    // 页面加载必须看到 popup 刚写入的隐身总开关，不能沿用 SW 里可能过期的缓存。
+    return this.readEnableFlag("enable_script_incognito");
+  }
+
+  private async readEnableFlag(key: "enable_script" | "enable_script_incognito"): Promise<boolean> {
+    const entry = this.cacheEntry(key);
+    if (entry.pendingWrite) {
+      return entry.hasValue && entry.value !== undefined ? Boolean(entry.value) : true;
+    }
+    const stored = await this.localStorage.get(key);
+    if (entry.pendingWrite) {
+      return entry.hasValue && entry.value !== undefined ? Boolean(entry.value) : true;
+    }
+    const value = stored === undefined ? true : Boolean(stored);
+    entry.hasValue = true;
+    entry.value = value;
+    return value;
   }
 
   setExternalAccessEnabled(enable: boolean) {

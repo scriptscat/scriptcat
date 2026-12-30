@@ -135,6 +135,27 @@ describe("SystemConfig 双 storage 与懒迁移", () => {
       expect(syncData["system_enable_script"]).toBeUndefined();
     });
 
+    it("其他上下文关闭隐身总开关后，即使本实例已缓存开启值也应读到关闭", async () => {
+      await expect(config.getEnableScriptIncognito()).resolves.toBe(true);
+
+      // split 隐身进程里，popup 写入的是共享 storage；对端 SW 不一定收到 runtime 消息。
+      await chrome.storage.local.set({ system_enable_script_incognito: false });
+
+      await expect(config.getEnableScriptIncognito()).resolves.toBe(false);
+    });
+
+    it("隐身总开关尚未落盘时，应继续使用本实例刚写入的值", async () => {
+      const extension = chrome.extension as unknown as { inIncognitoContext: boolean };
+      extension.inIncognitoContext = true;
+      try {
+        await expect(config.getEnableScriptIncognito()).resolves.toBe(true);
+        config.setEnableScript(false);
+        await expect(config.getEnableScriptIncognito()).resolves.toBe(false);
+      } finally {
+        extension.inIncognitoContext = false;
+      }
+    });
+
     it("external_access_enabled 应写入 local storage 而非 sync", async () => {
       config.setExternalAccessEnabled(true);
 
