@@ -29,7 +29,10 @@ export const getMarkerID = (url: string) => {
  */
 export const stripRequestMarker = (url: string, markerID: string) => {
   const suffix = `${FRAGMENT_MARKER}${markerID}`;
-  return url.endsWith(suffix) ? url.slice(0, -suffix.length).replace(/#$/, "") : url;
+  if (!url.endsWith(suffix)) return url;
+  const original = url.slice(0, -suffix.length);
+  // 结尾的 # 只有在它是 fragment 的起始符时才是附加标记带来的，#frag# 的结尾属于网址本身
+  return original.indexOf("#") === original.length - 1 ? original.slice(0, -1) : original;
 };
 
 /**

@@ -79,6 +79,8 @@ describe("GM XHR request linker", () => {
       "https://example.com/api?q=one#frag",
       "https://user:pass@example.com/",
       "https://example.com/#a~sc-request-marker~b",
+      "https://example.com/#frag#",
+      "https://example.com/##",
     ])("标记只在 fragment 中，还原后与原 URL 相同：%s", (url) => {
       const marked = linker.requestUrl(url, "MARKER::abc");
       expect(marked).not.toBe(url);
