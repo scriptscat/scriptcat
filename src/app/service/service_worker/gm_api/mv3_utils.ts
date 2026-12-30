@@ -23,10 +23,13 @@ export const getMarkerID = (url: string) => {
   return i < 0 ? undefined : url.slice(i + FRAGMENT_MARKER.length);
 };
 
-/** 还原脚本可见的 URL。重定向目标没有自己的 fragment 时会继承标记，所以重定向后的 URL 也要还原 */
-export const stripRequestMarker = (url: string) => {
-  const i = url.lastIndexOf(FRAGMENT_MARKER);
-  return i < 0 ? url : url.slice(0, i).replace(/#$/, "");
+/**
+ * 还原脚本可见的 URL。重定向目标没有自己的 fragment 时会继承标记，所以重定向后的 URL 也要还原。
+ * 只移除本请求附加的结尾：网址自身也可能含有同样的文字
+ */
+export const stripRequestMarker = (url: string, markerID: string) => {
+  const suffix = `${FRAGMENT_MARKER}${markerID}`;
+  return url.endsWith(suffix) ? url.slice(0, -suffix.length).replace(/#$/, "") : url;
 };
 
 /**

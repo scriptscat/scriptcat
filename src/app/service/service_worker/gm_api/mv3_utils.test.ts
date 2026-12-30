@@ -74,15 +74,25 @@ describe("GM XHR request linker", () => {
       chrome.runtime.__mockGetURLToExtensionTest = false;
     });
 
-    it.each(["https://example.com/api?q=one", "https://example.com/api?q=one#frag", "https://user:pass@example.com/"])(
-      "标记只在 fragment 中，还原后与原 URL 相同：%s",
-      (url) => {
-        const marked = linker.requestUrl(url, "MARKER::abc");
-        expect(marked).not.toBe(url);
-        expect(marked.split("#")[0]).toBe(url.split("#")[0]);
-        expect(stripRequestMarker(marked)).toBe(url);
-      }
-    );
+    it.each([
+      "https://example.com/api?q=one",
+      "https://example.com/api?q=one#frag",
+      "https://user:pass@example.com/",
+      "https://example.com/#a~sc-request-marker~b",
+    ])("标记只在 fragment 中，还原后与原 URL 相同：%s", (url) => {
+      const marked = linker.requestUrl(url, "MARKER::abc");
+      expect(marked).not.toBe(url);
+      expect(marked.split("#")[0]).toBe(url.split("#")[0]);
+      expect(stripRequestMarker(marked, "MARKER::abc")).toBe(url);
+    });
+
+    it.each([
+      "https://example.com/?q=~sc-request-marker~value#frag",
+      "https://example.com/#a~sc-request-marker~b",
+      "https://example.com/#~sc-request-marker~MARKER::other",
+    ])("不是以本请求的标记结尾的 URL 保持不变：%s", (url) => {
+      expect(stripRequestMarker(url, "MARKER::abc")).toBe(url);
+    });
 
     it("data: 地址与没有 markerID 的请求不加标记", () => {
       expect(linker.requestUrl("data:text/plain,hi", "MARKER::abc")).toBe("data:text/plain,hi");
