@@ -229,6 +229,14 @@ describe("listenScriptInstallNavigation —— 抢到原标签页就地显示安
       expect(browser.calls.remove).toEqual([]);
     });
 
+    it("脚本地址带查询参数时，新标签页的安装页拿到的地址同样带着", async () => {
+      const privateScript = `${SCRIPT}?version=1.0&token=sci_a.b`;
+      browser.navigate(1, privateScript);
+      browser.redirect(1, privateScript, TM_PAGE, false);
+      await flush();
+      expect(open).toHaveBeenCalledWith(privateScript, 1);
+    });
+
     it("被重定向去的中间页已由这次导航打开过安装页，中间页入口据此跳过，避免同一个脚本开两次", () => {
       browser.navigate(1, SCRIPT);
       browser.redirect(1, SCRIPT, TM_PAGE, false);
