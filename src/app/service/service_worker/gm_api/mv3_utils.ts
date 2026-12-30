@@ -38,7 +38,7 @@ export const stripRequestMarker = (url: string, markerID: string) => {
 /**
  * DNR 的 urlFilter 默认按子串匹配，`https://a.test/x` 也会命中 `https://a.test/x?page=2`。
  * 用 `|` 锚定首尾只匹配这一个 URL；URL 中间的 `|` 在 urlFilter 语法里是锚点，改用通配 `*` 匹配。
- * Chrome 的 DNR 按含用户信息与 fragment 的完整 URL 匹配，所以用规范化的 href，而不是 normalizeBackgroundRequestUrl。
+ * Chrome 的 DNR 按含用户信息与 fragment 的完整 URL 匹配，所以用规范化的 href，不去掉这些部分。
  */
 export const exactUrlFilter = (url: string) => `|${new URL(url).href.replaceAll("|", "*")}|`;
 
