@@ -1,6 +1,6 @@
 import LoggerCore from "@App/app/logger/core";
 import Logger from "@App/app/logger/logger";
-import { type Script, ScriptDAO, type ValueStore } from "@App/app/repo/scripts";
+import { type ConfigGroup, type Script, ScriptDAO, type ValueStore } from "@App/app/repo/scripts";
 import { ValueDAO, ValueRecord } from "@App/app/repo/value";
 import { TrashScriptDAO } from "@App/app/repo/trash_script";
 import type { IGetSender, Group } from "@Packages/message/server";
@@ -32,6 +32,7 @@ const SHARED_SHARD_CLEANUP_DELAY = 5_000;
 
 type PendingWrite = {
   params: TSetValuesParams;
+  onlyMissing: boolean;
   resolve: (entries: ValueUpdateDataREntry[]) => void;
   reject: (e: unknown) => void;
 };
@@ -127,9 +128,13 @@ export class ValueService {
 
   // 该 storageName 的队列为空时立即开始，没有防抖延迟。批次在读完当前记录、开始落盘前停止接收请求，
   // 之后到达的请求合并成下一批，每批只落盘一次
-  private write(storageName: string, params: TSetValuesParams): Promise<ValueUpdateDataREntry[]> {
+  private write(
+    storageName: string,
+    params: TSetValuesParams,
+    onlyMissing: boolean = false
+  ): Promise<ValueUpdateDataREntry[]> {
     return new Promise((resolve, reject) => {
-      const pending: PendingWrite = { params, resolve, reject };
+      const pending: PendingWrite = { params, onlyMissing, resolve, reject };
       const open = this.openBatches.get(storageName);
       if (open) {
         open.push(pending);
@@ -149,7 +154,7 @@ export class ValueService {
       const record = stored ?? this.createRecord(storageName, batch[0].params);
       // 尚未落盘的改动，值为 undefined 表示删除
       const changes = new Map<string, unknown>();
-      const results = batch.map(({ params }) => this.applyWrite(record, changes, params));
+      const results = batch.map((pending) => this.applyWrite(record, changes, pending));
       // 首次写入即使没有内容也建立记录，保留 updatetime
       if (!stored || changes.size) {
         const staleShards = await this.valueDAO.commit(storageName, record, changes);
@@ -172,7 +177,7 @@ export class ValueService {
   private applyWrite(
     record: ValueRecord,
     changes: Map<string, unknown>,
-    { keyValuePairs, isReplace }: TSetValuesParams
+    { params: { keyValuePairs, isReplace }, onlyMissing }: PendingWrite
   ): ValueUpdateDataREntry[] {
     const entries: ValueUpdateDataREntry[] = [];
     const current = (key: string) => (changes.has(key) ? changes.get(key) : record.get(key));
@@ -181,7 +186,7 @@ export class ValueService {
       containedKeys.add(key);
       const value = decodeRValue(rTyped1);
       const oldValue = current(key);
-      if (oldValue === value) continue;
+      if (oldValue === value || (onlyMissing && oldValue !== undefined)) continue;
       changes.set(key, value);
       entries.push([key, rTyped1, encodeRValue(oldValue)]);
     }
@@ -235,6 +240,34 @@ export class ValueService {
     } as ValueUpdateDataEncoded;
     this.pushValueUpdate(script, sendData);
     return sendData;
+  }
+
+  /**
+   * 安装 / 更新脚本时把 UserConfig 的默认值存成普通的值，已有的值不覆盖。
+   * 之后的读写与其他 GM 值相同：存储里没有就是被删除了，不必再猜页面持有的是默认值还是 undefined。
+   */
+  async saveConfigDefaults(script: Script) {
+    const keyValuePairs: TKeyValuePair[] = [];
+    for (const [tabKey, tab] of Object.entries(script.config ?? {})) {
+      if (!(tab instanceof Object)) continue;
+      for (const [key, item] of Object.entries(tab as ConfigGroup)) {
+        if (item?.default !== undefined) keyValuePairs.push([`${tabKey}.${key}`, encodeRValue(item.default)]);
+      }
+    }
+    if (!keyValuePairs.length) return;
+    const { uuid } = script;
+    const storageName = getStorageName(script);
+    const entries = await this.write(storageName, { uuid, keyValuePairs, isReplace: false }, true);
+    if (!entries.length) return;
+    // 已打开的页面可能已持有读取时补上的默认值，由页面与自己的值比较，没有变化就不触发监听
+    this.pushValueUpdate(script, {
+      entries,
+      uuid,
+      storageName,
+      sender: { runFlag: "user", tabId: -2 },
+      valueUpdated: true,
+      resync: true,
+    });
   }
 
   async setScriptValues(

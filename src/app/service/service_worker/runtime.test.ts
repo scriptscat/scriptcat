@@ -1754,6 +1754,25 @@ describe("pushValueUpdate 判断是否需要为 early-start 脚本重新编译",
 
     expect(updateSpy).toHaveBeenCalledWith(script);
   });
+
+  it("安装时保存默认值的对齐推送不重新注册，由随后的安装事件注册一次", async () => {
+    const { runtime } = _createRuntimeContext();
+    const script = _createMockScript({
+      metadata: { match: ["https://www.example.com/*"], "early-start": [""], "run-at": ["document-start"] },
+    });
+    const updateSpy = vi.spyOn(runtime, "updateResourceOnScriptChange").mockResolvedValue(undefined);
+
+    await runtime.pushValueUpdate(script, {
+      entries: [],
+      uuid: script.uuid,
+      storageName: "test-storage",
+      sender: { runFlag: "", tabId: -1 },
+      valueUpdated: true,
+      resync: true,
+    });
+
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe("值更新按 pageLoad / pageShow 登记的 document 投递", () => {

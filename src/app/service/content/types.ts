@@ -32,7 +32,7 @@ export type ValueUpdateDataEncoded = {
   storageName: string; // 储存name
   sender: ValueUpdateSender;
   valueUpdated: boolean;
-  // 来自另一个 SW 的对齐：可能重复，entries 里不带旧值，由页面与自己的当前值比较
+  // 对齐（来自另一个 SW，或安装时保存默认值）：可能重复，entries 里的旧值不可信，由页面与自己的当前值比较
   resync?: boolean;
 };
 

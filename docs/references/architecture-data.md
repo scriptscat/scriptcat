@@ -121,6 +121,10 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
   no debounce. A batch accepts requests until the current record has been read; later ones are merged into the next
   batch. Each request still settles after its data is stored and sends its own value-change notification, in order. If
   a batch fails to store, every request in it fails. Tasks that must not overtake writes go through the same queue.
+- **UserConfig defaults** are stored as ordinary values when a script is installed or updated, for keys that have no
+  stored value yet. Later writes and deletes treat them like any other value, so a changed default does not reach users
+  who already have one stored. Reads still fill in missing defaults, for scripts installed before this and for deleted
+  keys, but never store them.
 - **Two Service Workers.** Regular and incognito windows each run one against the same storage. Writing with a cached,
   outdated shard count would point the header at deleted shards and lose the rest of the data, so `ValueDAO.open`
   checks the stored count before a write and old shards are removed after a delay. A missing or unsharded record is
