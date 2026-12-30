@@ -1658,7 +1658,6 @@ export default class GMApi {
           const markerID = scXhrRequests.get(details.requestId);
           if (markerID) {
             redirectedUrls.set(markerID, stripRequestMarker(details.redirectUrl, markerID));
-            headersReceivedMap.delete(markerID); // 重定向响应的 headers 不是最终响应的，不能交给脚本
           }
         }
       },
@@ -1724,6 +1723,9 @@ export default class GMApi {
           const markerID = scXhrRequests.get(reqId);
           if (!markerID) return undefined;
           redirectedUrls.set(markerID, stripRequestMarker(details.url, markerID));
+          // 开始下一跳时，前一跳的 headers 不再是最终响应的，不能交给脚本。
+          // 不在 onBeforeRedirect 中清除：Chrome 在 redirect: "manual" 时也会触发它，而脚本要读取该响应的 Location
+          headersReceivedMap.delete(markerID);
         }
         return undefined;
       },
