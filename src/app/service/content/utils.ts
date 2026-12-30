@@ -391,13 +391,19 @@ const getDeclaredResourceNames = (metadata: SCMetadata): Set<string> => {
   return names;
 };
 
-const hasResourceGrant = (metadata: SCMetadata): boolean => {
-  const grants = new Set(metadata.grant || []);
-  if (grants.has("none") && !isContextMenuScript(metadata)) {
-    return false;
-  }
-  return [...grants].some((grant) => getGrantCandidates(grant).some((candidate) => resourceGrantNames.has(candidate)));
-};
+const hasAnyGrant = (metadata: SCMetadata, names: Set<string>): boolean =>
+  [...(resolveGrants(metadata) ?? [])].some((grant) =>
+    getGrantCandidates(grant).some((candidate) => names.has(candidate))
+  );
+
+const hasResourceGrant = (metadata: SCMetadata): boolean => hasAnyGrant(metadata, resourceGrantNames);
+
+// 监听也算：bfcache 还原与隐身窗口同步时，以脚本持有的值作为监听的旧值
+const valueReadGrantNames = new Set(["GM_getValue", "GM_getValues", "GM_listValues", "GM_addValueChangeListener"]);
+
+/** 脚本能否读到存储的值。读不到的脚本启动时不需要带上值。getGrantCandidates 会补上 GM_ 写法，不必列出 GM. 写法 */
+export const canReadValues = (metadata: SCMetadata): boolean =>
+  !isScriptletUnwrap(metadata) && hasAnyGrant(metadata, valueReadGrantNames);
 
 export const getScriptFlag = (uuid: string) => {
   // scriptFlag 对同一脚本永远一致。重新开启浏览器也不会变。

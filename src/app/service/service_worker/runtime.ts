@@ -51,6 +51,7 @@ import {
   isEarlyStartScript,
   isInjectIntoContent,
   isScriptletUnwrap,
+  canReadValues,
   trimScriptInfo,
 } from "../content/utils";
 import LoggerCore from "@App/app/logger/core";
@@ -171,6 +172,10 @@ export class RuntimeService {
   private readonly pageLoadCaches = new Map<string, TPageLoadScriptCache>();
   private readonly valueDelivery = new ValueUpdateDelivery();
   private readonly incognitoValueSync: IncognitoValueSync;
+  // 同一脚本的注册按顺序进行，后完成的不会是更旧的内容
+  private readonly registrationTaskKey = `runtime_registration:${Math.random()}:`;
+  // 已排队、还没开始的值刷新：开始时才取值，之前到达的写入都由它包含
+  private readonly queuedValueRefreshes = new Map<string, Promise<void>>();
   private sandboxInitializationReplayed = false;
   private readonly cachedPatterns = new Map<
     string,
@@ -481,7 +486,11 @@ export class RuntimeService {
     if (script.type !== SCRIPT_TYPE_NORMAL || script.status !== SCRIPT_STATUS_ENABLE) {
       throw new Error("Invalid Calling of updateResourceOnScriptChange");
     }
-    // 安装，启用，或earlyStartScript的value更新
+    await stackAsyncTask(this.registrationTaskKey + script.uuid, () => this.buildAndRegisterPageScript(script));
+  }
+
+  // 安装或启用脚本时调用
+  private async buildAndRegisterPageScript(script: Script) {
     const keysPromise = this.getBridgeKeys();
     const ret = await this.buildAndSaveCompiledResourceFromScript(script, keysPromise);
     if (!ret) {
@@ -507,6 +516,55 @@ export class RuntimeService {
     }
   }
 
+  // early-start 脚本等不到 pageLoad，启动时的值编在注册代码里，值变化后要更新注册
+  private async refreshEarlyStartValues(storageName: string) {
+    const scripts = await this.scriptDAO.find(
+      (_, script) => getStorageName(script) === storageName && this.hasEmbeddedValues(script)
+    );
+    await Promise.all(scripts.map(({ uuid }) => this.queueValueRefresh(uuid)));
+  }
+
+  private hasEmbeddedValues(script: Script) {
+    if (script.type !== SCRIPT_TYPE_NORMAL || script.status !== SCRIPT_STATUS_ENABLE) return false;
+    const metadata = getCombinedMeta(script.metadata, script.selfMetadata);
+    return isEarlyStartScript(metadata) && canReadValues(metadata);
+  }
+
+  // 每次更新注册，浏览器都要重新分发全部已注册的代码，因此执行期间到达的写入合并成一次。
+  // 空闲时立即执行，不做延迟：注册代码更新前打开的页面读到的是旧值
+  private queueValueRefresh(uuid: string): Promise<void> {
+    const queued = this.queuedValueRefreshes.get(uuid);
+    if (queued) return queued;
+    // 写值可能刚唤醒 SW，初始化完成前还不知道能否注册脚本
+    const refresh = Promise.resolve(this.initReady).then(() =>
+      stackAsyncTask(this.registrationTaskKey + uuid, () => {
+        this.queuedValueRefreshes.delete(uuid);
+        return this.updateRegisteredValues(uuid);
+      })
+    );
+    this.queuedValueRefreshes.set(uuid, refresh);
+    return refresh;
+  }
+
+  // 只替换代码：匹配规则与值无关，且已注册的规则里还有批量注册时加入的黑名单
+  private async updateRegisteredValues(uuid: string) {
+    if (!this.isUserScriptsAvailable || !this.isLoadScripts) return;
+    const [script, compiledResource, bridgeKeys] = await Promise.all([
+      this.scriptDAO.get(uuid),
+      this.compiledResourceDAO.get(uuid),
+      this.getBridgeKeys(),
+    ]);
+    // 排队期间脚本可能已被禁用、删除或修改
+    if (!script || !compiledResource || !bridgeKeys || !this.hasEmbeddedValues(script)) return;
+    const code = await this.restoreJSCodeFromCompiledResource(script, compiledResource, bridgeKeys);
+    try {
+      const [registered] = await chrome.userScripts.getScripts({ ids: [uuid] });
+      if (registered) await chrome.userScripts.update([{ ...registered, js: [{ code }] }]);
+    } catch (e) {
+      this.logger.error("update registered values failed", { uuid, name: script.name }, Logger.E(e));
+    }
+  }
+
   public async pushValueUpdate(script: Script, sendData: ValueUpdateDataEncoded) {
     try {
       // 前台脚本：只投递给 pageLoad / pageShow 登记过运行该 storageName 的 document。
@@ -523,17 +581,7 @@ export class RuntimeService {
         await sendMessage(this.msgSender, "offscreen/runtime/valueUpdate", sendData);
       }
 
-      // valueUpdate 消息用于 early script 的处理
-      if (sendData.valueUpdated) {
-        if (
-          script.status === SCRIPT_STATUS_ENABLE &&
-          isEarlyStartScript(getCombinedMeta(script.metadata, script.selfMetadata))
-        ) {
-          // 如果是预加载脚本，需要更新脚本代码重新注册
-          // scriptMatchInfo 里的 value 改变 => compileInjectionCode -> injectionCode 改变
-          await this.updateResourceOnScriptChange(script);
-        }
-      }
+      if (sendData.valueUpdated) await this.refreshEarlyStartValues(sendData.storageName);
     } catch (e) {
       this.logger.error(
         "push value update failed",
@@ -1735,6 +1783,7 @@ export class RuntimeService {
     const unreadable = new Set<string>();
     await Promise.all(
       enableScriptList.map(async (script) => {
+        if (!canReadValues(script.metadata)) return;
         try {
           // value（GM 值）会在页面间变化，必须每次页面加载都实时读取，绝不能走页面加载缓存。
           script.value = await value.getScriptValue(script);
