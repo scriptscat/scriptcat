@@ -720,17 +720,19 @@ export class SystemConfig {
 
   private async readEnableFlag(key: "enable_script" | "enable_script_incognito"): Promise<boolean> {
     const entry = this.cacheEntry(key);
-    if (entry.pendingWrite) {
-      return entry.hasValue && entry.value !== undefined ? Boolean(entry.value) : true;
+    // 首次读取时沿用 _get 的旧版配置迁移逻辑，写入期间优先使用内存中的最新值。
+    if (!entry.hasValue || entry.pendingWrite) {
+      return this._get<boolean>(key, true);
     }
+
+    const version = entry.version;
     const stored = await this.localStorage.get(key);
-    if (entry.pendingWrite) {
-      return entry.hasValue && entry.value !== undefined ? Boolean(entry.value) : true;
+    // 等待期间写入可能已经完成，也可能收到其他上下文的配置变更通知。
+    if (entry.version !== version) {
+      return this._get<boolean>(key, true);
     }
-    const value = stored === undefined ? true : Boolean(stored);
-    entry.hasValue = true;
-    entry.value = value;
-    return value;
+    entry.value = stored;
+    return stored === undefined ? true : Boolean(stored);
   }
 
   setExternalAccessEnabled(enable: boolean) {
