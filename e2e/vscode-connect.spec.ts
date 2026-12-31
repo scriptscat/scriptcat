@@ -132,15 +132,31 @@ test.describe("VSCode 连接", () => {
     await expect(checkbox).not.toHaveAttribute("aria-checked", initialChecked || "");
   });
 
-  test("点击连接按钮应发送连接命令并提示成功", async ({ context, extensionId }) => {
+  test("没有服务可连时应在卡片内说明连接失败，不提示成功", async ({ context, extensionId }) => {
+    // 先占用再释放一个端口，保证该地址确实没有服务
+    const server = await createMockWSServer();
+    await server.close();
+
     const page = await openToolsPage(context, extensionId);
     const card = getDevCard(page);
-
-    // connectVSCode 为消息传递操作，消息投递成功即 resolve，
-    // 即使没有 WebSocket 服务器运行也应显示「连接成功」toast。
+    await card.getByTestId("vscode_url_input").fill(server.url);
     await card.getByTestId("vscode_connect").click();
 
-    await expect(page.getByText(/connection success|连接成功/i).first()).toBeVisible({ timeout: 10_000 });
+    await expect(card.getByRole("alert")).toContainText(server.url, { timeout: 10_000 });
+    await expect(card.getByTestId("vscode_connect")).toBeEnabled();
+    await expect(page.getByText(/connection success|连接成功/i)).toHaveCount(0);
+  });
+
+  test("切换自动连接后无需点连接，刷新仍保留", async ({ context, extensionId }) => {
+    const page = await openToolsPage(context, extensionId);
+    const checkbox = getDevCard(page).getByTestId("vscode_reconnect");
+    await expect(getDevCard(page).getByTestId("vscode_url_input")).toHaveValue(/^ws:\/\//);
+    await expect(checkbox).toHaveAttribute("aria-checked", "false");
+    await checkbox.click();
+    await expect(checkbox).toHaveAttribute("aria-checked", "true");
+
+    await page.reload();
+    await expect(getDevCard(page).getByTestId("vscode_reconnect")).toHaveAttribute("aria-checked", "true");
   });
 
   test("应能通过 WebSocket 连接并接收脚本同步", async ({ context, extensionId }) => {

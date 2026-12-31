@@ -50,7 +50,29 @@ function BrandMark() {
   );
 }
 
-function PageShell({ children }: { children: React.ReactNode }) {
+/**
+ * 传入 actions 时为移动外壳：内容独立滚动，操作与倒计时固定在底部。
+ * 授权会在 30 秒后自动忽略，操作区不能被长地址推到首屏之外。
+ */
+function PageShell({ children, actions }: { children: React.ReactNode; actions?: React.ReactNode }) {
+  if (actions) {
+    return (
+      <div data-testid="confirm-shell" className="flex h-dvh flex-col bg-background">
+        <div data-testid="confirm-scroll" className="min-h-0 flex-1 overflow-y-auto scrollbar-custom">
+          <div className="flex min-h-full flex-col items-center justify-center gap-6 px-4 py-6">
+            <BrandMark />
+            {children}
+          </div>
+        </div>
+        <div
+          data-testid="confirm-actions"
+          className="flex shrink-0 flex-col gap-2 border-t border-border bg-card px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        >
+          {actions}
+        </div>
+      </div>
+    );
+  }
   return (
     <div
       data-testid="confirm-shell"
@@ -234,8 +256,65 @@ export function PermissionConfirm({ uuid }: { uuid: string }) {
     void decide(true, 1);
   };
 
+  // 移动端触控目标不小于 44px
+  const touchClass = isMobile && "h-11";
+  const actions = siteAccess ? (
+    <>
+      <Button
+        size="lg"
+        data-testid="confirm-request"
+        className={cn("w-full font-semibold", touchClass)}
+        onClick={requestSiteAccess}
+      >
+        {t("permission:request_permission")}
+      </Button>
+      <Button
+        variant="ghost"
+        size="lg"
+        data-testid="confirm-cancel"
+        className={cn("w-full text-muted-foreground", touchClass)}
+        onClick={ignore}
+      >
+        {t("permission:cancel_action")}
+      </Button>
+    </>
+  ) : (
+    <>
+      <div data-testid="confirm-button-row" className={cn("flex gap-3", isMobile ? "flex-row-reverse" : "flex-row")}>
+        <Button
+          size="lg"
+          data-testid="confirm-allow"
+          className={cn("flex-1 font-semibold", touchClass)}
+          onClick={() => decide(true, type)}
+        >
+          {t("permission:allow_action")}
+        </Button>
+        <Button
+          variant="secondary"
+          size="lg"
+          data-testid="confirm-deny"
+          className={cn("flex-1 border border-border font-semibold", touchClass)}
+          onClick={() => decide(false, type)}
+        >
+          {t("permission:deny_action")}
+        </Button>
+      </div>
+      <Button
+        variant="ghost"
+        size="lg"
+        data-testid="confirm-ignore"
+        className={cn("w-full text-muted-foreground", touchClass)}
+        onClick={ignore}
+      >
+        {isMobile
+          ? t("permission:ignore_action_countdown", { second })
+          : `${t("permission:ignore_action")} (${second})`}
+      </Button>
+    </>
+  );
+
   return (
-    <PageShell>
+    <PageShell actions={isMobile && actions}>
       <div data-testid="confirm-card" className={cardClass}>
         {/* 头部 */}
         <div className="flex flex-col items-center gap-4">
@@ -324,59 +403,7 @@ export function PermissionConfirm({ uuid }: { uuid: string }) {
           </div>
         )}
 
-        {/* 操作区 */}
-        {siteAccess ? (
-          <div className="flex flex-col gap-2.5 pt-1">
-            <Button
-              size="lg"
-              data-testid="confirm-request"
-              className="w-full font-semibold"
-              onClick={requestSiteAccess}
-            >
-              {t("permission:request_permission")}
-            </Button>
-            <Button
-              variant="ghost"
-              size="lg"
-              data-testid="confirm-cancel"
-              className="w-full text-muted-foreground"
-              onClick={ignore}
-            >
-              {t("permission:cancel_action")}
-            </Button>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2.5 pt-1">
-            <div data-testid="confirm-button-row" className={cn("flex gap-3", isMobile ? "flex-col" : "flex-row")}>
-              <Button
-                size="lg"
-                data-testid="confirm-allow"
-                className="flex-1 font-semibold"
-                onClick={() => decide(true, type)}
-              >
-                {t("permission:allow_action")}
-              </Button>
-              <Button
-                variant="secondary"
-                size="lg"
-                data-testid="confirm-deny"
-                className="flex-1 border border-border font-semibold"
-                onClick={() => decide(false, type)}
-              >
-                {t("permission:deny_action")}
-              </Button>
-            </div>
-            <Button
-              variant="ghost"
-              size="lg"
-              data-testid="confirm-ignore"
-              className="w-full text-muted-foreground"
-              onClick={ignore}
-            >
-              {`${t("permission:ignore_action")} (${second})`}
-            </Button>
-          </div>
-        )}
+        {!isMobile && <div className="flex flex-col gap-2.5 pt-1">{actions}</div>}
       </div>
     </PageShell>
   );

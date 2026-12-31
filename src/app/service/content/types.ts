@@ -32,7 +32,7 @@ export type ValueUpdateDataEncoded = {
   storageName: string; // 储存name
   sender: ValueUpdateSender;
   valueUpdated: boolean;
-  // 来自另一个 SW 的对齐：可能重复，entries 里不带旧值，由页面与自己的当前值比较
+  // 对齐（来自另一个 SW，或安装时保存默认值）：可能重复，entries 里的旧值不可信，由页面与自己的当前值比较
   resync?: boolean;
 };
 
@@ -50,9 +50,12 @@ export interface ApiValue {
   param: ApiParam;
 }
 
-export interface GMInfoEnv {
+export interface PageEnvInfo {
   userAgentData: typeof GM_info.userAgentData;
-  sandboxMode: typeof GM_info.sandboxMode; // 目前固定为 "raw"，预留
   isIncognito: typeof GM_info.isIncognito;
   userLanguage: typeof GM_info.userLanguage;
+}
+
+export interface GMInfoEnv extends PageEnvInfo {
+  sandboxMode: typeof GM_info.sandboxMode;
 }

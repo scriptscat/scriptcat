@@ -166,3 +166,58 @@ export const blackListSelfCheck = (blacklist: string[] | null | undefined) => {
   // 只包含 match pattern 及 glob pattern
   return { ok: true };
 };
+
+export type IneffectiveBlacklistLine = {
+  /** 在传入数组中的下标 */
+  index: number;
+  line: string;
+  /** 能拦截该网站的写法；看不出是哪个网站时没有 */
+  suggestion?: string;
+};
+
+const matchesAny = (pattern: string, urls: string[]) => {
+  const rules = extractUrlPatterns([`@include ${pattern}`]);
+  return urls.some((url) => isUrlIncluded(url, rules));
+};
+
+// 不含同时也是顶级域名的后缀（如 .md、.zip），那些更可能是在写网站
+const FILE_SUFFIX =
+  /\.(?:[sx]?html?|php|aspx?|jsp|cgi|m?js|css|json|xml|txt|csv|pdf|docx?|xlsx?|pptx?|jpe?g|png|gif|webp|svg|mp[34]|webm)$/i;
+
+/**
+ * 找出格式合法、但拦截不到所写网站的黑名单行。
+ * 黑名单按 @include 处理，glob 要匹配整条网址，而网址总带路径（至少是 `/`），也总带协议：
+ * 只写到域名（`https://*.example.com`）或省略协议（`example.com/*`）的行，格式检查能通过却不会生效。
+ * 这里按该行所写的网站造出网址，用真实规则试匹配，正则和没有网站的写法不判断。
+ * `*` 能跨过 `/`，所以没写路径的 `*.pdf`、`*login` 拦截的是网址结尾，同样不判断；
+ * `*.epub` 与 `*.com` 这种分不清后缀和域名的只指出、不给建议，补上 `/*` 可能让有效的规则失效。
+ */
+export const findIneffectiveBlacklistLines = (lines: string[]): IneffectiveBlacklistLine[] => {
+  const found: IneffectiveBlacklistLine[] = [];
+  lines.forEach((raw, index) => {
+    const line = raw.trim();
+    // 正则；以及 file:/// 这类没有网站的写法
+    if (!line || line.startsWith("/") || /^[^/]*:\/{3}/.test(line)) return;
+    const parts = /^(?:([^/]*):\/\/)?([^/]+)(\/.*)?$/.exec(line);
+    if (!parts) return;
+    const [, scheme, hostPattern, pathPattern] = parts;
+    // 最后一个 `*` 之后的部分；写了路径时，`*` 只影响网站名，不存在歧义
+    const tail = pathPattern ? undefined : /\*([^*]+)$/.exec(hostPattern)?.[1];
+    if (tail && (FILE_SUFFIX.test(tail) || (/^[^.:]+$/.test(tail) && tail !== "localhost"))) return;
+    const fill = (s: string) => s.replace(/[*?]/g, "a");
+    const host = fill(hostPattern.replace(/:\*$/, ":8080"));
+    const origins = (!scheme || scheme.includes("*") ? ["https", "http"] : [scheme]).map((s) => `${s}://${host}`);
+    const pages = origins.flatMap((origin) => [`${origin}/`, `${origin}/a/b`]);
+    if (matchesAny(line, pathPattern ? [...pages, ...origins.map((o) => o + fill(pathPattern))] : pages)) return;
+
+    const targets = origins.map((origin) => origin + (pathPattern ? fill(pathPattern) : "/a/b"));
+    const candidates = pathPattern ? [`*://${line}`] : [`${line}/*`, `*://${line}/*`];
+    const isSite = /\.[^.]|^localhost(:|$)/.test(tail?.replace(/^\./, "") ?? hostPattern);
+    found.push({
+      index,
+      line,
+      suggestion: isSite ? candidates.find((candidate) => matchesAny(candidate, targets)) : undefined,
+    });
+  });
+  return found;
+};

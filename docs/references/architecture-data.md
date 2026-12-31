@@ -75,6 +75,8 @@ Names ending in `DAO` don't all share one base class — check which backend bef
 | `AgentModelRepo` | [`agent_model.ts`](../../src/app/repo/agent_model.ts) | `AgentModelConfig` | Agent model configs — small, no indexed query need |
 | `AgentTaskRepo` | [`agent_task.ts`](../../src/app/repo/agent_task.ts) | `AgentTask` | Scheduled agent task definitions |
 | `MCPServerRepo` | [`mcp_server_repo.ts`](../../src/app/repo/mcp_server_repo.ts) | `MCPServerConfig` | MCP server configs |
+| `ExternalAccessOperationDAO` | [`external_access.ts`](../../src/app/repo/external_access.ts) | `ExternalAccessOperation` | Pending/decided external-access operations |
+| `NetworkRuleStateDAO` | [`network_rule.ts`](../../src/app/repo/network_rule.ts) | `NetworkRuleState` | Network rule list state |
 
 **`DAO<T>` (Dexie/IndexedDB)**
 
@@ -96,6 +98,7 @@ Names ending in `DAO` don't all share one base class — check which backend bef
 |---|---|---|
 | `TrashScriptDAO` | [`trash_script.ts`](../../src/app/repo/trash_script.ts) | Purpose-built for the trash/restore flow; doesn't extend `Repo<T>` or `DAO<T>` |
 | `ValueDAO` | [`value.ts`](../../src/app/repo/value.ts) | GM values, keyed by storage name (per-script or shared `@storageName`); sharded, see below |
+| `PendingUpdateCodeDAO` | [`pending_update_code.ts`](../../src/app/repo/pending_update_code.ts) | One OPFS file per script holding the downloaded-but-not-installed new version, reused across update checks; see [script updates](./architecture-script-updates.md) |
 
 Current exact set: `git grep -nE 'class [A-Za-z0-9_]*(DAO|Repo)' -- src/app/repo`.
 
@@ -121,12 +124,16 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
   no debounce. A batch accepts requests until the current record has been read; later ones are merged into the next
   batch. Each request still settles after its data is stored and sends its own value-change notification, in order. If
   a batch fails to store, every request in it fails. Tasks that must not overtake writes go through the same queue.
+- **UserConfig defaults** are stored as ordinary values when a script is installed or updated, for keys that have no
+  stored value yet. Later writes and deletes treat them like any other value, so a changed default does not reach users
+  who already have one stored. Reads still fill in missing defaults, for scripts installed before this and for deleted
+  keys, but never store them.
 - **Two Service Workers.** Regular and incognito windows each run one against the same storage. Writing with a cached,
   outdated layout would point the header at deleted shards and lose the rest of the data, so `ValueDAO.open`
   checks the stored layout before a write and old shards are removed after a delay. A missing or unsharded record is
   re-read instead, because writing it replaces everything. Re-reading replaces the cached values that
   `IncognitoValueSync` compares against, so `open` reports the old and new values through `onRefreshed`. This narrows
-  the race but is not a lock: when the shard count is unchanged, the write starts from cached shards, so it can restore
+  the race but is not a lock: when the layout is unchanged, the write starts from cached shards, so it can restore
   old values of other keys in the same shard; a write that stalls between that check and its `set` can still overwrite
   the other worker's changes, and if it stalls past the cleanup delay it can leave the header pointing at removed
   shards.

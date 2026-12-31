@@ -5,13 +5,14 @@ import type {
   ChatStreamEvent,
   ToolCall,
   ContentBlock,
+  IncompleteReason,
   ToolDefinition,
   TokenUsage,
 } from "@App/app/service/agent/core/types";
 import {
   COMPACT_SYSTEM_PROMPT,
   buildCompactUserPrompt,
-  extractSummary,
+  extractCompleteSummary,
 } from "@App/app/service/agent/core/compact_prompt";
 import { uuidv4 } from "@App/pkg/utils/uuid";
 import type { AgentModelService } from "./model_service";
@@ -33,6 +34,7 @@ interface CompactLLMResult {
     cacheReadInputTokens?: number;
   };
   contentBlocks?: ContentBlock[];
+  incompleteReason?: IncompleteReason;
 }
 
 /** 供 CompactService 调用的 orchestrator 能力（最小 LLM 调用接口） */
@@ -120,7 +122,13 @@ export class CompactService {
     // LLM 调用期间可能已被 stop：落地前必须重新检查，避免取消之后仍持久化/广播 compact_done
     if (signal.aborted) throwWithUsage(new Error("Aborted"));
 
-    const summary = extractSummary(result.content);
+    const summary = (() => {
+      try {
+        return extractCompleteSummary(result.content, result.incompleteReason);
+      } catch (error) {
+        return throwWithUsage(error);
+      }
+    })();
 
     // 持久化：先写盘、成功后才允许覆写内存中的 currentMessages。
     // OPFS 的 createWritable() 是事务性的，signal 在 close() 落定前 abort 时会放弃这次

@@ -6,6 +6,9 @@ import { Checkbox } from "@App/pages/components/ui/checkbox";
 
 export interface SelectionBarProps {
   selectedCount: number;
+  /** 选中项里被搜索/筛选隐藏的数量，大于 0 时提示并提供取消入口 */
+  hiddenCount: number;
+  onDeselectHidden: () => void;
   /** 当前可见项是否已全部选中；栏只在有选中项时展开，故未全选即半选 */
   allSelected: boolean;
   onToggleSelectAll: () => void;
@@ -20,6 +23,8 @@ export interface SelectionBarProps {
  */
 export default function SelectionBar({
   selectedCount,
+  hiddenCount,
+  onDeselectHidden,
   allSelected,
   onToggleSelectAll,
   onClose,
@@ -55,7 +60,23 @@ export default function SelectionBar({
         onCheckedChange={onToggleSelectAll}
       />
 
-      <span className="text-[13px] font-medium text-primary">{t("batch_selected", { count: selectedCount })}</span>
+      <span className="shrink-0 text-[13px] font-medium text-primary">
+        {t("batch_selected", { count: selectedCount })}
+      </span>
+      {hiddenCount > 0 && (
+        <>
+          <span className="min-w-0 truncate text-[13px] text-foreground">
+            {t("script:selection_hidden", { count: hiddenCount })}
+          </span>
+          <button
+            type="button"
+            onClick={onDeselectHidden}
+            className="shrink-0 text-[13px] font-medium text-primary hover:underline"
+          >
+            {t("script:selection_deselect_hidden")}
+          </button>
+        </>
+      )}
 
       <div className="flex-1" />
 

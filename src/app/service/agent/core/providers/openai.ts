@@ -1,4 +1,4 @@
-import type { ChatStreamEvent, ChatRequest, ContentBlock } from "../types";
+import type { ChatStreamEvent, ChatRequest, ContentBlock, IncompleteReason } from "../types";
 import type { AgentModelConfig } from "../types";
 import { isContentBlocks } from "../content_utils";
 import {
@@ -145,6 +145,8 @@ export function parseOpenAIStream(
   // 非标准 provider"；否则无法区分"网络中断"与"正常结束"，不应把截断的部分内容当作
   // 完整答案持久化。
   let sawFinishReason = false;
+  // 内容不完整的原因，必须随 done 传给调用方
+  let incompleteReason: IncompleteReason | undefined;
 
   // 跨 chunk 追踪 <think>...</think> 块状态（用于把思考混在 content 里的模型）
   let inThinkBlock = false;
@@ -169,7 +171,7 @@ export function parseOpenAIStream(
       if (sseEvent.data === "[DONE]") {
         flushThinkCarry();
         doneSent = true;
-        onEvent({ type: "done", usage: lastUsage });
+        onEvent({ type: "done", usage: lastUsage, ...(incompleteReason ? { incompleteReason } : {}) });
         return true;
       }
 
@@ -189,7 +191,11 @@ export function parseOpenAIStream(
 
         const choice = json.choices?.[0];
         if (choice) {
-          if (choice.finish_reason != null) sawFinishReason = true;
+          if (choice.finish_reason != null) {
+            sawFinishReason = true;
+            if (choice.finish_reason === "length") incompleteReason = "output_limit";
+            else if (choice.finish_reason === "content_filter") incompleteReason = "content_filter";
+          }
           const delta = choice.delta;
           if (delta) {
             // 思考过程增量（reasoning_content 兼容 deepseek / openai o-series）
@@ -312,7 +318,7 @@ export function parseOpenAIStream(
       if (!signal.aborted && !doneSent) {
         flushThinkCarry();
         if (sawFinishReason) {
-          onEvent({ type: "done", usage: lastUsage });
+          onEvent({ type: "done", usage: lastUsage, ...(incompleteReason ? { incompleteReason } : {}) });
         } else {
           onEvent({ type: "error", message: "Stream ended unexpectedly without a finish reason", usage: lastUsage });
         }

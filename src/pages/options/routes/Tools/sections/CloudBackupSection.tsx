@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { SettingCard } from "../../../components/SettingCard";
 import FileSystemParams from "../../../components/FileSystemParams";
 import { Button } from "@App/pages/components/ui/button";
@@ -7,6 +8,8 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "
 import { systemConfig } from "@App/pages/store/global";
 import { synchronizeClient } from "@App/pages/store/features/script";
 import FileSystemFactory, { type FileSystemType } from "@Packages/filesystem/factory";
+import { MANUAL_MAX_RETRIES } from "@Packages/filesystem/limiter";
+import type { CloudBackupProgress } from "@App/app/service/service_worker/synchronize";
 import type { FileInfo, FileReader } from "@Packages/filesystem/filesystem";
 import { formatUnixTime } from "@App/pkg/utils/day_format";
 import { openImportWindow } from "../openImportWindow";
@@ -18,7 +21,9 @@ type BackupConfig = { filesystem: FileSystemType; params: { [key: string]: any }
 export function CloudBackupSection({ register }: { register: (id: string) => (el: HTMLElement | null) => void }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<BackupConfig | undefined>(undefined);
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState<"backup" | "list" | null>(null);
+  const [progress, setProgress] = useState<CloudBackupProgress | null>(null);
+  const controllerRef = useRef<AbortController | null>(null);
   const [backupFileList, setBackupFileList] = useState<FileInfo[]>([]);
 
   useEffect(() => {
@@ -32,41 +37,78 @@ export function CloudBackupSection({ register }: { register: (id: string) => (el
     systemConfig.set("backup", nextDraft);
   };
 
+  /** 执行一个用户正在等待的云端操作：期间显示进展，可取消 */
+  const run = async (kind: "backup" | "list", failedText: string, task: (signal: AbortSignal) => Promise<void>) => {
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    setBusy(kind);
+    setProgress(null);
+    try {
+      await task(controller.signal);
+    } catch (e) {
+      if (controller.signal.aborted) notify.info(t("settings:cloud_operation_canceled"));
+      else notify.error(`${failedText}: ${e instanceof Error ? e.message : e}`);
+    } finally {
+      // 取消后可以立即开始下一次操作，迟到的收尾不能清掉新操作的状态
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+        setBusy(null);
+        setProgress(null);
+      }
+    }
+  };
+
   const saveAndBackup = () => {
     if (!draft) return;
     systemConfig.set("backup", draft);
-    setLoading(true);
-    notify.info(t("settings:preparing_backup"));
-    synchronizeClient
-      .backupToCloud(draft.filesystem, currentParams())
-      .then(() => notify.success(t("settings:backup_success")))
-      .catch((e) => notify.error(`${t("settings:backup_failed")}: ${e}`))
-      .finally(() => setLoading(false));
+    void run("backup", t("settings:backup_failed"), async (signal) => {
+      await synchronizeClient.backupToCloud(draft.filesystem, currentParams(), { signal, onProgress: setProgress });
+      notify.success(t("settings:backup_success"));
+    });
   };
 
-  const listBackups = async () => {
+  const listBackups = () => {
     if (!draft) return;
-    setLoading(true);
-    try {
-      let fs = await FileSystemFactory.create(draft.filesystem, currentParams());
-      fs = await fs.openDir("ScriptCat");
-      let list = await fs.list();
-      list = list.filter((file) => file.name.endsWith(".zip")).sort((a, b) => b.updatetime - a.updatetime);
-      if (list.length === 0) {
-        notify.info(t("settings:no_backup_files"));
-      } else {
-        setBackupFileList(list);
-      }
-    } catch (e) {
-      notify.error(`${t("settings:get_backup_files_failed")}: ${e}`);
-    }
-    setLoading(false);
+    void run("list", t("settings:get_backup_files_failed"), async (signal) => {
+      const load = async () => {
+        const root = await FileSystemFactory.create(draft.filesystem, currentParams(), {
+          maxRetries: MANUAL_MAX_RETRIES,
+          signal,
+          onRetry: (info) => setProgress({ stage: "retrying", ...info }),
+        });
+        return (await root.openDir("ScriptCat")).list();
+      };
+      // 已发出的请求无法中断，取消时不等它返回
+      const canceled = new Promise<never>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+      );
+      const list = (await Promise.race([load(), canceled]))
+        .filter((file) => file.name.endsWith(".zip"))
+        .sort((a, b) => b.updatetime - a.updatetime);
+      if (list.length === 0) notify.info(t("settings:no_backup_files"));
+      else setBackupFileList(list);
+    });
   };
+
+  const progressText =
+    progress?.stage === "retrying"
+      ? t("settings:cloud_retrying", {
+          reason: progress.status ? `HTTP ${progress.status}` : progress.message,
+          attempt: progress.attempt,
+          max: progress.maxRetries,
+        })
+      : progress?.stage === "uploading"
+        ? t("settings:uploading_backup")
+        : busy === "backup"
+          ? t("settings:preparing_backup")
+          : t("settings:loading_backup_list");
 
   const openBackupDir = async () => {
     if (!draft) return;
     try {
-      let fs = await FileSystemFactory.create(draft.filesystem, currentParams());
+      let fs = await FileSystemFactory.create(draft.filesystem, currentParams(), {
+        maxRetries: MANUAL_MAX_RETRIES,
+      });
       fs = await fs.openDir("ScriptCat");
       const url = await fs.getDirUrl();
       if (url) window.open(url, "_blank");
@@ -78,7 +120,9 @@ export function CloudBackupSection({ register }: { register: (id: string) => (el
   const restore = async (item: FileInfo) => {
     if (!draft) return;
     notify.info(t("tools:pulling_data_from_cloud"));
-    let fs = await FileSystemFactory.create(draft.filesystem, currentParams());
+    let fs = await FileSystemFactory.create(draft.filesystem, currentParams(), {
+      maxRetries: MANUAL_MAX_RETRIES,
+    });
     let file: FileReader;
     let data: Blob;
     try {
@@ -99,7 +143,9 @@ export function CloudBackupSection({ register }: { register: (id: string) => (el
 
   const deleteBackup = async (item: FileInfo) => {
     if (!draft) return;
-    let fs = await FileSystemFactory.create(draft.filesystem, currentParams());
+    let fs = await FileSystemFactory.create(draft.filesystem, currentParams(), {
+      maxRetries: MANUAL_MAX_RETRIES,
+    });
     try {
       fs = await fs.openDir("ScriptCat");
       await fs.delete(item.name);
@@ -127,19 +173,31 @@ export function CloudBackupSection({ register }: { register: (id: string) => (el
             saveDraft({ ...draft, params: { ...draft.params, [draft.filesystem]: params } })
           }
         >
-          <Button data-testid="tools_backup" size="sm" disabled={loading} onClick={saveAndBackup}>
-            {t("settings:backup")}
+          <Button data-testid="tools_backup" size="sm" disabled={busy !== null} onClick={saveAndBackup}>
+            {busy === "backup" && <Loader2 className="animate-spin" />}
+            {busy === "backup" ? t("settings:backing_up") : t("settings:backup")}
           </Button>
           <Button
             data-testid="tools_backup_list"
             size="sm"
             variant="secondary"
-            disabled={loading}
+            disabled={busy !== null}
             onClick={listBackups}
           >
+            {busy === "list" && <Loader2 className="animate-spin" />}
             {t("settings:backup_list")}
           </Button>
+          {busy !== null && progress?.stage !== "uploading" && (
+            <Button size="sm" variant="ghost" onClick={() => controllerRef.current?.abort()}>
+              {t("common:cancel")}
+            </Button>
+          )}
         </FileSystemParams>
+      )}
+      {busy !== null && (
+        <p role="status" className="text-xs break-words text-muted-foreground">
+          {progressText}
+        </p>
       )}
 
       <Sheet open={backupFileList.length > 0} onOpenChange={(open) => !open && setBackupFileList([])}>

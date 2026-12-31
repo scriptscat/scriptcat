@@ -46,6 +46,7 @@ import {
   ScriptListEmpty,
 } from "./components";
 import type { SearchFilterRequest } from "./SearchFilter";
+import { summarizeSelection } from "./selection";
 import { scriptSortOptions, sortScriptList } from "./sort";
 import type { SortState } from "./sort";
 import FilterBar from "./FilterBar";
@@ -137,6 +138,7 @@ export interface ScriptTableProps extends FilterBarProps {
   selectedUuids: Set<string>;
   toggleSelect: (uuid: string) => void;
   toggleSelectAll: () => void;
+  deselectHidden: () => void;
   clearSelection: () => void;
   onBatchEnable: () => void;
   onBatchDisable: () => void;
@@ -165,6 +167,7 @@ export default function ScriptTable({
   selectedUuids,
   toggleSelect,
   toggleSelectAll,
+  deselectHidden,
   clearSelection,
   onBatchEnable,
   onBatchDisable,
@@ -229,7 +232,14 @@ export default function ScriptTable({
     return <LockedDragHandle label={t("script:drag_locked_by_sort", { field })} onAttempt={onAttempt} />;
   }, [isSorted, sortState.key, setSortState, t]);
 
-  const isAllSelected = scriptList.length > 0 && selectedUuids.size === scriptList.length;
+  const { allSelected, hiddenCount } = useMemo(
+    () =>
+      summarizeSelection(
+        scriptList.map((s) => s.uuid),
+        selectedUuids
+      ),
+    [scriptList, selectedUuids]
+  );
 
   return (
     <div className="flex flex-col h-full">
@@ -247,7 +257,9 @@ export default function ScriptTable({
         {/* 批量操作栏 */}
         <BatchActionsBar
           selectedCount={selectedUuids.size}
-          allSelected={isAllSelected}
+          hiddenCount={hiddenCount}
+          onDeselectHidden={deselectHidden}
+          allSelected={allSelected}
           onToggleSelectAll={toggleSelectAll}
           onBatchEnable={onBatchEnable}
           onBatchDisable={onBatchDisable}

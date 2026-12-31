@@ -4,6 +4,41 @@ import { FileSystemError } from "./error";
 
 const RETRYABLE_TRANSIENT_OPS = new Set(["verify", "open", "read", "openDir", "list", "getDirUrl"]);
 
+export type RetryInfo = {
+  /** 即将进行的是第几次重试，从 1 开始 */
+  attempt: number;
+  maxRetries: number;
+  /** 服务端返回的 HTTP 状态码，网络错误等没有状态码 */
+  status?: number;
+  message: string;
+};
+
+export type RetryOptions = {
+  /** 每个操作遇到 transient 错误时的最多重试次数 */
+  maxRetries?: number;
+  onRetry?: (info: RetryInfo) => void;
+  /** 取消后不再重试，也不再发起新的操作；已发出的请求无法中断 */
+  signal?: AbortSignal;
+};
+
+const DEFAULT_MAX_RETRIES = 10;
+
+/** 用户守在页面上等结果的操作用这个上限：指数退避下约 14 秒，而默认次数要等 6 分钟以上 */
+export const MANUAL_MAX_RETRIES = 3;
+
+const retryDelay = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
 /**
  * 速率限制器
  * 控制并发操作数量，防止过多并发请求
@@ -15,7 +50,10 @@ export class RateLimiter {
 
   private maxConcurrent: number;
 
-  constructor(maxConcurrent = 5) {
+  constructor(
+    maxConcurrent = 5,
+    private readonly retry: RetryOptions = {}
+  ) {
     this.maxConcurrent = maxConcurrent;
   }
 
@@ -53,15 +91,22 @@ export class RateLimiter {
    * @returns 操作结果
    */
   private async executeWithRetry<T>(fn: () => Promise<T>, op: string): Promise<T> {
-    // 最多重试 10 次
-    for (let i = 0; i <= 10; i++) {
+    const { maxRetries = DEFAULT_MAX_RETRIES, onRetry, signal } = this.retry;
+    for (let i = 0; i <= maxRetries; i++) {
+      signal?.throwIfAborted();
       try {
         return await fn();
       } catch (error) {
-        if (this.shouldRetryTransient(op, error) && i < 10) {
+        if (this.shouldRetryTransient(op, error) && i < maxRetries) {
+          signal?.throwIfAborted();
+          onRetry?.({
+            attempt: i + 1,
+            maxRetries,
+            status: error instanceof FileSystemError ? error.status : undefined,
+            message: error instanceof Error ? error.message : String(error),
+          });
           // 遇到 transient 错误且未达到重试上限，采用指数退避策略延迟后继续重试
-          const delay = Math.min(2000 * Math.pow(2, i), 60000);
-          await new Promise((resolve) => setTimeout(resolve, delay));
+          await retryDelay(Math.min(2000 * Math.pow(2, i), 60000), signal);
           // 继续下一次循环重试
           continue;
         }

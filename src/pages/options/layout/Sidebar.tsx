@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useHoverMenu } from "../../components/ui/use-hover-menu";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { NavLink, useLocation, useMatch, useNavigate } from "react-router-dom";
 import {
   LifeBuoy,
   PanelLeftClose,
@@ -23,11 +23,13 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSub,
   DropdownMenuSubTrigger,
   DropdownMenuSubContent,
   DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip";
 import { useTheme, type Theme } from "../../components/theme-provider";
 import { DocumentationSite, EnableAgent } from "@App/app/const";
 import { localePath } from "@App/locales/locales";
@@ -128,6 +130,28 @@ export default function Sidebar() {
   );
 }
 
+/**
+ * 侧栏图标的名称提示，悬浮与键盘聚焦都会出现。
+ * 展开态（enabled=false）只是不弹出而不拆掉外层：否则切换收起状态会重建按钮，丢掉键盘焦点。
+ */
+function SidebarTooltip({
+  label,
+  enabled,
+  children,
+}: {
+  label: string;
+  enabled: boolean;
+  children: React.ReactElement;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Tooltip open={enabled && open} onOpenChange={setOpen}>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="right">{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 // ========== 导航项 ==========
 function SidebarItem({
   to,
@@ -140,26 +164,29 @@ function SidebarItem({
   label: string;
   collapsed: boolean;
 }) {
+  // TooltipTrigger 的 asChild 会把子元素的 className 当字符串拼接，NavLink 的函数式 className 会失效，故自行判断激活态
+  const isActive = useMatch({ path: to, end: to === "/" }) !== null;
   return (
-    <NavLink
-      to={to}
-      end={to === "/"}
-      data-tour={
-        to === "/" ? "nav-scripts" : to === "/tools" ? "nav-tools" : to === "/settings" ? "nav-settings" : undefined
-      }
-      className={({ isActive }) =>
-        `flex items-center gap-2.5 h-9 rounded-md text-sm transition-colors ${
+    <SidebarTooltip label={label} enabled={collapsed}>
+      <NavLink
+        to={to}
+        end={to === "/"}
+        aria-label={collapsed ? label : undefined}
+        data-tour={
+          to === "/" ? "nav-scripts" : to === "/tools" ? "nav-tools" : to === "/settings" ? "nav-settings" : undefined
+        }
+        className={`flex items-center gap-2.5 h-9 rounded-md text-sm transition-colors ${
           collapsed ? "justify-center px-0" : "px-3"
         } ${
           isActive
             ? "bg-sidebar-accent text-sidebar-primary font-medium"
             : "text-fg-secondary hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-        }`
-      }
-    >
-      <Icon className="w-[18px] h-[18px] shrink-0" />
-      {!collapsed && <span className="truncate">{label}</span>}
-    </NavLink>
+        }`}
+      >
+        <Icon className="w-[18px] h-[18px] shrink-0" />
+        {!collapsed && <span className="truncate">{label}</span>}
+      </NavLink>
+    </SidebarTooltip>
   );
 }
 
@@ -224,25 +251,30 @@ function AgentMenu({ collapsed }: { collapsed: boolean }) {
 
 // 折叠态下以 hover 浮层展示 AI Agent 子项
 function AgentMenuCollapsed({ isActive }: { isActive: boolean }) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
-  const { close, rootProps, hoverProps, contentProps } = useHoverMenu();
+  const { isOpen, close, rootProps, hoverProps, contentProps } = useHoverMenu();
 
   return (
     <DropdownMenu {...rootProps}>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          {...hoverProps}
-          className={`flex items-center justify-center h-9 w-full rounded-md transition-colors ${
-            isActive
-              ? "text-sidebar-primary"
-              : "text-fg-secondary hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-          }`}
-        >
-          <Bot className="w-[18px] h-[18px] shrink-0" />
-        </button>
-      </DropdownMenuTrigger>
+      <SidebarTooltip label={t("agent:title")} enabled={!isOpen}>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={t("agent:title")}
+            {...hoverProps}
+            className={`flex items-center justify-center h-9 w-full rounded-md transition-colors ${
+              isActive
+                ? "text-sidebar-primary"
+                : "text-fg-secondary hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+            }`}
+          >
+            <Bot className="w-[18px] h-[18px] shrink-0" />
+          </button>
+        </DropdownMenuTrigger>
+      </SidebarTooltip>
       <DropdownMenuContent side="right" align="start" className="w-44" {...contentProps}>
+        <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">{t("agent:title")}</DropdownMenuLabel>
         {agentNav.map((item) => (
           <DropdownMenuItem
             key={item.to}
@@ -264,7 +296,7 @@ function AgentMenuCollapsed({ isActive }: { isActive: boolean }) {
 function HelpMenu({ collapsed }: { collapsed: boolean }) {
   const { t } = useTranslation();
   const { start } = useOnboarding();
-  const { close, rootProps, hoverProps, contentProps } = useHoverMenu();
+  const { isOpen, close, rootProps, hoverProps, contentProps } = useHoverMenu();
 
   const openUrl = (url: string) => {
     close();
@@ -273,24 +305,30 @@ function HelpMenu({ collapsed }: { collapsed: boolean }) {
 
   return (
     <DropdownMenu {...rootProps}>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          {...hoverProps}
-          className={`flex items-center gap-2.5 h-9 rounded-md text-sm text-fg-secondary transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${
-            collapsed ? "justify-center px-0" : "px-3"
-          }`}
-        >
-          <LifeBuoy className="w-[18px] h-[18px] shrink-0" />
-          {!collapsed && (
-            <>
-              <span className="truncate flex-1 text-left">{t("helpcenter")}</span>
-              <ChevronRight className="w-4 h-4 shrink-0" />
-            </>
-          )}
-        </button>
-      </DropdownMenuTrigger>
+      <SidebarTooltip label={t("helpcenter")} enabled={collapsed && !isOpen}>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={collapsed ? t("helpcenter") : undefined}
+            {...hoverProps}
+            className={`flex items-center gap-2.5 h-9 rounded-md text-sm text-fg-secondary transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${
+              collapsed ? "justify-center px-0" : "px-3"
+            }`}
+          >
+            <LifeBuoy className="w-[18px] h-[18px] shrink-0" />
+            {!collapsed && (
+              <>
+                <span className="truncate flex-1 text-left">{t("helpcenter")}</span>
+                <ChevronRight className="w-4 h-4 shrink-0" />
+              </>
+            )}
+          </button>
+        </DropdownMenuTrigger>
+      </SidebarTooltip>
       <DropdownMenuContent side="right" align="end" className="w-48" {...contentProps}>
+        {collapsed && (
+          <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">{t("helpcenter")}</DropdownMenuLabel>
+        )}
         {/* 外部链接 */}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
@@ -366,16 +404,19 @@ function SidebarButton({
   testId?: string;
 }) {
   return (
-    <button
-      type="button"
-      data-testid={testId}
-      onClick={onClick}
-      className={`flex items-center gap-2.5 h-9 rounded-md text-sm text-fg-secondary transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${
-        collapsed ? "justify-center px-0" : "px-3"
-      }`}
-    >
-      <Icon className="w-[18px] h-[18px] shrink-0" />
-      {!collapsed && <span className="truncate">{label}</span>}
-    </button>
+    <SidebarTooltip label={label} enabled={collapsed}>
+      <button
+        type="button"
+        data-testid={testId}
+        aria-label={collapsed ? label : undefined}
+        onClick={onClick}
+        className={`flex items-center gap-2.5 h-9 rounded-md text-sm text-fg-secondary transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground ${
+          collapsed ? "justify-center px-0" : "px-3"
+        }`}
+      >
+        <Icon className="w-[18px] h-[18px] shrink-0" />
+        {!collapsed && <span className="truncate">{label}</span>}
+      </button>
+    </SidebarTooltip>
   );
 }

@@ -2,7 +2,7 @@ import type { Message } from "@Packages/message/types";
 import { getStorageName } from "@App/pkg/utils/utils";
 import type { EmitEventRequest } from "../service_worker/types";
 import ExecScript, { type ExecScriptOptions, type RunningScript } from "./exec_script";
-import type { GMInfoEnv, ScriptFunc, ValueSnapshot, ValueUpdateDataEncoded } from "./types";
+import type { GMInfoEnv, PageEnvInfo, ScriptFunc, ValueSnapshot, ValueUpdateDataEncoded } from "./types";
 import { addStyleSheet, isScriptletUnwrap, scheduleScriptExec } from "./utils";
 import type { TScriptInfo } from "@App/app/repo/scripts";
 import { SCRIPT_REGISTRAR } from "../service_worker/runtime.consts";
@@ -31,17 +31,15 @@ const localizeObject = isFFContent
 /** 创建可运行的脚本。脚本函数在哪个环境、如何执行，由登记的一方决定 */
 export type ScriptFactory = (scriptRes: TScriptInfo, options: Omit<ExecScriptOptions, "code">) => RunningScript;
 
-export const initEnvInfo: GMInfoEnv = {
+export const initEnvInfo: PageEnvInfo = {
   /** userAgentData - 从全局变量获取 */
   userAgentData: typeof UserAgentData === "object" ? UserAgentData : {},
-  /** sandboxMode - 预留字段，当前固定为 raw */
-  sandboxMode: "raw",
   /** isIncognito - 启动时询问 scripting.js（见 queryIncognito），未得到应答时由 updateEarlyScriptGMInfo 更正 */
   /** 使用者可透过 「 await navigator.storage.persisted() 」来判断，但ScriptCat不会主动执行此代码来判断 */
   isIncognito: false,
   /** userLanguage - 页面环境未到达前未知，由 updateEarlyScriptGMInfo 补上 */
   userLanguage: "",
-} satisfies GMInfoEnv;
+};
 
 // 脚本的数据不继承 Object.prototype：否则 GM_getValue("toString") 等读取没有的键时，会得到原型上的同名成员
 const detachStores = ({ value, resource, metadata }: TScriptInfo) => {
@@ -76,9 +74,13 @@ export class ScriptExecutor {
   execScriptMap: Map<string, RunningScript> = new Map();
   // 脚本登记与 pageLoad 名单的到达顺序不定，先到的一方在此等待
   private readonly registeredScripts = new Map<string, ScriptFactory>();
-  private readonly pendingScripts = new Map<string, { script: TScriptInfo; envInfo: GMInfoEnv }>();
+  private readonly pendingScripts = new Map<string, { script: TScriptInfo; envInfo: PageEnvInfo }>();
 
-  constructor(private readonly msg: Message) {}
+  /** @param sandboxMode 本执行器的脚本所在环境，见 GM_info.sandboxMode */
+  constructor(
+    private readonly msg: Message,
+    private readonly sandboxMode: GMInfoEnv["sandboxMode"]
+  ) {}
 
   emitEvent(data: EmitEventRequest) {
     // 转发给脚本
@@ -113,7 +115,7 @@ export class ScriptExecutor {
     this.execScriptMap.get(uuid)?.valueSnapshot(value);
   }
 
-  startScripts(scripts: TScriptInfo[], envInfo: GMInfoEnv) {
+  startScripts(scripts: TScriptInfo[], envInfo: PageEnvInfo) {
     // 监听脚本加载
     for (const script of scripts) {
       detachStores(script);
@@ -121,7 +123,7 @@ export class ScriptExecutor {
       // 名单每个文档只到达一次，此前执行的只有早期脚本
       const earlyExec = this.execScriptMap.get(script.uuid);
       if (earlyExec) {
-        earlyExec.updateEarlyScriptGMInfo(envInfo);
+        earlyExec.updateEarlyScriptGMInfo({ ...envInfo, sandboxMode: this.sandboxMode });
         continue;
       }
       if (isScriptletUnwrap(script.metadata)) {
@@ -140,7 +142,7 @@ export class ScriptExecutor {
   }
 
   // 开放脚本登记入口。同环境的其他脚本能看到入口，但没有密钥时调用无效
-  listenScripts(bridgeKey: string, envInfo: GMInfoEnv, notice: string) {
+  listenScripts(bridgeKey: string, envInfo: PageEnvInfo, notice: string) {
     const register = (key: string, flag: string, scriptFunc: ScriptFunc, earlyScriptInfo?: TScriptInfo) => {
       if (key !== bridgeKey) return;
       this.register(flag, runLocally(scriptFunc), envInfo, earlyScriptInfo);
@@ -149,7 +151,7 @@ export class ScriptExecutor {
   }
 
   /** 登记脚本。附带脚本信息的早期脚本立即执行，其余等 pageLoad 名单 */
-  register(flag: string, createScript: ScriptFactory, envInfo: GMInfoEnv, earlyScriptInfo?: TScriptInfo) {
+  register(flag: string, createScript: ScriptFactory, envInfo: PageEnvInfo, earlyScriptInfo?: TScriptInfo) {
     if (earlyScriptInfo) {
       this.execEarlyScript(createScript, earlyScriptInfo, envInfo);
       return;
@@ -163,7 +165,7 @@ export class ScriptExecutor {
     }
   }
 
-  private execEarlyScript(createScript: ScriptFactory, scriptInfo: TScriptInfo, envInfo: GMInfoEnv) {
+  private execEarlyScript(createScript: ScriptFactory, scriptInfo: TScriptInfo, envInfo: PageEnvInfo) {
     // 检查是否有 urlPattern，有则执行匹配再决定是否略过注入
     if (scriptInfo.scriptUrlPatterns) {
       // 以 REGEX 情况为例
@@ -186,14 +188,14 @@ export class ScriptExecutor {
     this.execScriptEntry(scriptInfo, createScript, envInfo);
   }
 
-  execScriptEntry(script: TScriptInfo, createScript: ScriptFactory, envInfo: GMInfoEnv) {
+  execScriptEntry(script: TScriptInfo, createScript: ScriptFactory, envInfo: PageEnvInfo) {
     const scriptLoadInfo = localizeObject(script);
     detachStores(scriptLoadInfo); // 复制得到的对象又有了原型
 
     const execScript = createScript(scriptLoadInfo, {
       envPrefix: "scripting",
       message: this.msg,
-      envInfo: localizeObject(envInfo),
+      envInfo: localizeObject({ ...envInfo, sandboxMode: this.sandboxMode }),
     });
     this.execScriptMap.set(scriptLoadInfo.uuid, execScript);
     applyRequireCss(scriptLoadInfo);

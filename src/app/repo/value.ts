@@ -104,6 +104,16 @@ function redistribute(shards: readonly Shard[], count: number): Shard[] {
   return result;
 }
 
+/** key 是否存放着该储存空间的值，供页面订阅变更。改动分片内的值不一定改变头记录，所以分片的 key 也算 */
+export function isValueStorageKey(storageName: string, key: string): boolean {
+  if (key === valueKey(storageName)) return true;
+  if (!key.startsWith(SHARD_PREFIX)) return false;
+  // storageName 可以含冒号，按 shardKey 的格式还原后再比较
+  const [layout, index] = key.slice(SHARD_PREFIX.length).split(":", 2);
+  const [shards, generation] = layout.split(".").map(Number);
+  return key === shardKey(storageName, { shards, generation }, Number(index));
+}
+
 /** 某个 storageName 的一份只读快照。未分片时只有一片 */
 export class ValueRecord {
   constructor(

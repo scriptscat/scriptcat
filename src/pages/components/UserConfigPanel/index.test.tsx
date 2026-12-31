@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
-import { render, cleanup, screen, fireEvent } from "@testing-library/react";
+import { act, render, cleanup, screen, fireEvent } from "@testing-library/react";
 import { t } from "@App/locales/locales";
 import { initTestLanguage } from "@Tests/initTestLanguage";
 
@@ -21,6 +21,8 @@ vi.mock("@App/pages/components/ui/toast", () => ({
 }));
 
 import UserConfigPanel, { resolveConfigType } from "./index";
+import { notify } from "@App/pages/components/ui/toast";
+import { R_UNDEFINED } from "@App/pkg/utils/message_value";
 
 const base = { title: "", description: "", index: 0 };
 
@@ -90,11 +92,71 @@ describe("UserConfigPanel 用户配置面板（对齐设计稿）", () => {
     expect(setScriptValues).not.toHaveBeenCalled();
   });
 
-  it("保存写入当前分组的值并关闭", () => {
+  const save = () => act(async () => fireEvent.click(screen.getByText(t("save"), { selector: "button" })));
+  const openTab = (name: string) => fireEvent.mouseDown(screen.getByRole("tab", { name: new RegExp(name) }));
+  const editApiUrl = (value: string) =>
+    fireEvent.change(screen.getByDisplayValue("https://api.example.com"), { target: { value } });
+
+  it("保存写入当前分组的值并关闭", async () => {
     const onOpenChange = renderPanel();
-    fireEvent.click(screen.getByText(t("save"), { selector: "button" }));
+    await save();
     expect(setScriptValues).toHaveBeenCalledTimes(1);
     expect(setScriptValues.mock.calls[0][0]).toMatchObject({ uuid: "u1", isReplace: false });
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("在一个分组修改后切到另一个分组再保存，两个分组的修改都写入", async () => {
+    renderPanel();
+    editApiUrl("https://new.example.com");
+    openTab("通知");
+    fireEvent.click(screen.getByRole("switch"));
+    await save();
+    expect(setScriptValues).toHaveBeenCalledTimes(1);
+    expect(setScriptValues.mock.calls[0][0].keyValuePairs).toEqual(
+      expect.arrayContaining([
+        ["基本设置.apiUrl", [0, "https://new.example.com"]],
+        ["通知.enabled", [0, true]],
+      ])
+    );
+  });
+
+  it("标出有修改的分组与数量，改回原值后消失", () => {
+    renderPanel();
+    expect(screen.queryByText(t("editor:config_changed_groups", { count: 1 }))).toBeNull();
+    editApiUrl("https://new.example.com");
+    expect(screen.getByText(t("editor:config_changed_groups", { count: 1 }))).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /基本设置/ })).toHaveAccessibleName(
+      `基本设置 ${t("settings:unsaved_changes")}`
+    );
+    fireEvent.change(screen.getByDisplayValue("https://new.example.com"), {
+      target: { value: "https://api.example.com" },
+    });
+    expect(screen.queryByText(t("editor:config_changed_groups", { count: 1 }))).toBeNull();
+  });
+
+  it("写入失败时保留弹窗与内容并提示原因，不提示成功", async () => {
+    setScriptValues.mockRejectedValueOnce("script not found");
+    const onOpenChange = renderPanel();
+    editApiUrl("https://new.example.com");
+    await save();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue("https://new.example.com")).toBeInTheDocument();
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(notify.error).toHaveBeenCalledWith(`${t("editor:save_failed")}: script not found`);
+  });
+
+  it("清空数字项后保存会移除已存的值，而不是悄悄保留旧值", async () => {
+    render(
+      <UserConfigPanel
+        open
+        onOpenChange={vi.fn()}
+        script={script}
+        userConfig={{ 限制: { max: { title: "上限", type: "number" } } } as never}
+        values={{ "限制.max": 5 }}
+      />
+    );
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "" } });
+    await save();
+    expect(setScriptValues.mock.calls[0][0].keyValuePairs).toEqual([["限制.max", R_UNDEFINED]]);
   });
 });

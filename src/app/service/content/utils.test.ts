@@ -643,6 +643,26 @@ describe("utils", () => {
       expect(exec).toHaveBeenCalledTimes(1);
     });
 
+    it("document-body 在 body 一出现就执行且只执行一次，不必等到 DOMContentLoaded", async () => {
+      const { body } = document;
+      const exec = vi.fn();
+      body.remove();
+      try {
+        scheduleScriptExec({ "run-at": ["document-body"] }, exec);
+        document.head.appendChild(document.createElement("meta")).remove();
+        await Promise.resolve();
+        expect(exec).not.toHaveBeenCalled();
+
+        document.documentElement.appendChild(body);
+        await vi.waitFor(() => expect(exec).toHaveBeenCalledTimes(1), { timeout: 100, interval: 5 });
+
+        document.dispatchEvent(new Event("DOMContentLoaded"));
+        expect(exec).toHaveBeenCalledTimes(1);
+      } finally {
+        if (!document.body) document.documentElement.appendChild(body);
+      }
+    });
+
     it("document-end 等到 DOMContentLoaded 才执行", () => {
       const exec = vi.fn();
       withReadyState("loading", () => scheduleScriptExec({ "run-at": ["document-end"] }, exec));

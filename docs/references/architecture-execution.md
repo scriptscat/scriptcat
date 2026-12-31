@@ -2,7 +2,8 @@
 
 ## Script Execution
 
-There are three execution paths; all share one **compilation** step.
+There are three execution paths. All share the compilation wrapper below, except page scripts with `@unwrap`, which
+`compileScriptletCode()` emits without the `with` scope.
 
 ### Compilation — the `with(){}` sandbox wrapper
 
@@ -59,7 +60,8 @@ context in its own world, through [`exec_script.ts`](../../src/app/service/conte
 `@run-at` is enforced on this side by
 `scheduleScriptExec` ([`utils.ts`](../../src/app/service/content/utils.ts)) rather than by the browser's `runAt`: a
 registered script only registers itself with the runtime after the browser's `runAt`, so the scheduler lets it through
-at once, while a delivered script has no browser registration and relies on the scheduler alone. `@unwrap` scripts are
+at once. The exceptions are `document-body`, which has no browser equivalent and is registered at `document_start`, and
+delivered scripts, which have no browser registration; both rely on the scheduler. `@unwrap` scripts are
 registered in `MAIN`, run directly as registered source and get no GM context.
 
 ### Path B — Background scripts → Offscreen → Sandbox

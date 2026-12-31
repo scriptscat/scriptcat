@@ -27,6 +27,7 @@
   "allow_action": "İzin Ver",
   "deny_action": "Reddet",
   "ignore_action": "Yoksay",
+  "ignore_action_countdown": "Yoksay ({{second}} sn sonra otomatik)",
   "cancel_action": "İptal",
   "loading_confirm": "Yetkilendirme isteği yükleniyor…",
   "cookie_warning_title": "Yüksek derecede hassas izin",

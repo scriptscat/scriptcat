@@ -9,6 +9,11 @@ import { SCRIPT_STATUS_DISABLE, type ScriptDAO } from "@App/app/repo/scripts";
 import { stackAsyncTask } from "@App/pkg/utils/async_queue";
 import { md5OfText } from "@App/pkg/utils/crypto";
 import FileSystemFactory from "@Packages/filesystem/factory";
+import type { RetryOptions } from "@Packages/filesystem/limiter";
+import { MockMessage } from "@Packages/message/mock_message";
+import { Server } from "@Packages/message/server";
+import EventEmitter from "eventemitter3";
+import { SynchronizeClient } from "./client";
 import { AgentModelRepo } from "@App/app/repo/agent_model";
 import ChromeStorage from "@App/pkg/config/chrome_storage";
 import { createMockOPFS } from "@App/app/repo/test-helpers";
@@ -127,6 +132,89 @@ describe("SynchronizeService", () => {
     } finally {
       factorySpy.mockRestore();
     }
+  });
+
+  describe("手动云端备份的进度与取消", () => {
+    const setup = (cloudFs: FileSystem) => {
+      const service = new SynchronizeService(
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { scriptCodeDAO: {} } as any
+      );
+      vi.spyOn(service, "backup").mockResolvedValue(undefined);
+      let retry!: RetryOptions;
+      let ready!: () => void;
+      const created = new Promise<void>((resolve) => (ready = resolve));
+      const factorySpy = vi.spyOn(FileSystemFactory, "create").mockImplementation(async (_type, _params, opts) => {
+        retry = opts!;
+        ready();
+        return cloudFs;
+      });
+      const message = new MockMessage(new EventEmitter<string, any>());
+      new Server("serviceWorker", message)
+        .group("synchronize")
+        .on("backupToCloud", service.backupToCloud.bind(service) as any);
+      return { client: new SynchronizeClient(message), created, factorySpy, getRetry: () => retry };
+    };
+
+    it("最多重试 3 次，并把重试与上传进度回传给页面", async () => {
+      const dir = createFs();
+      let finishOpen!: (fs: FileSystem) => void;
+      const cloudFs = createFs({ openDir: vi.fn(() => new Promise<FileSystem>((r) => (finishOpen = r))) });
+      const { client, created, factorySpy, getRetry } = setup(cloudFs);
+      try {
+        const onProgress = vi.fn();
+        const backup = client.backupToCloud("webdav", { url: "https://dav" }, { onProgress });
+        await created;
+        expect(getRetry().maxRetries).toBe(3);
+        getRetry().onRetry!({ attempt: 1, maxRetries: 3, status: 500, message: "err" });
+        await vi.waitFor(() => expect(cloudFs.openDir).toHaveBeenCalled());
+        finishOpen(dir);
+        await backup;
+
+        expect(onProgress.mock.calls.map(([p]) => p)).toEqual([
+          { stage: "retrying", attempt: 1, maxRetries: 3, status: 500, message: "err" },
+          { stage: "uploading" },
+        ]);
+      } finally {
+        factorySpy.mockRestore();
+      }
+    });
+
+    it("取消后页面立即得到取消结果，后台不再上传", async () => {
+      const dir = createFs();
+      let finishOpen!: (fs: FileSystem) => void;
+      const cloudFs = createFs({ openDir: vi.fn(() => new Promise<FileSystem>((r) => (finishOpen = r))) });
+      const { client, factorySpy, getRetry } = setup(cloudFs);
+      try {
+        const controller = new AbortController();
+        const backup = client.backupToCloud("webdav", {}, { signal: controller.signal });
+        await vi.waitFor(() => expect(cloudFs.openDir).toHaveBeenCalled());
+        controller.abort();
+        await expect(backup).rejects.toMatchObject({ name: "AbortError" });
+        expect(getRetry().signal!.aborted).toBe(true);
+
+        finishOpen(dir);
+        await flushMicrotasks();
+        expect(dir.create).not.toHaveBeenCalled();
+      } finally {
+        factorySpy.mockRestore();
+      }
+    });
+
+    it("备份失败时把原因回传给页面", async () => {
+      const { client, factorySpy } = setup(createFs({ openDir: vi.fn().mockRejectedValue(new Error("quota")) }));
+      try {
+        await expect(client.backupToCloud("webdav", {})).rejects.toThrow("quota");
+      } finally {
+        factorySpy.mockRestore();
+      }
+    });
   });
 
   it("设置备份往返默认模型与摘要模型选择", async () => {

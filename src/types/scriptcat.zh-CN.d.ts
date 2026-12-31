@@ -56,8 +56,8 @@ declare const GM_info: {
    * 在脚本启动时取值；尚未获知时为空字符串（例如早期脚本同步读取时）。
    */
   userLanguage: string;
-  /** 沙箱模式（ScriptCat 始终使用 `"raw"`）。 */
-  sandboxMode: "raw";
+  /** 注入到 content 时为 `"dom"`，其他情况为 `"raw"`。 */
+  sandboxMode: "raw" | "dom";
   userAgentData: {
     brands?: { brand: string; version: string }[];
     mobile?: boolean;

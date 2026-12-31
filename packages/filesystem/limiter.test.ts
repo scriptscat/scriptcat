@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileSystemError } from "./error";
 import type FileSystem from "./filesystem";
 import type { FileInfo, FileReader, FileWriter } from "./filesystem";
-import LimiterFileSystem from "./limiter";
+import LimiterFileSystem, { RateLimiter } from "./limiter";
 
 function createFs(): FileSystem {
   return {
@@ -261,5 +261,59 @@ describe("LimiterFileSystem", () => {
 
     await expect(promise).resolves.toBe("content");
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  describe("指定重试策略", () => {
+    const unavailable = () =>
+      new FileSystemError({ provider: "webdav", message: "Internal Server Error", status: 500, retryable: true });
+
+    it("达到指定的重试次数后立即报错，并逐次通知进度", async () => {
+      vi.useFakeTimers();
+      const fs = createFs();
+      vi.mocked(fs.verify).mockImplementation(async () => {
+        throw unavailable();
+      });
+      const onRetry = vi.fn();
+      const promise = new LimiterFileSystem(fs, new RateLimiter(5, { maxRetries: 3, onRetry })).verify();
+      const rejected = expect(promise).rejects.toMatchObject({ status: 500 });
+      await vi.advanceTimersByTimeAsync(2000 + 4000 + 8000);
+      await rejected;
+
+      expect(fs.verify).toHaveBeenCalledTimes(4);
+      expect(onRetry.mock.calls.map(([info]) => info)).toEqual(
+        [1, 2, 3].map((attempt) => ({ attempt, maxRetries: 3, status: 500, message: "Internal Server Error" }))
+      );
+    });
+
+    it("未指定时仍最多重试 10 次", async () => {
+      vi.useFakeTimers();
+      const fs = createFs();
+      vi.mocked(fs.verify).mockImplementation(async () => {
+        throw unavailable();
+      });
+      const rejected = expect(new LimiterFileSystem(fs).verify()).rejects.toMatchObject({ status: 500 });
+      await vi.advanceTimersByTimeAsync(400_000);
+      await rejected;
+      expect(fs.verify).toHaveBeenCalledTimes(11);
+    });
+
+    it("等待重试期间取消时立即结束，不再发起请求", async () => {
+      vi.useFakeTimers();
+      const fs = createFs();
+      vi.mocked(fs.verify).mockImplementation(async () => {
+        throw unavailable();
+      });
+      const controller = new AbortController();
+      const limiter = new LimiterFileSystem(fs, new RateLimiter(5, { maxRetries: 3, signal: controller.signal }));
+      const rejected = expect(limiter.verify()).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(100);
+      controller.abort();
+      await rejected;
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fs.verify).toHaveBeenCalledTimes(1);
+      await expect(limiter.create("/a.zip")).rejects.toMatchObject({ name: "AbortError" });
+      expect(fs.create).not.toHaveBeenCalled();
+    });
   });
 });

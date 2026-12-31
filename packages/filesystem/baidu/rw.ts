@@ -27,6 +27,9 @@ export class BaiduFileReader implements FileReader {
       throw createBaiduFileSystemError({ errno: -9, errmsg: "file not found" });
     }
     const resp = await fetch(`${data.list[0].dlink}&access_token=${this.fs.accessToken}`);
+    if (!resp.ok) {
+      throw await this.fs.createResponseError(resp);
+    }
     switch (type) {
       case "string":
         return await resp.text();

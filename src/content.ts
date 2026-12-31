@@ -41,6 +41,7 @@ if (isExternalWhitelisted(window.location.hostname)) starter.start();
 const server = new Server("content", msg);
 serveScriptCode(server, starter);
 listenPageScripts(starter, UserBridgeKey, NoticeName);
-const scriptExecutor = new ScriptExecutor(msg);
+// 与页面共享 DOM，但即使通过 unsafeWindow 也无法访问页面的 JS 对象
+const scriptExecutor = new ScriptExecutor(msg, "dom");
 serveScripts(server, scriptExecutor);
 scriptExecutor.listenScripts(UserBridgeKey, envInfo, NoticeName);

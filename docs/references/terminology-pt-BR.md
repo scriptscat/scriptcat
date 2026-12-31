@@ -15,16 +15,6 @@ Fontes de uso revisadas: `src/locales/pt-BR/*.json`, `docs/architecture.md`.
 7. Preserve nomes técnicos e de produto reconhecíveis, como `ScriptCat`, `ESLint`, `VSCode`, `Cookie`, `GM API`, `OPFS`, `MCP`, `SKILL.md`, `SkillScript` e `Storage API`.
 8. As chaves citadas abaixo registram usos atuais ou pontos conhecidos de revisão. As mesmas regras devem ser aplicadas a novas strings com o mesmo significado.
 
-## Categorias
-
-| Categoria | Uso |
-| --- | --- |
-| **A. Termos de produto e recursos** | Nomes que identificam recursos, entidades e tipos de script do ScriptCat. |
-| **B. Ações e estados da interface** | Formas preferidas para botões, menus, rótulos e mensagens de estado. |
-| **C. Termos dependentes de contexto** | Palavras cuja tradução depende da função ou da superfície da interface. |
-| **D. Termos técnicos a preservar** | Termos e identificadores que devem manter o significado técnico. |
-| **E. Pontos de revisão** | Inconsistências que exigem revisão específica, não substituição automática. |
-
 ## A. Termos de produto e recursos
 
 | Conceito | Forma preferida | Exemplos de chaves | Observações |
@@ -43,7 +33,7 @@ Fontes de uso revisadas: `src/locales/pt-BR/*.json`, `docs/architecture.md`.
 | Mercado / galeria de scripts | `Mercado de scripts` / `Galeria de scripts` | `script_list_title`, `script_gallery` | Preserve o nome usado pelo destino; não unifique áreas diferentes sem verificar. |
 | Entidade Skill | `Skill` | `skills_add`, `skill_install`, `import_skill` | Use `Skill` para o pacote/objeto associado a `SKILL.md`. `habilidade` pode ser usada apenas em prosa genérica. |
 | Agente de IA | `Agente de IA` | `title`, `settings_title` no namespace `agent` | Use de forma consistente; `Agent` pode permanecer apenas em identificadores ou nomes já definidos pelo produto. |
-| Serviço de modelos | `Serviço de modelos` | `provider`, `provider_title` | Prefira plural quando a tela gerencia vários modelos/provedores. |
+| Serviço de modelo | `Serviço de modelo` | `provider`, `provider_title` | Rótulo atual da página de modelos. |
 
 ## B. Ações e estados da interface
 
@@ -77,7 +67,7 @@ Fontes de uso revisadas: `src/locales/pt-BR/*.json`, `docs/architecture.md`.
 | Armazenamento | `Armazenamento`, `Espaço de armazenamento`, `Storage API` | Diferencie dados armazenados, espaço concedido e nome técnico da API. | `script_storage`, `script_operation_description`, `storage_api` |
 | Painel / console | `painel` / `console` | `painel` para controles da interface; `console` para saída das ferramentas de desenvolvedor. | `background_script_description`, `build_success_message` |
 | Permissão / autorização | `Permissão`, `Permitir`, `Autorizar`, `Autorização` | `Permissão` é a capacidade; `Permitir`/`Negar` são decisões; `Autorização` é o acesso concedido e sua duração. | `permission`, `request_permission`, `auth_duration` |
-| Correspondência / exclusão | `Regra de correspondência (@match)` / `Regra de exclusão (@exclude)` | Mantenha os identificadores técnicos visíveis e evite frases como `exclusão desta exclusão`. | `website_match`, `website_exclude`, `add_match`, `add_exclude` |
+| Correspondência / exclusão | `Correspondência de site (@match)` / `Exclusão de site (@exclude)` | Mantenha os identificadores técnicos visíveis e evite frases como `exclusão desta exclusão`. | `website_match`, `website_exclude`, `add_match`, `add_exclude` |
 | Entre origens / CORS | `entre origens`, `CORS` | Use a terminologia web padrão; não use o calque `origem cruzada`. | `script_accessing_cross_origin_resource`, `permission_cors` |
 | Tempo / horário | `Horário`, `Data e hora`, `Tempo de execução` | `Horário` para um instante; `Data e hora` para timestamp; `Tempo de execução` para duração/runtime. | `time`, `run_at`, `runtime` |
 | Indicador do ícone | `Indicador`, `Contador`, `Não exibir` | Verifique se o badge mostra contagem, estado ou nada. | `extension_icon_badge`, `badge_type_none` |
@@ -139,28 +129,3 @@ Os itens abaixo descrevem riscos observados ou decisões que exigem contexto. N�
 | `Em tempo real` para logs | `Ao vivo` |
 | Caixa de frase | Capitalizar todas as palavras |
 | `@require`, `@resource`, `@match`, `@exclude`, `@grant`, `@connect`, `@antifeature` | Traduzir ou alterar os identificadores |
-
-## Checklist para IA e colaboradores
-
-Ao adicionar ou editar textos em `pt-BR`:
-
-1. Confirme que o locale de destino é `pt-BR` e leia este documento e `docs/translation.md`.
-2. Compare a string com `en-US` e `zh-CN`; se houver divergência, verifique o comportamento da interface antes de escolher uma versão.
-3. Preserve as diferenças entre os tipos de script e reutilize os termos de produto definidos aqui.
-4. Diferencie ação, objeto e estado, especialmente em `Assinar`/`Assinatura` e mensagens `*_reset`/`*_saved`.
-5. Use caixa de frase e português brasileiro natural; evite calques como `puxar dados`, `origem cruzada` e `menu de clique com o botão direito`.
-6. Preserve placeholders, tags, interpolação, URLs, nomes técnicos e identificadores de metadata.
-7. Não localize uma URL sem confirmar que o destino existe.
-8. Verifique concordância de gênero e número em textos com contadores.
-9. Teste strings divididas e textos longos na interface real.
-10. Antes da entrega, procure no conteúdo editado por:
-    - `Scriptcat`
-    - `Inscrição`
-    - `Habilidade` em rótulos da entidade Skill
-    - `Fonte` usado como procedência
-    - `lista negra`
-    - `origem cruzada`
-    - `Ao Vivo`
-    - `Toque` em controles de desktop
-    - capitalização excessiva
-    - identificadores ou URLs alterados

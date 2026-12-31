@@ -3,12 +3,14 @@ import { renderHook, act, waitFor } from "@testing-library/react";
 import { t } from "@App/locales/locales";
 import { initTestLanguage } from "@Tests/initTestLanguage";
 import type {
+  TBatchUpdateCheckSummary,
   TBatchUpdateRecord,
   TBatchUpdateRecordObject,
   TBatchUpdateResult,
   TCheckScriptUpdateResult,
   TOpenUpdatePageResult,
 } from "@App/app/service/service_worker/types";
+import type { TCheckUpdateFailure } from "@App/app/service/service_worker/script";
 import type * as Utils from "@App/pkg/utils/utils";
 
 // useBatchUpdate 通过消息总线订阅检查状态、拉取记录并发起动作；这里整体打桩，
@@ -29,6 +31,7 @@ const h = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
   toastError: vi.fn(),
+  toastInfo: vi.fn(),
   openInCurrentTab: vi.fn(() => Promise.resolve()),
 }));
 
@@ -58,7 +61,7 @@ vi.mock("@App/pages/components/ui/toast", () => ({
   notify: {
     success: h.toastSuccess,
     error: h.toastError,
-    info: vi.fn(),
+    info: h.toastInfo,
     warning: h.toastWarning,
     loading: vi.fn(),
     promise: vi.fn(),
@@ -95,13 +98,18 @@ function mkRecord(uuid: string, newVersion = "1.1.0", sites: string[] = []): TBa
 }
 
 /** 发起一次检查：emit 检查中状态 → 设置新记录 → emit 完成状态 */
-async function runCheck(records: TBatchUpdateRecord[]) {
+async function runCheck(
+  records: TBatchUpdateRecord[],
+  summary: TBatchUpdateCheckSummary = { total: records.length, failures: [] }
+) {
   act(() => h.handlers.onScriptUpdateCheck({ status: 1 }));
-  h.record = { checktime: 200, list: records };
+  h.record = { checktime: 200, list: records, summary };
   await act(async () => {
     h.handlers.onScriptUpdateCheck({ status: 0, checktime: 200 });
   });
 }
+
+const networkFailure: TCheckUpdateFailure = { kind: "network", message: "Failed to fetch" };
 
 beforeAll(() => initTestLanguage("zh-CN"));
 
@@ -131,10 +139,57 @@ describe("批量更新 Hook useBatchUpdate 检查完成反馈", () => {
     await act(async () => {});
 
     act(() => result.current.onCheckNow());
-    await runCheck([]);
+    await runCheck([], { total: 3, failures: [] });
 
     expect(h.toastSuccess).toHaveBeenCalledTimes(1);
     expect(h.toastSuccess.mock.calls[0][0]).toBe(t("install:updatepage.toast_uptodate"));
+  });
+
+  it("没有可检查的脚本时提示没有检查任何脚本，而不是「均为最新」", async () => {
+    const { result } = renderHook(() => useBatchUpdate());
+    await act(async () => {});
+
+    act(() => result.current.onCheckNow());
+    await runCheck([], { total: 0, failures: [] });
+
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(h.toastInfo).toHaveBeenCalledWith(t("install:updatepage.empty_none_title"));
+  });
+
+  it("检查全部失败时提示失败数量，而不是「均为最新」", async () => {
+    const { result } = renderHook(() => useBatchUpdate());
+    await act(async () => {});
+
+    act(() => result.current.onCheckNow());
+    await runCheck([], { total: 2, failures: [networkFailure, networkFailure] });
+
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(h.toastError).toHaveBeenCalledWith(t("install:updatepage.check_failed_count", { count: 2 }));
+    expect(result.current.checkSummary).toEqual({ total: 2, failures: [networkFailure, networkFailure] });
+  });
+
+  it("检查中途出错、没有产生新结果时不声称均为最新", async () => {
+    h.record = { checktime: 100, list: [], summary: { total: 3, failures: [] } };
+    let reply!: (res: TCheckScriptUpdateResult) => void;
+    h.requestCheckScriptUpdate.mockReturnValueOnce(new Promise((resolve) => (reply = resolve)));
+    const { result } = renderHook(() => useBatchUpdate());
+    await act(async () => {});
+
+    // 后台先广播「检查结束」，之后回执才到：记录仍是上一次的
+    act(() => result.current.onCheckNow());
+    await act(async () => h.handlers.onScriptUpdateCheck({ status: 0, checktime: 100 }));
+    await act(async () => reply({ ok: false, err: "boom" }));
+
+    expect(h.toastSuccess).not.toHaveBeenCalled();
+    expect(h.toastError).toHaveBeenCalledWith(t("install:updatepage.check_failed"));
+  });
+
+  it("后台没有检查记录时汇总为空，不当作已检查", async () => {
+    h.getBatchUpdateRecordLite.mockResolvedValueOnce({ chunk: "", ended: true });
+    const { result } = renderHook(() => useBatchUpdate());
+    await act(async () => {});
+
+    expect(result.current.checkSummary).toBeNull();
   });
 
   it("非用户发起的后台检查完成时不弹 toast", async () => {

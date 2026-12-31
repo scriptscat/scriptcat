@@ -7,7 +7,7 @@ import { hostValueConverter } from "./host_values";
 import type { HostMethods, PageMethods } from "./page/page_contract";
 import { PageScript, type ScriptPage } from "./page_script";
 import { ScriptExecutor, type ScriptFactory } from "./script_executor";
-import type { GMInfoEnv } from "./types";
+import type { PageEnvInfo } from "./types";
 import type { ScriptRegistrar } from "./page_launcher";
 
 /**
@@ -29,10 +29,10 @@ export class PageHost implements ScriptPage {
   constructor(
     bridgeKey: string,
     msg: Message,
-    initEnvInfo: GMInfoEnv,
+    initEnvInfo: PageEnvInfo,
     onReady: (registrar: ScriptRegistrar) => boolean
   ) {
-    this.executor = new ScriptExecutor(msg);
+    this.executor = new ScriptExecutor(msg, "raw");
     const methods: HostMethods = {
       ready: () => {
         this.isReady ||= onReady({
