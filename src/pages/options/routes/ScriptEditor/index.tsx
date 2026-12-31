@@ -653,7 +653,7 @@ export default function ScriptEditor() {
           {editorArea}
         </MobileEditor>
       ) : (
-        <div className="relative flex h-full min-h-0 overflow-hidden overscroll-none">
+        <div className="relative flex h-full min-h-0 overflow-hidden">
           <ScriptListPanel
             scripts={scriptList}
             activeUuid={state.activeUuid}
