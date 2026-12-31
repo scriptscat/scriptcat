@@ -89,6 +89,7 @@ const installFakeBrowser = () => {
 };
 
 const SCRIPT = "https://example.com/demo.user.js";
+const PAGE = "https://example.com/links";
 const INSTALL_PAGE = `chrome-extension://${chrome.runtime.id}/src/install.html`;
 const IN_PLACE = `${INSTALL_PAGE}?url=${SCRIPT}`;
 const TM_PAGE = `https://www.tampermonkey.net/script_installation.php#url=${SCRIPT}`;
@@ -108,6 +109,7 @@ describe("listenScriptInstallNavigation —— 抢到原标签页就地显示安
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     browser.restore();
   });
 
@@ -187,6 +189,27 @@ describe("listenScriptInstallNavigation —— 抢到原标签页就地显示安
       expect(open).toHaveBeenCalledWith(SCRIPT, 1);
     });
 
+    it.each([
+      ["安装页还没提交", () => browser.redirect(1, SCRIPT, IN_PLACE, true)],
+      ["脚本的加载被中断、标签页先回到原网页", () => browser.commit(1, PAGE)],
+    ])("%s，就被其他扩展的页面换走（Violentmonkey）时，同样补开", async (_, interrupt) => {
+      browser.navigate(1, SCRIPT);
+      interrupt();
+      browser.commit(1, VM_PAGE);
+      await flush();
+      expect(open).toHaveBeenCalledExactlyOnceWith(SCRIPT, 1);
+    });
+
+    it("脚本的加载被中断后，过了很久才打开其他扩展的页面时，不补开", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      browser.navigate(1, SCRIPT);
+      browser.commit(1, PAGE);
+      vi.setSystemTime(Date.now() + 61_000);
+      browser.commit(1, VM_PAGE);
+      await flush();
+      expect(open).not.toHaveBeenCalled();
+    });
+
     it("就地打开的安装页之后去了普通网页（安装后退回、转到安装完成页）时，不补开", async () => {
       browser.navigate(1, SCRIPT);
       browser.redirect(1, SCRIPT, IN_PLACE, true);
@@ -227,6 +250,25 @@ describe("listenScriptInstallNavigation —— 抢到原标签页就地显示安
       expect(open).toHaveBeenCalledWith(SCRIPT, 1);
       expect(browser.calls.goBack).toEqual([]);
       expect(browser.calls.remove).toEqual([]);
+    });
+
+    // 服务器先跳转过一次时，Chrome 不再派发之后被其他扩展重定向的事件，只看得到标签页最终停在中间页
+    it("服务器跳转到脚本后才被重定向到中间页（Tampermonkey）时，在新标签页打开安装页且不动原标签页", async () => {
+      const jump = "https://example.com/download/1";
+      browser.navigate(1, jump);
+      browser.redirect(1, jump, SCRIPT, true);
+      browser.commit(1, TM_PAGE);
+      await flush();
+      expect(open).toHaveBeenCalledExactlyOnceWith(SCRIPT, 1);
+      expect(browser.calls.goBack).toEqual([]);
+      expect(browser.calls.remove).toEqual([]);
+    });
+
+    it("停在的中间页不是为这个脚本打开的时，不打开安装页", async () => {
+      browser.navigate(1, SCRIPT);
+      browser.commit(1, "https://www.tampermonkey.net/script_installation.php#url=https://example.com/other.user.js");
+      await flush();
+      expect(open).not.toHaveBeenCalled();
     });
 
     it("被重定向去的中间页已由这次导航打开过安装页，中间页入口据此跳过，避免同一个脚本开两次", () => {
