@@ -53,7 +53,7 @@ export function Layout() {
     <>
       <div className="flex h-dvh bg-background text-foreground">
         <Sidebar />
-        <main className="flex-1 min-w-0 overflow-auto scrollbar-custom">
+        <main className="flex-1 min-w-0 overflow-auto overscroll-x-none scrollbar-custom">
           <Outlet />
         </main>
       </div>
