@@ -108,8 +108,11 @@ Current exact set: `git grep -nE 'class [A-Za-z0-9_]*(DAO|Repo)' -- src/app/repo
 everything the script has stored. `ValueDAO` therefore splits large stores:
 
 - **Layout.** Small stores stay in one record, `value:<storageName>`. Larger ones keep only a header there (metadata,
-  shard count, total weight and key count) and put the values in `valueShard:<shards>:<index>:<storageName>`, chosen by a
-  hash of the key. The hash and key format are persisted: never change them without a migration.
+  shard count, total weight and key count) and put the values in `valueShard:<shards>[.<generation>]:<index>:<storageName>`,
+  chosen by a hash of the key. The hash and key format are persisted: never change them without a migration.
+- **Generation.** Leaving a sharded layout advances a generation number (cycling through 0–3; 0 is not written), also kept
+  when the store merges back into one record. The two Service Workers have no common lock, so one may re-shard back to a
+  shard count while the other is deleting that count's old shards; the generation keeps their keys apart.
 - **Shard count** is a power of two up to 64, derived from the store's *weight* (key and value length plus a constant per
   key, because many tiny keys are slow to write even when they are few bytes). It grows as data grows and shrinks only
   when a quarter or less of the shards are needed, so edits near a boundary do not keep re-sharding.
@@ -126,11 +129,11 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
   who already have one stored. Reads still fill in missing defaults, for scripts installed before this and for deleted
   keys, but never store them.
 - **Two Service Workers.** Regular and incognito windows each run one against the same storage. Writing with a cached,
-  outdated shard count would point the header at deleted shards and lose the rest of the data, so `ValueDAO.open`
-  checks the stored count before a write and old shards are removed after a delay. A missing or unsharded record is
+  outdated layout would point the header at deleted shards and lose the rest of the data, so `ValueDAO.open`
+  checks the stored layout before a write and old shards are removed after a delay. A missing or unsharded record is
   re-read instead, because writing it replaces everything. Re-reading replaces the cached values that
   `IncognitoValueSync` compares against, so `open` reports the old and new values through `onRefreshed`. This narrows
-  the race but is not a lock: when the shard count is unchanged, the write starts from cached shards, so it can restore
+  the race but is not a lock: when the layout is unchanged, the write starts from cached shards, so it can restore
   old values of other keys in the same shard; a write that stalls between that check and its `set` can still overwrite
   the other worker's changes, and if it stalls past the cleanup delay it can leave the header pointing at removed
   shards.

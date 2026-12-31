@@ -1,7 +1,7 @@
 import LoggerCore from "@App/app/logger/core";
 import Logger from "@App/app/logger/logger";
 import { type ConfigGroup, type Script, ScriptDAO, type ValueStore } from "@App/app/repo/scripts";
-import { ValueDAO, ValueRecord } from "@App/app/repo/value";
+import { type ShardLayout, ValueDAO, ValueRecord } from "@App/app/repo/value";
 import { TrashScriptDAO } from "@App/app/repo/trash_script";
 import type { IGetSender, Group } from "@Packages/message/server";
 import { type RuntimeService } from "./runtime";
@@ -27,7 +27,7 @@ export type TSetValuesParams = {
 // 缓存最近用到的 storageName 数量：够覆盖当前页面与后台脚本的反复读写，又不会让所有脚本的值常驻内存
 const VALUE_CACHE_LIMIT = 32;
 
-// 存储与另一个 SW 共用时，重排后延后清理旧分片：对方可能刚核对完片数，正要按旧布局写入
+// 存储与另一个 SW 共用时，重排后延后清理旧分片：对方可能刚核对完布局，正要按旧布局写入
 const SHARED_SHARD_CLEANUP_DELAY = 5_000;
 
 type PendingWrite = {
@@ -203,14 +203,14 @@ export class ValueService {
   }
 
   // 清理失败只会留下不再读取的旧分片，不影响已完成的写入
-  private async cleanupShards(storageName: string, shards: number) {
+  private async cleanupShards(storageName: string, layout: ShardLayout) {
     try {
       if (await this.valueDAO.sharedWithPeer()) {
         await new Promise((resolve) => setTimeout(resolve, SHARED_SHARD_CLEANUP_DELAY));
       }
-      await this.enqueue(storageName, () => this.valueDAO.dropShards(storageName, shards));
+      await this.enqueue(storageName, () => this.valueDAO.dropShards(storageName, layout));
     } catch (e) {
-      this.logger.error("cleanup stale value shards failed", { storageName, shards }, Logger.E(e));
+      this.logger.error("cleanup stale value shards failed", { storageName, ...layout }, Logger.E(e));
     }
   }
 

@@ -137,7 +137,8 @@ describe("ValueDAO", () => {
       expect(await read()).toEqual(Object.fromEntries(Object.entries(data).slice(800)));
 
       await remove(800, 999);
-      expect(await stored()).toEqual({ [HEAD]: makeValue({ key_999: data.key_999 }) });
+      expect(await stored()).toEqual({ [HEAD]: { ...makeValue({ key_999: data.key_999 }), generation: 2 } });
+      expect(await new ValueDAO().get(NAME)).toEqual(makeValue({ key_999: data.key_999 }));
     });
 
     it("缩容时只提交头记录和新布局的分片", async () => {
@@ -153,7 +154,7 @@ describe("ValueDAO", () => {
       );
       expect(set).toHaveBeenCalledTimes(1);
       expect(Object.keys(set.mock.calls[0][0]).sort()).toEqual(
-        [HEAD, ...[0, 1, 2, 3].map((index) => `valueShard:4:${index}:${NAME}`)].sort()
+        [HEAD, ...[0, 1, 2, 3].map((index) => `valueShard:4.1:${index}:${NAME}`)].sort()
       );
     });
 
@@ -175,16 +176,71 @@ describe("ValueDAO", () => {
       const more = Object.fromEntries(Object.entries(makeData(1000, 1000)).slice(300));
       const stale = await dao.commit(NAME, (await dao.open(NAME))!, new Map(Object.entries(more)));
 
-      expect(stale).toBe(8);
+      expect(stale).toEqual({ shards: 8 });
       expect(await shardKeys()).toHaveLength(8 + 32);
       expect(await read()).toEqual({ ...data, ...more });
 
-      await dao.dropShards(NAME, 32);
+      await dao.dropShards(NAME, (await dao.open(NAME))!.layout);
       expect(await read()).toEqual({ ...data, ...more });
-      await dao.dropShards(NAME, 8);
+      await dao.dropShards(NAME, stale!);
       expect(await shardKeys()).toHaveLength(32);
       expect(await read()).toEqual({ ...data, ...more });
     });
+  });
+
+  it("另一方重排回相同片数后，带着旧缓存的一方写入时改用新布局，不丢失数据", async () => {
+    const data = makeData(300, 1000);
+    await write(data);
+    dao.sharedWithPeer = async () => true;
+    const peer = new ValueDAO();
+    await peer.save(NAME, makeValue({ ...data, key_0: "peer" }));
+    expect(await shardCount()).toBe(8);
+
+    await write({ mine: 1 });
+    expect(await read()).toEqual({ ...data, key_0: "peer", mine: 1 });
+  });
+
+  it("反复重排后删除，不残留任何分片", async () => {
+    for (let i = 0; i < 6; i++) {
+      const stale = (await dao.open(NAME)) ?? new ValueRecord(makeValue({}), [{}]);
+      const changes = i % 2 ? Object.keys(makeData(1000, 1000)).map((key) => [key, undefined] as const) : [];
+      // 不清理旧分片，模拟每次都在清理前中断
+      await dao.commit(NAME, stale, new Map(i % 2 ? changes : Object.entries(makeData(1000, 1000))));
+    }
+    expect((await shardKeys()).length).toBeGreaterThan(32);
+    await dao.delete(NAME);
+    expect(await stored()).toEqual({});
+  });
+
+  // 普通窗口与隐身窗口的 SW 没有共用的锁，核对头记录与删除之间另一方可能又重排过
+  it.each([
+    ["直接缩回", false],
+    ["先合并成整条再扩容", true],
+  ])("核对头记录之后另一方重排回相同片数（%s），清理不会删掉它的分片", async (_name, merge) => {
+    const data = makeData(300, 1000);
+    const more = Object.fromEntries(Object.entries(makeData(1000, 1000)).slice(300));
+    const cleared = (values: object) => Object.fromEntries(Object.keys(values).map((key) => [key, undefined]));
+    await write(data);
+    const stale = (await dao.commit(NAME, (await dao.open(NAME))!, new Map(Object.entries(more))))!;
+
+    const peer = new ValueDAO();
+    const peerWrite = async (changes: Record<string, unknown>) =>
+      peer.commit(NAME, (await peer.open(NAME))!, new Map(Object.entries(changes)));
+    const get = chrome.storage.local.get.bind(chrome.storage.local) as (...args: any[]) => any;
+    vi.spyOn(chrome.storage.local, "get").mockImplementationOnce(((key: string, callback: (r: unknown) => void) =>
+      get(key, async (result: unknown) => {
+        if (merge) {
+          await peerWrite(cleared({ ...data, ...more }));
+          await peerWrite(data);
+        } else {
+          await peerWrite(cleared(more));
+        }
+        callback(result);
+      })) as any);
+    await dao.dropShards(NAME, stale);
+
+    expect(await shardCount()).toBe(8);
+    expect(await read()).toEqual(data);
   });
 
   it("删除后不残留任何分片，包括中断留下的旧分片", async () => {
@@ -198,7 +254,7 @@ describe("ValueDAO", () => {
   it("整体保存会替换原有内容并清掉旧分片", async () => {
     await dao.save(NAME, makeValue(makeData(1000, 1000)));
     await dao.save(NAME, makeValue({ a: 1 }));
-    expect(await stored()).toEqual({ [HEAD]: makeValue({ a: 1 }) });
+    expect(await stored()).toEqual({ [HEAD]: { ...makeValue({ a: 1 }), generation: 1 } });
     expect(await dao.get(NAME)).toEqual(makeValue({ a: 1 }));
   });
 
