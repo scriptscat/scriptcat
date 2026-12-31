@@ -14,6 +14,7 @@ describe("matchScriptInstallUrl 判断页面导航是否为脚本安装链接", 
   it.each([
     "https://greasyfork.org/scripts/1-a/code/a.user.js",
     "http://127.0.0.1:8080/demo.user.js",
+    "https://e.com/100%25%E8%A7%A3.user.js",
     "https://e.com/bg.user.bg.js",
     "https://e.com/sub.user.sub.js",
     "https://e.com/UPPER.USER.JS",
