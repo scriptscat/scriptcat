@@ -82,6 +82,7 @@ export interface Script {
 export interface ScriptCode {
   uuid: string;
   code: string; // 脚本执行代码
+  watchId?: string; // 仅本地文件监听安装写入，普通安装会替换整条记录
 }
 
 export interface ScriptSite {
@@ -176,7 +177,7 @@ export class ScriptDAO extends Repo<Script> {
     if (!script || !code) {
       return undefined;
     }
-    return Object.assign(script, code);
+    return { ...script, code: code.code };
   }
 
   public findByNameAndNamespace(name: string, namespace: string) {
@@ -287,6 +288,20 @@ export class ScriptCodeDAO extends Repo<ScriptCode> {
 
   findByUUID(uuid: string) {
     return this.get(uuid);
+  }
+
+  watchForReplacement(uuid: string, watchId: string, onReplacement: () => void): () => void {
+    const key = this.joinKey(uuid);
+    const listener = (changes: Record<string, chrome.storage.StorageChange>) => {
+      const change = changes[key];
+      const before = change?.oldValue as ScriptCode | undefined;
+      const after = change?.newValue as ScriptCode | undefined;
+      if (before?.watchId === watchId && after && after.watchId !== watchId) {
+        onReplacement();
+      }
+    };
+    chrome.storage.local.onChanged.addListener(listener);
+    return () => chrome.storage.local.onChanged.removeListener(listener);
   }
 
   public save(val: ScriptCode) {

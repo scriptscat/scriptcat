@@ -103,10 +103,12 @@ export type TScriptInstallParam = {
   upsertBy?: InstallSource; // 安装/更新来源（用于标识脚本来源渠道）
   createtime?: number; // 导入时指定的创建时间（时间戳，毫秒）
   updatetime?: number; // 导入时指定的最后更新时间（时间戳，毫秒）
+  watch?: { id: string; start: boolean };
   overwriteSelfMetadata?: boolean; // 备份导入时用备份中的自定义元数据覆盖本地配置
 };
 
 export type TScriptInstallReturn = {
+  watchSuperseded?: true;
   update: boolean; // 是否为更新操作（true 表示更新，false 表示新增）
   updatetime: number | undefined; // 实际生效的更新时间（时间戳，毫秒）
 };
@@ -125,6 +127,7 @@ export class ScriptService {
   subscribeDAO: SubscribeDAO = new SubscribeDAO();
   pendingUpdateCodeDAO: PendingUpdateCodeDAO = new PendingUpdateCodeDAO();
   private readonly scriptUpdateCheck;
+  private readonly installsInProgress = new Map<string, Promise<TScriptInstallReturn>>();
   private normalizeScriptSortTask: Promise<void> | null = null;
 
   constructor(
@@ -326,8 +329,33 @@ export class ScriptService {
     param: TScriptInstallParam,
     options?: { skipUpdateCacheReconcile?: boolean }
   ): Promise<TScriptInstallReturn> {
+    const { uuid } = param.script;
+    // 校验监听来源和写入必须与同一 UUID 的普通安装串行，避免晚到的监听写入覆盖新代码。
+    const previous = this.installsInProgress.get(uuid);
+    const pending = previous
+      ? previous.then(
+          () => this.writeInstall(param, options),
+          () => this.writeInstall(param, options)
+        )
+      : this.writeInstall(param, options);
+    this.installsInProgress.set(uuid, pending);
+    try {
+      return await pending;
+    } finally {
+      if (this.installsInProgress.get(uuid) === pending) this.installsInProgress.delete(uuid);
+    }
+  }
+
+  private async writeInstall(
+    param: TScriptInstallParam,
+    options?: { skipUpdateCacheReconcile?: boolean }
+  ): Promise<TScriptInstallReturn> {
     param.upsertBy = param.upsertBy || "user";
-    const { script, upsertBy, createtime, updatetime } = param;
+    const { script, upsertBy, createtime, updatetime, watch } = param;
+    if (watch && !watch.start && (await this.scriptCodeDAO.get(script.uuid))?.watchId !== watch.id) {
+      return { update: false, updatetime: undefined, watchSuperseded: true };
+    }
+    const codeRecord = { uuid: script.uuid, code: param.code, ...(watch && { watchId: watch.id }) };
     // 删 storage cache
     const compiledResourceUpdatePromise = this.compiledResourceDAO.delete(script.uuid);
     const logger = this.logger.with({
@@ -397,10 +425,7 @@ export class ScriptService {
     }
     return (async () => {
       if (trashedBeforeInstall) {
-        await this.scriptCodeDAO.save({
-          uuid: script.uuid,
-          code: param.code,
-        });
+        await this.scriptCodeDAO.save(codeRecord);
         try {
           await this.scriptDAO.save(script);
         } catch (error) {
@@ -416,10 +441,7 @@ export class ScriptService {
         }
       } else {
         await this.scriptDAO.save(script);
-        await this.scriptCodeDAO.save({
-          uuid: script.uuid,
-          code: param.code,
-        });
+        await this.scriptCodeDAO.save(codeRecord);
       }
       logger.info("install success");
 

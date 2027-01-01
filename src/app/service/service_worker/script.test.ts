@@ -90,6 +90,48 @@ const saveTrashWithCode = (dao: TrashScriptDAO, overrides: Partial<TrashScript>,
 
 const resetActiveScriptData = () => chrome.storage.local.clear();
 
+describe("local watch install ordering", () => {
+  it.each(["user", "system"] as const)("keeps a completed %s reinstall over a stale watch write", async (upsertBy) => {
+    const { service, codeDAO, scriptDAO } = buildService();
+    const script = makeScript({ uuid: randomUUID(), metadata: { version: ["1.0.0"] } });
+    const watch = { id: "first", start: true };
+    const ownUpdate = { ...watch, start: false };
+    await service.installScript({ script, code: "local", watch });
+    await service.installScript({ script, code: "own", watch: ownUpdate });
+    const other = makeScript({ uuid: randomUUID() });
+    await service.installScript({ script: other, code: "unrelated", upsertBy });
+    await service.installScript({ script, code: "still watching", watch: ownUpdate });
+    expect((await codeDAO.get(script.uuid))?.code).toBe("still watching");
+
+    const externalScript = { ...script, name: "external installer" };
+    const external = service.installScript({ script: externalScript, code: "external", upsertBy });
+    const queued = service.installScript({ script, code: "stale", watch: ownUpdate });
+    await Promise.all([external, queued]);
+    expect((await codeDAO.get(script.uuid))?.code).toBe("external");
+    expect((await scriptDAO.get(script.uuid))?.name).toBe("external installer");
+    expect((await codeDAO.get(other.uuid))?.code).toBe("unrelated");
+
+    await service.installScript({ script, code: "rewatched", watch: { id: "second", start: true } });
+    await service.installScript({ script, code: "old session", watch: ownUpdate });
+    await service.installScript({ script, code: "new session", watch: { id: "second", start: false } });
+    expect((await codeDAO.get(script.uuid))?.code).toBe("new session");
+  });
+
+  it("keeps the watcher after a failed install but revokes it after an identical successful reinstall", async () => {
+    const { service, codeDAO, scriptDAO } = buildService();
+    const script = makeScript({ uuid: randomUUID() });
+    await service.installScript({ script, code: "identical", watch: { id: "watch-session", start: true } });
+    vi.spyOn(scriptDAO, "save").mockRejectedValueOnce(new Error("metadata write failed"));
+    await expect(service.installScript({ script, code: "failed" })).rejects.toThrow("metadata write failed");
+    await service.installScript({ script, code: "own edit", watch: { id: "watch-session", start: false } });
+    expect((await codeDAO.get(script.uuid))?.code).toBe("own edit");
+
+    await service.installScript({ script, code: "own edit" });
+    await service.installScript({ script, code: "late edit", watch: { id: "watch-session", start: false } });
+    expect((await codeDAO.get(script.uuid))?.code).toBe("own edit");
+  });
+});
+
 describe("ScriptService.purgeScripts —— 彻底删除", () => {
   beforeEach(async () => {
     await resetActiveScriptData();

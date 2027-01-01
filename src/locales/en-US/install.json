@@ -62,6 +62,7 @@
   "background_script": "Background Script",
   "scheduled_script": "Scheduled Script",
   "watching_chip": "Watching",
+  "watch_superseded": "This script was changed elsewhere. File watching stopped to protect the installed copy.",
   "watching_title": "Watching file changes",
   "watching_file_desc": "Saving {{file}} will reinstall and sync the script automatically",
   "watching_last_sync": "Last synced {{time}}",

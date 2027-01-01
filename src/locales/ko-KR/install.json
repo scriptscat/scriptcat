@@ -62,6 +62,7 @@
   "background_script": "백그라운드 스크립트",
   "scheduled_script": "예약 스크립트",
   "watching_chip": "감시 중",
+  "watch_superseded": "다른 곳에서 이 스크립트가 변경되었습니다. 설치된 사본을 보호하기 위해 파일 감시를 중지했습니다.",
   "watching_title": "파일 변경 감시 중",
   "watching_file_desc": "{{file}} 파일을 저장하면 스크립트가 자동으로 재설치되고 동기화됩니다",
   "watching_last_sync": "마지막 동기화 {{time}}",

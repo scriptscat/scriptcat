@@ -62,6 +62,7 @@
   "background_script": "后台脚本",
   "scheduled_script": "定时脚本",
   "watching_chip": "监听中",
+  "watch_superseded": "此脚本已在其他地方更改。为避免覆盖已安装的脚本，已停止监听文件。",
   "watching_title": "正在监听文件变化",
   "watching_file_desc": "保存 {{file}} 会自动重新安装并同步脚本",
   "watching_last_sync": "最后更新 {{time}}",

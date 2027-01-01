@@ -62,6 +62,7 @@
   "background_script": "背景腳本",
   "scheduled_script": "定時腳本",
   "watching_chip": "監聽中",
+  "watch_superseded": "此腳本已在其他地方變更。為避免覆蓋已安裝的腳本，已停止監聽檔案。",
   "watching_title": "正在監聽檔案變化",
   "watching_file_desc": "儲存 {{file}} 會自動重新安裝並同步腳本",
   "watching_last_sync": "最後更新 {{time}}",

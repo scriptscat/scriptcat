@@ -62,6 +62,7 @@
   "background_script": "バックグラウンドスクリプト",
   "scheduled_script": "スケジュールスクリプト",
   "watching_chip": "監視中",
+  "watch_superseded": "このスクリプトは別の場所で変更されました。インストール済みのスクリプトを保護するため、ファイルの監視を停止しました。",
   "watching_title": "ファイルの変更を監視中",
   "watching_file_desc": "{{file}} を保存すると、自動的に再インストールしてスクリプトを同期します",
   "watching_last_sync": "最終同期 {{time}}",

@@ -1,9 +1,9 @@
-import { describe, it, expect, vi, beforeAll, afterEach, type Mock } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, type Mock } from "vitest";
 import { renderHook, waitFor, act } from "@testing-library/react";
 import { initTestLanguage } from "@Tests/initTestLanguage";
 import type { ScriptInfo } from "@App/pkg/utils/scriptInstall";
 import type { Script } from "@App/app/repo/scripts";
-import { SCRIPT_STATUS_ENABLE } from "@App/app/repo/scripts";
+import { ScriptCodeDAO, SCRIPT_STATUS_ENABLE } from "@App/app/repo/scripts";
 
 vi.mock("@App/pages/store/features/script", () => ({
   scriptClient: { getInstallInfo: vi.fn(), install: vi.fn(), setCheckUpdateUrl: vi.fn() },
@@ -32,9 +32,9 @@ vi.mock("@App/pkg/utils/filehandle-db", () => ({
   loadHandle: vi.fn(),
   saveHandle: vi.fn(async () => {}),
 }));
+const stopObserver = vi.hoisted(() => vi.fn());
 vi.mock("@App/pkg/utils/file-tracker", () => ({
-  startFileTrack: vi.fn(),
-  unmountFileTrack: vi.fn(async () => {}),
+  startFileTrack: vi.fn(() => stopObserver),
 }));
 vi.mock("@App/app/repo/tempStorage", () => ({
   TempStorageDAO: class {
@@ -70,7 +70,7 @@ import {
 import { getTempCode } from "@App/pkg/utils/scriptInstall";
 import { prepareScriptByCode, prepareSubscribeByCode, fetchScriptBody, parseMetadata } from "@App/pkg/utils/script";
 import { loadHandle } from "@App/pkg/utils/filehandle-db";
-import { startFileTrack, unmountFileTrack } from "@App/pkg/utils/file-tracker";
+import { startFileTrack } from "@App/pkg/utils/file-tracker";
 import { notify } from "@App/pages/components/ui/toast";
 import { assembleInstallView, useInstallData } from "./useInstallData";
 
@@ -119,6 +119,10 @@ const setupReady = async () => {
 };
 
 beforeAll(() => initTestLanguage("zh-CN"));
+
+beforeEach(() => {
+  vi.spyOn(ScriptCodeDAO.prototype, "watchForReplacement").mockReturnValue(() => {});
+});
 
 afterEach(async () => {
   if (vi.isFakeTimers()) {
@@ -751,7 +755,7 @@ describe("useInstallData 数据流编排", () => {
     expect(result.current.localFile).toBe(true);
   });
 
-  it("本地文件切换监听:开启调用 startFileTrack,关闭调用 unmountFileTrack", async () => {
+  it("本地文件切换监听:开启调用 startFileTrack,关闭解除监听", async () => {
     window.history.replaceState({}, "", "/install.html?file=fid1");
     const metadata = { name: ["本地脚本"], version: ["1.0.0"] };
     (loadHandle as Mock).mockResolvedValue({
@@ -772,7 +776,50 @@ describe("useInstallData 数据流编排", () => {
 
     await act(async () => result.current.toggleWatch());
     expect(result.current.watching).toBe(false);
-    expect(unmountFileTrack as Mock).toHaveBeenCalled();
+    expect(stopObserver).toHaveBeenCalled();
+  });
+
+  it("stops on a replacement, ignores a pending preparation, and rearms from disk", async () => {
+    window.history.replaceState({}, "", "/install.html?file=fid1");
+    const metadata = { name: ["watched script"], version: ["1.0.0"] };
+    const script = { ...makeAction(metadata), uuid: "installed-uuid" };
+    let localCode = "initial code";
+    vi.mocked(loadHandle).mockResolvedValue({
+      name: "watch.user.js",
+      getFile: async () => new File([localCode], "watch.user.js"),
+    } as FileSystemFileHandle);
+    vi.mocked(parseMetadata).mockReturnValue(metadata);
+    vi.mocked(prepareScriptByCode).mockResolvedValue({ script });
+    vi.mocked(scriptClient.install).mockResolvedValue({ update: true, updatetime: undefined });
+
+    const result = await renderReady();
+    await act(async () => result.current.toggleWatch());
+    expect(result.current.watching).toBe(true);
+    const [uuid, firstWatchId, onReplacement] = vi.mocked(ScriptCodeDAO.prototype.watchForReplacement).mock.calls[0];
+    expect(uuid).toBe(script.uuid);
+
+    let finishPreparation!: (prepared: { script: Script }) => void;
+    const pending = new Promise<{ script: Script }>((resolve) => (finishPreparation = resolve));
+    vi.mocked(prepareScriptByCode).mockReturnValueOnce(pending);
+    await act(async () => vi.mocked(startFileTrack).mock.calls[0][1]("already queued"));
+    await act(async () => onReplacement());
+    await act(async () => finishPreparation({ script }));
+    expect(result.current.watching).toBe(false);
+    expect(result.current.watchSuperseded).toBe(true);
+    expect(stopObserver).toHaveBeenCalledTimes(1);
+    expect(scriptClient.install).toHaveBeenCalledTimes(1);
+
+    localCode = "on disk after replacement";
+    await act(async () => result.current.toggleWatch());
+    expect(result.current.watching).toBe(true);
+    expect(result.current.watchSuperseded).toBe(false);
+    const [, secondWatchId] = vi.mocked(ScriptCodeDAO.prototype.watchForReplacement).mock.calls[1];
+    expect(secondWatchId).not.toBe(firstWatchId);
+    expect(scriptClient.install).toHaveBeenLastCalledWith({
+      script,
+      code: localCode,
+      watch: { id: secondWatchId, start: true },
+    });
   });
 
   it("本地文件变更解析失败时,重试不应把无效代码与旧脚本动作配对", async () => {
@@ -790,7 +837,7 @@ describe("useInstallData 数据流编排", () => {
     const result = await renderReady();
     await act(async () => result.current.toggleWatch());
 
-    const setCode = (startFileTrack as Mock).mock.calls[0][1].setCode as (code: string) => void;
+    const setCode = vi.mocked(startFileTrack).mock.calls[0][1];
     (prepareScriptByCode as Mock).mockRejectedValueOnce(new Error("脚本语法错误"));
     await act(async () => setCode("// invalid code"));
     expect(result.current.outcome).toMatchObject({ phase: "failed", message: "脚本语法错误" });

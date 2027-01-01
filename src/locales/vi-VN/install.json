@@ -62,6 +62,7 @@
   "background_script": "Script nền",
   "scheduled_script": "Script hẹn giờ",
   "watching_chip": "Đang theo dõi",
+  "watch_superseded": "Đoạn mã này đã được thay đổi ở nơi khác. Đã ngừng theo dõi tệp để bảo vệ bản đã cài đặt.",
   "watching_title": "Đang theo dõi thay đổi tệp",
   "watching_file_desc": "Lưu {{file}} sẽ tự động cài đặt lại và đồng bộ script",
   "watching_last_sync": "Đồng bộ lần cuối {{time}}",

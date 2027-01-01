@@ -62,6 +62,7 @@
   "background_script": "Script in background",
   "scheduled_script": "Script pianificato",
   "watching_chip": "In monitoraggio",
+  "watch_superseded": "Questo script è stato modificato altrove. Il monitoraggio del file è stato interrotto per proteggere la copia installata.",
   "watching_title": "Monitoraggio delle modifiche al file",
   "watching_file_desc": "Salvando {{file}} lo script verrà reinstallato e sincronizzato automaticamente",
   "watching_last_sync": "Ultima sincronizzazione {{time}}",
