@@ -216,10 +216,16 @@ export class BgGMXhr {
   };
 
   callback(result: BgGMXhrCallbackResult) {
+    const { finalUrl } = this.resultParams;
+    const { responseURL } = result;
+    // webRequest 事件可能晚于响应送达（Firefox 中响应很快或命中缓存时），此时记录的是空值或重定向前一跳的，以响应自身的为准。
+    // responseURL 不含 fragment；manual 时脚本要读取的是重定向响应，只有 webRequest 能提供
+    const isOutdated =
+      this.details.redirect !== "manual" && !!responseURL && finalUrl.replace(/#.*$/s, "") !== responseURL;
     const data = {
       ...result,
-      finalUrl: this.resultParams.finalUrl,
-      responseHeaders: this.resultParams.responseHeaders || result.responseHeaders || "",
+      finalUrl: isOutdated ? responseURL : finalUrl,
+      responseHeaders: (!isOutdated && this.resultParams.responseHeaders) || result.responseHeaders || "",
     };
     const eventType = result.eventType;
     const msg: TMessageCommAction = {
@@ -288,6 +294,7 @@ export class BgGMXhr {
       this.abort = baseXHR.abort.bind(baseXHR);
 
       const url = details.url;
+      const requestUrl = gmXhrRequestLinker.requestUrl(url, this.markerID);
       if (details.overrideMimeType) {
         baseXHR.overrideMimeType(details.overrideMimeType);
       }
@@ -338,6 +345,8 @@ export class BgGMXhr {
             }
           }
 
+          const errorMsg = (err as Error)?.message || err || "Unknown Error";
+
           const result: BgGMXhrCallbackResult = {
             /*
           
@@ -370,7 +379,8 @@ export class BgGMXhr {
             responseHeaders: responseHeaders,
             responseURL: xhr.responseURL,
             // How to get the error message in native XHR ?
-            error: eventType !== "error" ? undefined : (err as Error)?.message || err || "Unknown Error",
+            // 浏览器的错误信息可能含有实际请求的 URL，换回脚本传入的
+            error: eventType !== "error" ? undefined : `${errorMsg}`.replaceAll(requestUrl, () => url),
           } satisfies BgGMXhrCallbackResult;
 
           if (isProgressEvt) {
@@ -391,13 +401,7 @@ export class BgGMXhr {
         baseXHR.onloadend = callback;
       }
 
-      baseXHR.open(
-        details.method ?? "GET",
-        gmXhrRequestLinker.requestUrl(url, this.markerID),
-        true,
-        details.user,
-        details.password
-      );
+      baseXHR.open(details.method ?? "GET", requestUrl, true, details.user, details.password);
 
       if (details.responseType === "blob" || details.responseType === "document") {
         const err = new Error(

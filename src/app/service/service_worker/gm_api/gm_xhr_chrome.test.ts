@@ -36,7 +36,11 @@ describe("Chrome 后台以 fetch 发出的 GM_xmlhttpRequest", () => {
 
     // 浏览器交给 fetch 的是 opaqueredirect：没有 headers 与 body
     const opaque = new Response(null);
-    Object.defineProperties(opaque, { type: { value: "opaqueredirect" }, status: { value: 0 } });
+    Object.defineProperties(opaque, {
+      type: { value: "opaqueredirect" },
+      status: { value: 0 },
+      url: { value: "https://api.test/a" },
+    });
     sent.resolve(opaque);
 
     expect(await loadedHeaders(sent)).toBe("Location:/dest");

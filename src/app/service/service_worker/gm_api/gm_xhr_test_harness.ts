@@ -21,7 +21,7 @@ const EVENTS = [
 export const createGmXhrHarness = () => {
   const handlers = new Map<string, (details: Details) => void>();
   const rules = new Map<number, Rule>();
-  let fetches: { url: string; headers: Headers; resolve: (response: Response) => void }[];
+  let fetches: { url: string; headers: Headers; resolve: (response: Response | Promise<Response>) => void }[];
   const original = { chrome: globalThis.chrome, fetch: globalThis.fetch };
   let gmApi: GMApi;
   let origin: string;
