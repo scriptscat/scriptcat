@@ -128,6 +128,12 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
   stored value yet. Later writes and deletes treat them like any other value, so a changed default does not reach users
   who already have one stored. Reads still fill in missing defaults, for scripts installed before this and for deleted
   keys, but never store them.
+- **Delivery to pages.** `GM_getValue` is synchronous, so `pageLoad` sends all values up front, but only to scripts
+  whose grants let them read or watch values (`canReadValues`). An `@early-start` script runs before `pageLoad`, so its
+  values are compiled into its registered code and `RuntimeService` updates the registration after each write, for every
+  such script sharing the storage name. Chrome redistributes all registered code on each update, so writes that arrive
+  while an update is running share the next one. There is no debounce: pages opened before the update lands start with
+  old values. The update replaces only the code, keeping blacklist rules added at registration.
 - **Two Service Workers.** Regular and incognito windows each run one against the same storage. Writing with a cached,
   outdated layout would point the header at deleted shards and lose the rest of the data, so `ValueDAO.open`
   checks the stored layout before a write and old shards are removed after a delay. A missing or unsharded record is

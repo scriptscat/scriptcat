@@ -620,7 +620,7 @@ describe.concurrent("RuntimeService - getPageScriptMatchingResultByUrl 脚本匹
       const { runtime, mockScriptDAO } = createRuntimeTestContext();
 
       const script = createMockScript({
-        metadata: { match: ["https://www.example.com/*"] },
+        metadata: { match: ["https://www.example.com/*"], grant: ["GM_getValue"] },
         status: SCRIPT_STATUS_ENABLE,
         createtime: 1000,
         updatetime: 2000,
@@ -836,7 +836,11 @@ const _createRuntimeContext = () => {
     },
   } as ServiceWorkerMessageSend;
   const mockMQ = { group: vi.fn().mockReturnValue(mockGroup) } as unknown as IMessageQueue;
-  const mockScriptDAO = { all: vi.fn().mockResolvedValue([]), gets: vi.fn().mockResolvedValue([]) };
+  const mockScriptDAO = {
+    all: vi.fn().mockResolvedValue([]),
+    gets: vi.fn().mockResolvedValue([]),
+    find: vi.fn().mockResolvedValue([]),
+  };
   const runtime = new RuntimeService(
     mockSystemConfig as unknown as SystemConfig,
     mockGroup as unknown as Group,
@@ -1213,7 +1217,9 @@ describe("getScriptsForTab 附加边界场景", () => {
   });
 
   it("某个脚本的值读取失败时只跳过它，同页的其他脚本照常加载", async () => {
-    const { runtime, script, scriptRes, compiledResource, ...mocks } = createFullContext();
+    const { runtime, script, scriptRes, compiledResource, ...mocks } = createFullContext({
+      metadata: { match: ["https://www.example.com/*"], grant: ["GM_getValue"] },
+    });
     const broken = _createMockScript({ ...script, uuid: "broken-uuid", name: "broken" });
     await runtime.applyScriptMatchInfo(_createScriptRunResource(broken));
     await runtime.applyScriptMatchInfo(scriptRes);
@@ -1234,6 +1240,28 @@ describe("getScriptsForTab 附加边界场景", () => {
     const loaded = [...result!.injectScriptList, ...result!.contentScriptList];
     expect(loaded.map(({ uuid, value }) => ({ uuid, value }))).toEqual([{ uuid: script.uuid, value: { k: 1 } }]);
     expect(result!.scriptmenus.map(({ uuid }) => uuid)).toEqual([script.uuid]);
+  });
+
+  it.each([
+    ["GM_getValue", { grant: ["GM_getValue"] }, true],
+    ["GM.listValues", { grant: ["GM.listValues"] }, true],
+    ["GM_addValueChangeListener", { grant: ["GM_addValueChangeListener"] }, true],
+    ["只能写值", { grant: ["GM_setValue", "GM_deleteValue"] }, false],
+    ["@grant none", { grant: ["none"] }, false],
+    ["没有 @grant", {}, false],
+  ])("只为能读到值的脚本取值下发：%s", async (_name, metadata: SCMetadata, needsValue) => {
+    const { runtime, scriptRes, mockValueService } = createFullContext({
+      metadata: { match: ["https://www.example.com/*"], ...metadata },
+    });
+    await runtime.applyScriptMatchInfo(scriptRes);
+    mockValueService.getScriptValue.mockResolvedValue({ k: 1 });
+
+    const result = await runtime.getScriptsForTab({ url: pageUrl, tabId: undefined, frameId: undefined });
+
+    expect([...result!.injectScriptList, ...result!.contentScriptList].map(({ value }) => value)).toEqual([
+      needsValue ? { k: 1 } : {},
+    ]);
+    expect(mockValueService.getScriptValue).toHaveBeenCalledTimes(needsValue ? 1 : 0);
   });
 
   it("匹配结果中的脚本被 DAO 返回为 DISABLE 状态时，shouldSkipPageLoadScript 过滤后返回 null", async () => {
@@ -1821,45 +1849,231 @@ describe("restoreJSCodeFromCompiledResource 还原代码时的生效 metadata", 
   });
 });
 
-describe("pushValueUpdate 判断是否需要为 early-start 脚本重新编译", () => {
-  // early-start 会把 GM 值编进预注入代码，值变了必须重编；
-  // 该脚本的 early-start 可能来自用户覆写，不能只看脚本自带 metadata。
-  it("selfMetadata 覆写为 early-start 的脚本，值更新后应重新编译注册", async () => {
-    const { runtime } = _createRuntimeContext();
-    const script = _createMockScript({
-      metadata: { match: ["https://www.example.com/*"], "run-at": ["document-idle"] },
-      selfMetadata: { "early-start": [""], "run-at": ["document-start"] },
-    });
-    const updateSpy = vi.spyOn(runtime, "updateResourceOnScriptChange").mockResolvedValue(undefined);
+describe("值更新后刷新 early-start 脚本的注册代码", () => {
+  // early-start 脚本等不到 pageLoad，启动时的值编在注册代码里；值变了不更新，新开的页面就会读到旧值
+  const earlyMeta = {
+    match: ["https://www.example.com/*"],
+    "run-at": ["document-start"],
+    "early-start": [""],
+    grant: ["GM_getValue"],
+  };
+  const storageName = "shared-store";
+  const earlyScript = (overrides: Partial<Script> = {}) =>
+    _createMockScript({ metadata: { ...earlyMeta, storagename: [storageName] }, ...overrides });
 
-    await runtime.pushValueUpdate(script, {
-      entries: [],
-      uuid: script.uuid,
-      storageName: "test-storage",
-      sender: { runFlag: "", tabId: -1 },
-      valueUpdated: true,
+  const setup = async (scripts: Script[]) => {
+    const { runtime, mockScriptDAO } = _createRuntimeContext();
+    const store = { value: {} as Record<string, unknown>, code: "// v1" };
+    const findScript = (uuid: string) => scripts.find((script) => script.uuid === uuid);
+    Object.assign(mockScriptDAO, {
+      get: vi.fn(async (uuid: string) => findScript(uuid)),
+      find: vi.fn(async (filter: (key: string, script: Script) => boolean) =>
+        scripts.filter((script) => filter(script.uuid, script))
+      ),
     });
+    (runtime as any).script = {
+      buildScriptRunResource: vi.fn(async (script: Script) => ({
+        ..._createScriptRunResource(script),
+        value: { ...store.value },
+        code: store.code,
+      })),
+    };
+    runtime.compiledResourceDAO = {
+      get: vi.fn(async (uuid: string) => ({
+        uuid,
+        scriptUrlPatterns: scriptURLPatternResults(_createScriptRunResource(findScript(uuid)!))!.scriptUrlPatterns,
+      })),
+      save: vi.fn().mockResolvedValue(undefined),
+    } as any;
+    runtime.isUserScriptsAvailable = true;
+    runtime.isLoadScripts = true;
+    for (const script of scripts) {
+      if (script.status === SCRIPT_STATUS_ENABLE) await runtime.updateResourceOnScriptChange(script);
+    }
+    const write = (script: Script, value: Record<string, unknown>, options: { resync?: boolean } = {}) => {
+      Object.assign(store.value, value);
+      return runtime.pushValueUpdate(script, {
+        id: "",
+        entries: Object.entries(value).map(([key, item]) => [key, encodeRValue(item), encodeRValue(undefined)]),
+        uuid: script.uuid,
+        storageName,
+        sender: { runFlag: "", tabId: -1 },
+        valueUpdated: true,
+        ...options,
+      });
+    };
+    return { runtime, store, write, update: vi.spyOn(chrome.userScripts, "update") };
+  };
 
-    expect(updateSpy).toHaveBeenCalledWith(script);
+  const registered = async ({ uuid }: Script) => (await chrome.userScripts.getScripts({ ids: [uuid] }))[0];
+  const registeredCode = async (script: Script) => _pageScriptOf((await registered(script)).js![0].code!).code;
+  const registeredValue = async (script: Script) => _registrationOf(await registeredCode(script)).earlyScriptInfo.value;
+
+  beforeEach(async () => {
+    chromeMock.userScripts.resetMock();
+    await chrome.storage.local.clear();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    chromeMock.userScripts.resetMock();
   });
 
-  it("安装时保存默认值的对齐推送不重新注册，由随后的安装事件注册一次", async () => {
-    const { runtime } = _createRuntimeContext();
-    const script = _createMockScript({
-      metadata: { match: ["https://www.example.com/*"], "early-start": [""], "run-at": ["document-start"] },
+  it("early-start 来自用户覆写时，注册代码同样换成最新的值", async () => {
+    const script = earlyScript({
+      metadata: { ...earlyMeta, storagename: [storageName], "early-start": undefined, "run-at": ["document-idle"] },
+      selfMetadata: { "early-start": [""], "run-at": ["document-start"] },
     });
-    const updateSpy = vi.spyOn(runtime, "updateResourceOnScriptChange").mockResolvedValue(undefined);
+    const { write } = await setup([script]);
 
-    await runtime.pushValueUpdate(script, {
-      entries: [],
-      uuid: script.uuid,
-      storageName: "test-storage",
-      sender: { runFlag: "", tabId: -1 },
-      valueUpdated: true,
-      resync: true,
+    await write(script, { k: 1 });
+
+    expect(await registeredValue(script)).toEqual({ k: 1 });
+  });
+
+  it("只替换代码，保留批量注册时加入的黑名单排除规则", async () => {
+    const script = earlyScript();
+    const { write } = await setup([script]);
+    const excludeMatches = ["https://blocked.example/*"];
+    await chrome.userScripts.update([{ ...(await registered(script)), excludeMatches }]);
+
+    await write(script, { k: 1 });
+
+    expect(await registered(script)).toMatchObject({ excludeMatches, matches: ["https://www.example.com/*"] });
+    expect(await registeredValue(script)).toEqual({ k: 1 });
+  });
+
+  it("共用 storageName 的其他 early-start 脚本一并更新，不论写入方是哪种脚本", async () => {
+    const [first, second] = [earlyScript(), earlyScript()];
+    const normal = earlyScript({ metadata: { ...earlyMeta, storagename: [storageName], "early-start": undefined } });
+    const { write } = await setup([first, second, normal]);
+
+    await write(first, { k: "early" });
+    expect(await registeredValue(second)).toEqual({ k: "early" });
+
+    await write(normal, { k: "normal" });
+    expect(await registeredValue(first)).toEqual({ k: "normal" });
+    expect(await registeredValue(second)).toEqual({ k: "normal" });
+  });
+
+  it("更新期间到达的写入合并成下一次，最终仍是最新的值", async () => {
+    const script = earlyScript();
+    const { write, update } = await setup([script]);
+
+    await Promise.all(Array.from({ length: 50 }, (_, i) => write(script, { k: i })));
+
+    expect(update.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(await registeredValue(script)).toEqual({ k: 49 });
+  });
+
+  it("更新已经读过值之后才到达的写入，会再更新一次", async () => {
+    const script = earlyScript();
+    const { write, update } = await setup([script]);
+    let finish = () => {};
+    const blocked = new Promise<void>((resolve) => (finish = resolve));
+    const started = new Promise<void>((resolve) => {
+      const original = chromeMock.userScripts.update.bind(chromeMock.userScripts);
+      update.mockImplementationOnce((async (scripts: any[]) => {
+        resolve();
+        await blocked;
+        return original(scripts);
+      }) as any);
     });
 
-    expect(updateSpy).not.toHaveBeenCalled();
+    const first = write(script, { k: "old" });
+    await started;
+    const second = write(script, { k: "new" });
+    finish();
+    await Promise.all([first, second]);
+
+    expect(await registeredValue(script)).toEqual({ k: "new" });
+  });
+
+  it("一次更新失败不影响之后的写入", async () => {
+    const script = earlyScript();
+    const { write, update } = await setup([script]);
+    update.mockRejectedValueOnce(new Error("update failed"));
+
+    await write(script, { k: 1 });
+    await write(script, { k: 2 });
+
+    expect(await registeredValue(script)).toEqual({ k: 2 });
+  });
+
+  it("更新期间安装了新版本代码，最终注册的是新代码", async () => {
+    const script = earlyScript();
+    const { runtime, store, write, update } = await setup([script]);
+    let finish = () => {};
+    const blocked = new Promise<void>((resolve) => (finish = resolve));
+    const started = new Promise<void>((resolve) => {
+      const original = chromeMock.userScripts.update.bind(chromeMock.userScripts);
+      update.mockImplementationOnce((async (scripts: any[]) => {
+        resolve();
+        await blocked;
+        return original(scripts);
+      }) as any);
+    });
+
+    const writing = write(script, { k: 1 });
+    await started;
+    store.code = "// v2";
+    const installing = runtime.updateResourceOnScriptChange(script);
+    // 安装若没有排在更新之后，会在这段时间内先完成注册，再被迟到的旧代码覆盖
+    await Promise.race([installing, new Promise((resolve) => setTimeout(resolve, 20))]);
+    finish();
+    await Promise.all([writing, installing]);
+
+    expect(await registeredCode(script)).toContain("// v2");
+    expect(await registeredValue(script)).toEqual({ k: 1 });
+  });
+
+  it("写值唤醒 Service Worker 时，等初始化完成后再更新", async () => {
+    const script = earlyScript();
+    const { runtime, write } = await setup([script]);
+    runtime.isUserScriptsAvailable = false;
+    let finishInit = () => {};
+    runtime.initReady = new Promise<boolean>((resolve) => {
+      finishInit = () => {
+        runtime.isUserScriptsAvailable = true;
+        resolve(true);
+      };
+    });
+
+    const writing = write(script, { k: 1 });
+    await vi.waitFor(() => expect((runtime as any).scriptDAO.find).toHaveBeenCalled());
+    finishInit();
+    await writing;
+
+    expect(await registeredValue(script)).toEqual({ k: 1 });
+  });
+
+  it("没有注册的脚本不会因为写值被注册，已禁用的脚本也不会", async () => {
+    const unregistered = earlyScript();
+    const disabled = earlyScript({ status: SCRIPT_STATUS_DISABLE });
+    const { write } = await setup([unregistered, disabled]);
+    await chrome.userScripts.unregister({ ids: [unregistered.uuid] });
+
+    await write(unregistered, { k: 1 });
+
+    expect(await chrome.userScripts.getScripts({ ids: [unregistered.uuid, disabled.uuid] })).toEqual([]);
+  });
+
+  it("没有读值与监听权限的 early-start 脚本不需要更新", async () => {
+    const script = earlyScript({ metadata: { ...earlyMeta, storagename: [storageName], grant: ["GM_setValue"] } });
+    const { write, update } = await setup([script]);
+
+    await write(script, { k: 1 });
+
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("安装时保存默认值只更新共用存储的其他脚本，正在安装的脚本由随后的安装事件注册", async () => {
+    const [installing, other] = [earlyScript(), earlyScript()];
+    const { write, update } = await setup([installing, other]);
+
+    await write(installing, { k: "default" }, { resync: true });
+
+    expect(await registeredValue(other)).toEqual({ k: "default" });
+    expect(update.mock.calls.flatMap(([scripts]) => scripts.map(({ id }) => id))).toEqual([other.uuid]);
   });
 });
 
