@@ -23,6 +23,18 @@ describe("LoggerCore 持久化日志级别", () => {
     expect(writer.write).not.toHaveBeenCalled();
   });
 
+  it("只交给 writer 而不打印到控制台的日志不序列化标签", () => {
+    const writer = createWriter();
+    const logger = new LoggerCore({ writer, level: "info", consoleLevel: "none", labels: {} }).logger();
+    const toJSON = vi.fn();
+    const data = { toJSON };
+
+    logger.info("info message", { data });
+
+    expect(writer.write).toHaveBeenCalledWith("info", "info message", { data });
+    expect(toJSON).not.toHaveBeenCalled();
+  });
+
   it("开发环境默认应持久化 debug 但不持久化 trace", () => {
     vi.stubEnv("NODE_ENV", "development");
     const writer = createWriter();

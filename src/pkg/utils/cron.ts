@@ -186,7 +186,9 @@ export const createCronJob = (params: CronJobParams<null, null>) => {
 // 使用 cron 内部的 DateTime<boolean> 构造函数
 // 等价于：import { DateTime } from "luxon"
 // 固定为 '2024-04-04T04:44:44Z' 和 '30 0 * * 5' 避免runtime环境导致错误
-const DateTime = getLuxonDate("2024-04-04T04:44:44Z", "30 0 * * 5").constructor;
+// 用到时才取得：取得它要解析一次表达式，而 Service Worker 每次唤醒都会执行本模块
+let DateTime: any;
+const getDateTime = () => (DateTime ??= getLuxonDate("2024-04-04T04:44:44Z", "30 0 * * 5").constructor);
 type LuxonDate = ReturnType<CronTime["sendAt"]>[0];
 
 /**
@@ -303,7 +305,7 @@ export const nextTimeInfo = (crontab: string, date = new Date()): NextTimeResult
     throw new Error(t("script:cron_invalid_expr"));
   }
 
-  let luxonDate = (DateTime as any).fromJSDate(date) as LuxonDate;
+  let luxonDate = getDateTime().fromJSDate(date) as LuxonDate;
   let format = "yyyy-MM-dd HH:mm:ss";
   let onceLabel = "";
 

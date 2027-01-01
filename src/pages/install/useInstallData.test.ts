@@ -634,8 +634,9 @@ describe("useInstallData 数据流编排", () => {
     await waitFor(() => expect(result.current.state.status).toBe("ready"));
   });
 
-  it("?url= 时下载并解析后进入 ready 状态", async () => {
-    window.history.replaceState({}, "", "/install.html?url=https://e.com/x.user.js");
+  it("?url= 时按原样的完整地址（不解码、不在 & 处截断，#1235）下载并解析后进入 ready 状态", async () => {
+    const scriptUrl = "https://e.com/100%25%E8%A7%A3.user.js?version=1.0&token=sci_a.b";
+    window.history.replaceState({}, "", `/install.html?url=${scriptUrl}`);
     const metadata = { name: ["URL脚本"], version: ["1.0.0"], match: ["https://e.com/*"] };
     (fetchScriptBody as Mock).mockResolvedValue("// url code");
     (parseMetadata as Mock).mockReturnValue(metadata);
@@ -648,6 +649,7 @@ describe("useInstallData 数据流编排", () => {
     const state = result.current.state;
     if (state.status !== "ready") throw new Error("not ready");
     expect(state.view.name).toBe("URL脚本");
+    expect((fetchScriptBody as Mock).mock.calls.map(([url]) => url)).toEqual([scriptUrl]);
     expect(result.current.localFile).toBe(false);
   });
 

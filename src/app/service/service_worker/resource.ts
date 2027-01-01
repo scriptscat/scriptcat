@@ -55,6 +55,8 @@ const FETCH_SLOT_SLIDE_TIMEOUT_MS = 800;
 /** 资源缓存过期时间(ms)，24小时 */
 const RESOURCE_CACHE_TTL_MS = 86_400_000;
 
+const HASH_ALGORITHMS = ["md5", "sha1", "sha256", "sha384", "sha512"] as const;
+
 /**
  * 滑动窗口并发控制器（Sliding Window Semaphore）。
  * 持有槽位 = "已启动 fetch 且尚未超时或完成"。
@@ -245,13 +247,35 @@ export class ResourceService {
     }
   }
 
+  /** 返回存储中的记录：没有写回时是原有的那份，updatetime 等与之后读到的一致 */
   private async saveAndLink(resource: Resource, uuid: string) {
     await this.dropRedundantBase64(resource);
     return this.withResourceLock(async () => {
       const current = await this.resourceDAO.get(resource.url);
       resource.link = { ...current?.link, [uuid]: true };
+      if (current && this.isLocalFileUnchanged(uuid, current, resource)) return current;
       return this.resourceDAO.save(resource);
     });
+  }
+
+  // file:// 每次载入页面都会重新读取，存储中已是同样内容时不必写回整份资源。
+  // 只能与锁内读到的最新记录比较：读取文件期间记录可能已被改写或删除。
+  // 远程资源仍要写入：updatetime 决定何时再次下载
+  private isLocalFileUnchanged(uuid: string, stored: Resource, fetched: Resource) {
+    return (
+      fetched.url.startsWith("file:///") &&
+      !!fetched.hash.sha512 &&
+      // sha512 相同只说明内容相同；旧记录可能缺少其它算法的校验值，SRI 会用到
+      HASH_ALGORITHMS.every(
+        (name) =>
+          stored.hash[name] === fetched.hash[name] && stored.hash.integrity?.[name] === fetched.hash.integrity?.[name]
+      ) &&
+      stored.type === fetched.type &&
+      stored.contentType === fetched.contentType &&
+      stored.content === fetched.content &&
+      stored.base64 === fetched.base64 &&
+      !!stored.link[uuid]
+    );
   }
 
   async updateResource(uuid: string, u: TUrlSRIInfo, type: ResourceType, oldResources: Resource | undefined) {
@@ -267,7 +291,8 @@ export class ResourceService {
         if (!oldResources || !oldResources.contentType) {
           // 资源不存在,保存
           result = resource;
-          await this.saveAndLink(result, uuid).catch(console.warn);
+          const saved = await this.saveAndLink(result, uuid).catch(console.warn);
+          if (saved) result = saved;
           this.logger.info("reload new resource success", { url: u.url });
         } else {
           result = {
@@ -278,10 +303,12 @@ export class ResourceService {
             hash: resource.hash,
             updatetime: resource.updatetime,
           };
-          await this.saveAndLink(result, uuid).catch(console.warn);
+          const saved = await this.saveAndLink(result, uuid).catch(console.warn);
+          if (saved) result = saved;
           this.logger.info("reload resource success", { url: u.url });
         }
-        return result;
+        // 保存的是下载到的原内容；交给脚本使用前仍要校验，与从缓存读取时一致
+        return this.verifyIntegrity(result, u);
       } else {
         // 如果有旧资源，则使用旧资源
         if (oldResources) return oldResources;
@@ -315,36 +342,27 @@ export class ResourceService {
 
   async getResourceModel(u: TUrlSRIInfo) {
     const resource = await this.resourceDAO.get(u.url);
-    if (resource) {
-      // 校验hash
-      const hash = u.hash;
-      if (hash) {
-        let flag = true;
-        for (const key of Object.keys(hash)) {
-          if (isBase64(hash[key])) {
-            // 对比base64编码的hash
-            const integrity = resource.hash.integrity as Partial<Record<string, string>>;
-            if (integrity && integrity[key] !== hash[key]) {
-              flag = false;
-              break;
-            }
-          } else {
-            // 对比普通的hash
-            if (key in resource.hash) {
-              if (resource.hash[key as keyof ResourceHash] !== hash[key].toLowerCase()) {
-                flag = false;
-                break;
-              }
-            }
-          }
-        }
-        if (!flag) {
-          resource.content = `console.warn("ScriptCat: couldn't load resource from URL ${u.originalUrl} due to a SRI error ");`;
-        }
+    return resource && this.verifyIntegrity(resource, u);
+  }
+
+  // 校验失败时返回替换了 content 的副本，不修改传入的记录
+  private verifyIntegrity(resource: Resource, u: TUrlSRIInfo): Resource {
+    const hash = u.hash;
+    if (!hash) return resource;
+    const matched = Object.keys(hash).every((key) => {
+      if (isBase64(hash[key])) {
+        // 对比base64编码的hash
+        const integrity = resource.hash.integrity as Partial<Record<string, string>>;
+        return !integrity || integrity[key] === hash[key];
       }
-      return resource;
-    }
-    return undefined;
+      // 对比普通的hash
+      return !(key in resource.hash) || resource.hash[key as keyof ResourceHash] === hash[key].toLowerCase();
+    });
+    if (matched) return resource;
+    return {
+      ...resource,
+      content: `console.warn("ScriptCat: couldn't load resource from URL ${u.originalUrl} due to a SRI error ");`,
+    };
   }
 
   calculateHash(blob: Blob): Promise<ResourceHash> {

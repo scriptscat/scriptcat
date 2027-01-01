@@ -46,14 +46,14 @@ export default class Logger {
     if (toWriter) {
       this.core.writer.write(level, message, newLabel);
     }
-    let labelJson;
-    try {
-      labelJson = JSON.stringify(newLabel);
-    } catch (e) {
-      labelJson = newLabel;
-      console.error("Logger label JSON stringify error:", e);
-    }
     if (toConsole) {
+      let labelJson;
+      try {
+        labelJson = JSON.stringify(newLabel);
+      } catch (e) {
+        labelJson = newLabel;
+        console.error("Logger label JSON stringify error:", e);
+      }
       if (typeof message === "object") {
         message = JSON.stringify(message);
       }

@@ -15,6 +15,8 @@ initTestEnv();
 const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
+const originalFileReader = globalThis.FileReader;
+
 // 创建文本 blob 和二进制 blob 的辅助函数
 function textBlob(content: string, contentType = "text/plain") {
   return new Blob([content], { type: contentType });
@@ -206,6 +208,112 @@ describe("ResourceService - createResourceByUrlFetch", () => {
     await service.updateResourceByTypes(script, ["resource"]);
 
     expect(updateResource).toHaveBeenCalledWith(script.uuid, expect.objectContaining({ url }), "resource", oldResource);
+  });
+
+  describe("重新读取 file 协议资源", () => {
+    const url = "file:///tmp/scriptcat-lib.js";
+    const stored = (sha512: string): Resource => {
+      const resource = resourceModel(url, "old", 1000);
+      return { ...resource, base64: "", link: { user: true }, hash: { ...resource.hash, sha512 } };
+    };
+    const fetched = (content: string, sha512: string): Resource => {
+      const resource = resourceModel(url, content, 2000);
+      return { ...resource, link: {}, hash: { ...resource.hash, sha512 } };
+    };
+
+    const withHash = (hash: object) => ({ ...stored("a"), hash: { ...stored("a").hash, ...hash } }) as Resource;
+
+    const withIntegrity = (resource: Resource): Resource => {
+      const { md5, sha1, sha256, sha384, sha512 } = resource.hash;
+      return { ...resource, hash: { ...resource.hash, integrity: { md5, sha1, sha256, sha384, sha512 } } };
+    };
+
+    const update = (uuid: string, oldResource: Resource) =>
+      service.updateResource(uuid, parseUrlSRI(url), "require", oldResource);
+
+    it("内容没变时不写回存储，返回的记录与存储一致", async () => {
+      await service.resourceDAO.save(stored("a"));
+      vi.spyOn(service, "createResourceByUrlFetch").mockResolvedValue(fetched("old", "a"));
+      const save = vi.spyOn(service.resourceDAO, "save");
+
+      const res = await update("user", stored("a"));
+
+      expect(res).toEqual(await service.resourceDAO.get(url));
+      expect(res).toMatchObject({ content: "old", updatetime: 1000 });
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["内容改变", "user", stored("a"), fetched("new", "b")],
+      ["脚本尚未登记引用", "other", stored("a"), fetched("old", "a")],
+      ["旧记录的校验值不完整", "user", withHash({ md5: "" }), fetched("old", "a")],
+      ["旧记录的 SRI 校验值不完整", "user", withHash({ integrity: {} }), withIntegrity(fetched("old", "a"))],
+      ["旧记录仍带有 base64 副本", "user", { ...stored("a"), base64: btoa("old") }, fetched("old", "a")],
+    ])("%s时写入存储", async (_label, uuid, oldResource, resource) => {
+      await service.resourceDAO.save(oldResource);
+      vi.spyOn(service, "createResourceByUrlFetch").mockResolvedValue(resource);
+      const save = vi.spyOn(service.resourceDAO, "save");
+
+      await update(uuid, oldResource);
+
+      expect(save).toHaveBeenCalledOnce();
+    });
+
+    // 读取文件期间其它操作可能改动同一条记录。返回值会用于列出大小，随后按存储中的记录分块下载，两者必须一致
+    it.each([
+      ["改成等长的其它内容", () => service.resourceDAO.save({ ...stored("b"), content: "xyz" })],
+      ["删除", () => service.resourceDAO.delete(url)],
+      ["移除本脚本的引用", () => service.resourceDAO.save({ ...stored("a"), link: { another: true } })],
+    ])("读取期间记录被%s时，存储与返回的内容一致", async (_label, change) => {
+      await service.resourceDAO.save(stored("a"));
+      vi.spyOn(service, "createResourceByUrlFetch").mockImplementation(async () => {
+        await change();
+        return fetched("old", "a");
+      });
+
+      const res = await update("user", stored("a"));
+
+      const saved = await service.resourceDAO.get(url);
+      expect(res).toMatchObject({ content: "old", hash: { sha512: "a" } });
+      expect(saved).toMatchObject({ content: "old", hash: { sha512: "a" }, link: { user: true } });
+    });
+
+    it("读取期间其它脚本登记的引用不会丢失", async () => {
+      await service.resourceDAO.save(stored("a"));
+      vi.spyOn(service, "createResourceByUrlFetch").mockImplementation(async () => {
+        await service.resourceDAO.save({ ...stored("a"), link: { user: true, another: true } });
+        return fetched("old", "a");
+      });
+
+      const res = await update("user", stored("a"));
+
+      expect(res?.link).toEqual({ user: true, another: true });
+      expect((await service.resourceDAO.get(url))?.link).toEqual({ user: true, another: true });
+    });
+
+    it("去除 base64 副本失败时仍返回读取到的资源", async () => {
+      await service.resourceDAO.save(stored("a"));
+      vi.spyOn(service, "createResourceByUrlFetch").mockResolvedValue(fetched("old", "a"));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.stubGlobal(
+        "FileReader",
+        class {
+          result = null;
+          onloadend?: () => void;
+          readAsDataURL() {
+            queueMicrotask(() => this.onloadend?.());
+          }
+        }
+      );
+
+      try {
+        expect(await update("user", stored("a"))).toMatchObject({ content: "old", hash: { sha512: "a" } });
+        expect(warn).toHaveBeenCalledOnce();
+      } finally {
+        vi.stubGlobal("FileReader", originalFileReader);
+        warn.mockRestore();
+      }
+    });
   });
 
   it("已有旧资源时下载失败应返回旧资源", async () => {
@@ -474,6 +582,49 @@ function dataUriResource(): Resource {
     base64: "data:image/png;base64,iVBORw0KGgr/AQ==",
   };
 }
+
+describe("ResourceService - 新下载的资源也校验 SRI", () => {
+  const CODE = "lib()";
+  let service: ResourceService;
+  let url: string;
+  let integrity: string;
+  let n = 0;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    service = new ResourceService({} as Group, {} as IMessageQueue);
+    url = `https://example.com/sri-${n++}.js`;
+    mockFetch.mockImplementation(async () => mockResponse(textBlob(CODE), 200, "text/javascript"));
+    integrity = (await service.calculateHash(textBlob(CODE))).sha256;
+  });
+
+  const load = async (hash: string) => {
+    const key = `${url}#sha256=${hash}`;
+    const [res] = await service.getResourceByTypes(normalScript("sri", { require: [key] }), ["require"]);
+    return res[key].content;
+  };
+
+  it("没有记录而即时下载时，校验不通过的内容第一次就不会交给脚本", async () => {
+    const first = await load("0".repeat(64));
+    expect(first).toContain("SRI error");
+    expect(await load("0".repeat(64))).toBe(first);
+  });
+
+  it("校验通过时返回下载的内容", async () => {
+    expect(await load(integrity)).toBe(CODE);
+  });
+
+  it("强制更新后返回的内容也经过校验", async () => {
+    const res = await service.getResource("sri", `${url}#sha256=${"0".repeat(64)}`, "require", true);
+    expect(res?.content).toContain("SRI error");
+  });
+
+  it("保存的是原内容，不影响以正确 hash 引用同一 URL 的脚本", async () => {
+    await load("0".repeat(64));
+    expect((await service.resourceDAO.get(url))?.content).toBe(CODE);
+    expect(await load(integrity)).toBe(CODE);
+  });
+});
 
 describe("ResourceService - resource list and chunks", () => {
   let service: ResourceService;

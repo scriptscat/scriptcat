@@ -1,5 +1,5 @@
 import type { MCPApiRequest, MCPServerConfig, MCPTool, ToolDefinition } from "@App/app/service/agent/core/types";
-import { MCPClient } from "@App/app/service/agent/core/mcp_client";
+import type { MCPClient } from "@App/app/service/agent/core/mcp_client";
 import { MCPToolExecutor } from "@App/app/service/agent/core/mcp_tool_executor";
 import { MCPServerRepo } from "@App/app/repo/mcp_server_repo";
 import type { ToolRegistry } from "@App/app/service/agent/core/tool_registry";
@@ -16,8 +16,13 @@ function mcpToolName(serverId: string, serverName: string, toolName: string): st
 // MCPClient 工厂函数类型
 export type MCPClientFactory = (config: MCPServerConfig) => MCPClient;
 
-// 默认工厂：直接创建 MCPClient
-const defaultClientFactory: MCPClientFactory = (config) => new MCPClient(config);
+// 默认工厂：连接服务器时才执行 MCP SDK 的模块代码。它一执行就要构建全部协议的 zod schema，
+// 而 Service Worker 每次唤醒都会重新执行一遍，多数用户却没有配置 MCP 服务器。
+// Service Worker 不能加载分离的 chunk，eager 使代码仍打包在一起，只推迟执行
+const defaultClientFactory = async (config: MCPServerConfig): Promise<MCPClient> => {
+  const { MCPClient } = await import(/* webpackMode: "eager" */ "@App/app/service/agent/core/mcp_client.ts");
+  return new MCPClient(config);
+};
 
 // MCPService 管理 MCP 服务器连接池和工具注册
 export class MCPService {
@@ -26,7 +31,7 @@ export class MCPService {
   // 记录每个服务器注册的工具名，便于注销
   private registeredTools = new Map<string, string[]>();
   private connecting = new Map<string, Promise<MCPTool[]>>();
-  private createClient: MCPClientFactory;
+  private createClient: (config: MCPServerConfig) => MCPClient | Promise<MCPClient>;
 
   constructor(
     private toolRegistry: ToolRegistry,
@@ -79,7 +84,7 @@ export class MCPService {
       await this.disconnectServer(id);
     }
 
-    const client = this.createClient(config);
+    const client = await this.createClient(config);
     try {
       await client.initialize();
 
@@ -149,7 +154,7 @@ export class MCPService {
       throw new Error(`MCP server "${id}" not found`);
     }
 
-    const client = this.createClient(config);
+    const client = await this.createClient(config);
     try {
       await client.initialize();
       const [tools, resources, prompts] = await Promise.all([

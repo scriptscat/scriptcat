@@ -155,6 +155,11 @@ const compileRegisteredCode = (
   return toRegisteredCode(scriptRes.metadata, code, keys);
 };
 
+const MAX_SITES_PER_SCRIPT = 50;
+
+const mergeRecentSites = (recent: string[], older: string[] = []) =>
+  [...new Set([...recent, ...older])].slice(0, MAX_SITES_PER_SCRIPT);
+
 export class RuntimeService {
   scriptMatchEnable: UrlMatch<string> = new UrlMatch<string>();
   blackMatch: UrlMatch<string> = new UrlMatch<string>();
@@ -212,8 +217,10 @@ export class RuntimeService {
 
   mq: IMessageQueue;
 
-  sitesLoaded: Set<string> = new Set<string>();
+  // 尚未写入的网站记录（uuid -> 最近的在前）。写入持续失败时也不超过最终会保留的数量
+  pendingSites: Map<string, string[]> = new Map();
   updateSitesBusy: boolean = false;
+  updateSitesFailing: boolean = false;
 
   loadingInitProcessPromise: Promise<any> | undefined;
   initialCompiledResourcePromise: Promise<any> | undefined;
@@ -517,9 +524,10 @@ export class RuntimeService {
   }
 
   // early-start 脚本等不到 pageLoad，启动时的值编在注册代码里，值变化后要更新注册
-  private async refreshEarlyStartValues(storageName: string) {
+  private async refreshEarlyStartValues(storageName: string, excludedUuid?: string) {
     const scripts = await this.scriptDAO.find(
-      (_, script) => getStorageName(script) === storageName && this.hasEmbeddedValues(script)
+      (_, script) =>
+        script.uuid !== excludedUuid && getStorageName(script) === storageName && this.hasEmbeddedValues(script)
     );
     await Promise.all(scripts.map(({ uuid }) => this.queueValueRefresh(uuid)));
   }
@@ -581,7 +589,10 @@ export class RuntimeService {
         await sendMessage(this.msgSender, "offscreen/runtime/valueUpdate", sendData);
       }
 
-      if (sendData.valueUpdated) await this.refreshEarlyStartValues(sendData.storageName);
+      if (sendData.valueUpdated) {
+        // resync 来自安装时保存默认值：正在安装的脚本由随后的安装事件注册，这里只更新共用存储的其他脚本
+        await this.refreshEarlyStartValues(sendData.storageName, sendData.resync ? script.uuid : undefined);
+      }
     } catch (e) {
       this.logger.error(
         "push value update failed",
@@ -1356,26 +1367,42 @@ export class RuntimeService {
     return ret;
   }
 
+  recordSite(uuids: string[], domain: string) {
+    for (const uuid of uuids) {
+      this.pendingSites.set(uuid, mergeRecentSites([domain], this.pendingSites.get(uuid)));
+    }
+  }
+
   async updateSites() {
-    if (this.sitesLoaded.size === 0 || this.updateSitesBusy) return;
+    if (this.pendingSites.size === 0 || this.updateSitesBusy) return;
     this.updateSitesBusy = true;
-    const list = [...this.sitesLoaded];
-    this.sitesLoaded.clear();
-    const currentSites = (await this.localStorageDAO.getValue<ScriptSite>("sites")) || ({} as ScriptSite);
-    const sets: Partial<Record<string, Set<string>>> = {};
-    for (const str of list) {
-      const [uuid, domain] = str.split("|");
-      const s = sets[uuid] || (sets[uuid] = new Set([] as string[]));
-      s.add(domain);
+    const batch = this.pendingSites;
+    this.pendingSites = new Map();
+    try {
+      const currentSites = (await this.localStorageDAO.getValue<ScriptSite>("sites")) || ({} as ScriptSite);
+      let changed = false;
+      for (const [uuid, domains] of batch) {
+        const previous = currentSites[uuid] || ([] as string[]);
+        const arr = mergeRecentSites(domains, previous);
+        if (arr.length === previous.length && arr.every((domain, i) => domain === previous[i])) continue;
+        currentSites[uuid] = arr;
+        changed = true;
+      }
+      // 重复打开同一网站时记录不变；整份记录包含所有脚本，写入须完整序列化后交给浏览器
+      if (changed) await this.localStorageDAO.saveValue("sites", currentSites);
+      this.updateSitesFailing = false;
+    } catch (e) {
+      // 留到下次页面加载再写，不立即重试：失败可能是持续的（如配额用尽），因此也只在开始失败时记录一次
+      for (const [uuid, domains] of batch) {
+        this.pendingSites.set(uuid, mergeRecentSites(this.pendingSites.get(uuid) || [], domains));
+      }
+      if (!this.updateSitesFailing) this.logger.error("update sites error", Logger.E(e));
+      this.updateSitesFailing = true;
+      return;
+    } finally {
+      this.updateSitesBusy = false;
     }
-    for (const uuid in sets) {
-      const s = new Set([...sets[uuid]!, ...(currentSites[uuid] || ([] as string[]))]);
-      const arr = (currentSites[uuid] = [...s]);
-      if (arr.length > 50) arr.length = 50;
-    }
-    await this.localStorageDAO.saveValue("sites", currentSites);
-    this.updateSitesBusy = false;
-    if (this.sitesLoaded.size > 0) {
+    if (this.pendingSites.size > 0) {
       Promise.resolve().then(() => this.updateSites());
     }
   }
@@ -1839,9 +1866,10 @@ export class RuntimeService {
       // ignore
     }
     if (domain) {
-      for (const script of enableScriptList) {
-        this.sitesLoaded.add(`${script.uuid}|${domain}`);
-      }
+      this.recordSite(
+        enableScriptList.map((script) => script.uuid),
+        domain
+      );
       Promise.resolve().then(() => this.updateSites());
     }
 

@@ -63,6 +63,11 @@ export function parseMetadataLines(code: string): MetadataLine[] {
   return lines;
 }
 
+/** 元数据块之外是否还有内容；只靠 @require 运行的脚本没有正文 */
+export function hasScriptBody(code: string): boolean {
+  return code.replace(HEADER_BLOCK, "").trim() !== "";
+}
+
 // 从脚本代码抽出Metadata
 export function parseMetadata(code: string): SCMetadata | null {
   let isSubscribe = false;
@@ -82,7 +87,7 @@ export function parseMetadata(code: string): SCMetadata | null {
     const values = metadata[key] || (metadata[key] = []);
     values.push(val);
   }
-  if (!metadata.name || Object.keys(metadata).length < 3) return null;
+  if (!metadata.name) return null;
   if (!metadata.namespace) metadata.namespace = [""];
   if (isSubscribe) metadata.usersubscribe = []; // 如果是 user.sub.js, 在 metadata 会有一个额外的 usersubscribe
   return metadata;

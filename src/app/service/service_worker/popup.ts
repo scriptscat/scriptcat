@@ -681,6 +681,8 @@ export class PopupService {
       }
       data.length && scriptCountMap.set(tabId, `${data.length}`);
       runCount && runCountMap.set(tabId, `${runCount}`);
+      // 没有脚本的 iframe 不改变记录。计数仍须更新：SW 重启后要靠它恢复角标
+      if (frameId && !scriptmenus.length) return;
       tx.set(data);
     });
   }

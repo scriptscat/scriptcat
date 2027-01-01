@@ -112,6 +112,7 @@ export class ResourceDAO extends Repo<Resource> {
   }
 }
 
+// 合并分支时，如果两边都改过这个值，要换成新的 UUID：保留任何一边，都会让用过那一边版本的用户继续使用旧缓存
 // CompiledResource结构或 matches、runAt 计算规则变更时，建议修改 CompiledResourceNamespace 以删除旧Cache
 export const CompiledResourceNamespace = "e1d66631-3765-433b-b89e-a8310907bbfe";
 

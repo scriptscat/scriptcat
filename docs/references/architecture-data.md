@@ -108,8 +108,11 @@ Current exact set: `git grep -nE 'class [A-Za-z0-9_]*(DAO|Repo)' -- src/app/repo
 everything the script has stored. `ValueDAO` therefore splits large stores:
 
 - **Layout.** Small stores stay in one record, `value:<storageName>`. Larger ones keep only a header there (metadata,
-  shard count, total weight and key count) and put the values in `valueShard:<shards>:<index>:<storageName>`, chosen by a
-  hash of the key. The hash and key format are persisted: never change them without a migration.
+  shard count, total weight and key count) and put the values in `valueShard:<shards>[.<generation>]:<index>:<storageName>`,
+  chosen by a hash of the key. The hash and key format are persisted: never change them without a migration.
+- **Generation.** Leaving a sharded layout advances a generation number (cycling through 0–3; 0 is not written), also kept
+  when the store merges back into one record. The two Service Workers have no common lock, so one may re-shard back to a
+  shard count while the other is deleting that count's old shards; the generation keeps their keys apart.
 - **Shard count** is a power of two up to 64, derived from the store's *weight* (key and value length plus a constant per
   key, because many tiny keys are slow to write even when they are few bytes). It grows as data grows and shrinks only
   when a quarter or less of the shards are needed, so edits near a boundary do not keep re-sharding.
@@ -121,6 +124,10 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
   no debounce. A batch accepts requests until the current record has been read; later ones are merged into the next
   batch. Each request still settles after its data is stored and sends its own value-change notification, in order. If
   a batch fails to store, every request in it fails. Tasks that must not overtake writes go through the same queue.
+- **UserConfig defaults** are stored as ordinary values when a script is installed or updated, for keys that have no
+  stored value yet. Later writes and deletes treat them like any other value, so a changed default does not reach users
+  who already have one stored. Reads still fill in missing defaults, for scripts installed before this and for deleted
+  keys, but never store them.
 - **Delivery to pages.** `GM_getValue` is synchronous, so `pageLoad` sends all values up front, but only to scripts
   whose grants let them read or watch values (`canReadValues`). An `@early-start` script runs before `pageLoad`, so its
   values are compiled into its registered code and `RuntimeService` updates the registration after each write, for every
@@ -128,11 +135,11 @@ everything the script has stored. `ValueDAO` therefore splits large stores:
   while an update is running share the next one. There is no debounce: pages opened before the update lands start with
   old values. The update replaces only the code, keeping blacklist rules added at registration.
 - **Two Service Workers.** Regular and incognito windows each run one against the same storage. Writing with a cached,
-  outdated shard count would point the header at deleted shards and lose the rest of the data, so `ValueDAO.open`
-  checks the stored count before a write and old shards are removed after a delay. A missing or unsharded record is
+  outdated layout would point the header at deleted shards and lose the rest of the data, so `ValueDAO.open`
+  checks the stored layout before a write and old shards are removed after a delay. A missing or unsharded record is
   re-read instead, because writing it replaces everything. Re-reading replaces the cached values that
   `IncognitoValueSync` compares against, so `open` reports the old and new values through `onRefreshed`. This narrows
-  the race but is not a lock: when the shard count is unchanged, the write starts from cached shards, so it can restore
+  the race but is not a lock: when the layout is unchanged, the write starts from cached shards, so it can restore
   old values of other keys in the same shard; a write that stalls between that check and its `set` can still overwrite
   the other worker's changes, and if it stalls past the cleanup delay it can leave the header pointing at removed
   shards.

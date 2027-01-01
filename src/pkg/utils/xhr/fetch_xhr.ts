@@ -99,10 +99,13 @@ export class FetchXHR {
     }
   };
 
-  private readonly sendAsync = async (resolve: (value: void | PromiseLike<void>) => void) => {
+  private readonly sendAsync = async (
+    resolve: (value: void | PromiseLike<void>) => void,
+    reject: (reason: Error) => void
+  ) => {
     if (this.readyState !== FetchXHR.OPENED || !this.method || !this.url) {
-      resolve();
-      throw new Error("Invalid state: call open() first.");
+      reject(new Error("Invalid state: call open() first."));
+      return;
     }
     this.reqDone = false;
 
@@ -162,8 +165,6 @@ export class FetchXHR {
 
       this.readyState = FetchXHR.HEADERS_RECEIVED;
       this._emitReadyStateChange();
-
-      let responseOverrided: ReadableStream<Uint8Array<ArrayBufferLike>> | null = null;
 
       // From Chromium 105, you can start a request before you have the whole body available by using the Streams API.
       // https://developer.chrome.com/docs/capabilities/web-apis/fetch-streaming-requests?hl=en
@@ -255,30 +256,13 @@ export class FetchXHR {
         };
 
         if (this.isBufferStream && streamReader) {
-          const streamReaderConst = streamReader;
-          let myController = null;
-          const makeController = async (controller: ReadableStreamDefaultController<any>) => {
-            try {
-              while (true) {
-                const { done, value } = await streamReaderConst.read();
-                firstLoad();
-                if (done) break;
-                controller.enqueue(new Uint8Array(value));
-                pushBuffer(value);
-              }
-              controller.close();
-            } catch (e) {
-              controller.error("XHR failed");
-              throw e; // 数据不完整，不能按成功结束
-            }
-          };
-          responseOverrided = new ReadableStream<Uint8Array<ArrayBufferLike>>({
-            start(controller) {
-              myController = controller;
-            },
-          });
-          this.response = responseOverrided;
-          await makeController(myController!);
+          // 数据逐块交给 onDataReceived，不在这里另存一份。读取出错时抛出：数据不完整，不能按成功结束
+          while (true) {
+            const { done, value } = await streamReader.read();
+            firstLoad();
+            if (done) break;
+            pushBuffer(value);
+          }
         } else if (streamReadable) {
           // receiveAsPlainText
           if (Symbol.asyncIterator in streamReadable && typeof streamReadable[Symbol.asyncIterator] === "function") {

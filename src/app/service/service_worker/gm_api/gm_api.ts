@@ -81,7 +81,9 @@ import { detachDownloadCallback, startDownload } from "../download";
 import {
   exactUrlFilter,
   isRequestInitiatorOriginMatched,
+  getMarkerID,
   gmXhrRequestLinker,
+  stripRequestMarker,
   type IWebRequestDetails,
 } from "./mv3_utils";
 import { INTERNAL_DNR_PRIORITY } from "../dnr_rule_ids";
@@ -125,6 +127,19 @@ const headersSettled = (markerID: string) => {
     )
     .finally(modifier.release);
 };
+
+// 重定向后使用的规则：匹配条件换成目标的，并且不再带上 cookie
+const toRedirectRule = (
+  rule: chrome.declarativeNetRequest.Rule,
+  urlFilter: string
+): chrome.declarativeNetRequest.Rule => ({
+  ...rule,
+  condition: { ...rule.condition, urlFilter },
+  action: {
+    ...rule.action,
+    requestHeaders: rule.action.requestHeaders?.filter((header) => header.header.toLowerCase() !== "cookie"),
+  },
+});
 
 const cleanupOnAPIError = (requestId: string) => {
   const markerID = scXhrRequests.get(requestId) as string | undefined;
@@ -305,6 +320,9 @@ export const getExtensionSiteAccessOriginPattern = (url: URL): string | undefine
   }
   return `${url.protocol}//${url.hostname}/*`;
 };
+
+const NOTIFICATION_ALARM_PREFIX = "GM_notification:";
+const NOTIFICATION_ALARM_MIN_MS = 30_000;
 
 type NotificationData = {
   uuid: string;
@@ -838,7 +856,7 @@ export default class GMApi {
       }
       const redirectNotManual = params.redirect !== "manual";
 
-      const urlFilter = exactUrlFilter(params.url);
+      const urlFilter = exactUrlFilter(gmXhrRequestLinker.requestUrl(params.url, markerID));
       const release = await dnrHeaderModifierGate.acquire(`${requestMethod} ${urlFilter}`, modifyReqHeaders);
       let ruleId: number | undefined;
       try {
@@ -1028,8 +1046,11 @@ export default class GMApi {
     }
 
     let isConnDisconnected = false;
+    let onPageClosed: (() => void) | undefined;
+    // 只在这里登记：准备请求期间页面可能已关闭，对已断开的连接再登记会抛出错误
     msgConn.onDisconnect(() => {
       isConnDisconnected = true;
+      onPageClosed?.();
     });
 
     // 关联自己生成的请求id与chrome.webRequest的请求id
@@ -1039,6 +1060,32 @@ export default class GMApi {
     const resultParam = new SWRequestResultParams(markerID);
 
     const details = request.params[0];
+
+    const loadendCleanUp = () => {
+      redirectedUrls.delete(markerID);
+      nwErrorResults.delete(markerID);
+      nwErrorResultPromises.delete(markerID);
+      const reqId = scXhrRequests.get(markerID);
+      if (reqId) scXhrRequests.delete(reqId);
+      scXhrRequests.delete(markerID);
+      headersReceivedMap.delete(markerID);
+      headersSettled(markerID); // 处理完毕
+    };
+
+    // 请求没有自己的结束事件时，由这里收尾并通知脚本。
+    // 必须成对发送：脚本端收到 onerror 后会等 onloadend 才结束 Promise，其后的 code: -1 不再处理
+    const failRequest = (error: string) => {
+      loadendCleanUp();
+      if (isConnDisconnected) return;
+      const data = {
+        status: resultParam.statusCode,
+        responseHeaders: resultParam.responseHeaders,
+        error,
+        readyState: 4, // ERROR. DONE.
+      };
+      msgConn.sendMessage({ action: "onerror", data });
+      msgConn.sendMessage({ action: "onloadend", data });
+    };
 
     try {
       /*
@@ -1078,16 +1125,6 @@ export default class GMApi {
 
         useFetch = isFetch || !!redirect || anonymous || isBufferStream;
       }
-      const loadendCleanUp = () => {
-        redirectedUrls.delete(markerID);
-        nwErrorResults.delete(markerID);
-        nwErrorResultPromises.delete(markerID);
-        const reqId = scXhrRequests.get(markerID);
-        if (reqId) scXhrRequests.delete(reqId);
-        scXhrRequests.delete(markerID);
-        headersReceivedMap.delete(markerID);
-        headersSettled(markerID); // 处理完毕
-      };
       let strategy: GMXhrStrategy | undefined = undefined;
       if (useFetch) {
         strategy = new GMXhrFetchStrategy(details, resultParam);
@@ -1103,6 +1140,18 @@ export default class GMApi {
       } else {
         // 再发送到offscreen, 处理请求
         const offscreenCon = await connect(this.msgSender, "offscreen/gmApi/xmlHttpRequest", details);
+        let isFinished = false; // 已收到 onloadend 或页面已关闭，之后的断开属于正常
+        // 关闭连接。断开后 offscreen 的 onloadend 不会再传回来，在这里收尾，否则同 URL 的后续请求会一直等它的 gate 占位
+        // 建立连接前页面已关闭时不会执行：请求照常发出，由 onloadend 收尾
+        onPageClosed = () => {
+          isFinished = true;
+          loadendCleanUp();
+          offscreenCon.disconnect(true);
+        };
+        // offscreen 先断开时不会再有 onloadend，不能等到页面关闭才收尾
+        offscreenCon.onDisconnect(() => {
+          if (!isFinished) failRequest("GM_xmlhttpRequest ERROR: offscreen disconnected");
+        });
         offscreenCon.onMessage((msg) => {
           // 发送到content
           let data = msg.data;
@@ -1121,32 +1170,17 @@ export default class GMApi {
             data: data,
           } as TMessageCommAction;
           if (msg.action === "onloadend") {
+            isFinished = true;
             loadendCleanUp();
           }
           if (!isConnDisconnected) {
             msgConn.sendMessage(msg);
           }
         });
-        // 关闭连接。断开后 offscreen 的 onloadend 不会再传回来，在这里收尾，否则同 URL 的后续请求会一直等它的 gate 占位
-        msgConn.onDisconnect(() => {
-          offscreenCon.disconnect();
-          loadendCleanUp();
-        });
       }
     } catch (e: any) {
-      headersSettled(markerID);
       const errorMsg = `GM_xmlhttpRequest ERROR: ${e?.message || e || "Unknown Error"}`;
-      if (!isConnDisconnected) {
-        msgConn.sendMessage({
-          action: "onerror",
-          data: {
-            status: resultParam.statusCode,
-            responseHeaders: resultParam.responseHeaders,
-            error: errorMsg,
-            readyState: 4, // ERROR. DONE.
-          },
-        });
-      }
+      failRequest(errorMsg);
       throw new Error(errorMsg);
     }
   }
@@ -1370,24 +1404,18 @@ export default class GMApi {
         sender: sender.getExtMessageSender(),
       });
       if (details.timeout) {
-        setTimeout(async () => {
-          chrome.notifications.clear(notificationId);
-          const sender = await cacheInstance.get<NotificationData>(`GM_notification:${notificationId}`);
-          if (sender) {
-            this.gmExternalDependencies.emitEventToTab(sender.sender, {
-              event: "GM_notification",
-              eventId: notificationId,
-              uuid: sender.uuid,
-              data: {
-                event: "close",
-                params: {
-                  byUser: false,
-                },
-              } as NotificationMessageOption,
+        setTimeout(() => this.closeExpiredNotification(notificationId), details.timeout);
+        // 后台空闲约 30s 会被终止，计时器随之消失，由 alarm 唤醒后台补上。
+        // 不能只用 alarm：它可能延迟触发，且 Chrome 不支持短于 30s 的
+        if (details.timeout >= NOTIFICATION_ALARM_MIN_MS) {
+          try {
+            await chrome.alarms.create(`${NOTIFICATION_ALARM_PREFIX}${notificationId}`, {
+              when: Date.now() + Number(details.timeout),
             });
+          } catch (e) {
+            this.logger.warn("GM_notification create timeout alarm", Logger.E(e));
           }
-          cacheInstance.del(`GM_notification:${notificationId}`);
-        }, details.timeout);
+        }
       }
       return notificationId;
     }
@@ -1578,7 +1606,41 @@ export default class GMApi {
     }
   }
 
+  // 计时器与 alarm 都会执行：取出记录的一方负责通知脚本，另一方不再重复
+  private async closeExpiredNotification(notificationId: string) {
+    chrome.alarms.clear(`${NOTIFICATION_ALARM_PREFIX}${notificationId}`);
+    const data = await cacheInstance.tx(
+      `GM_notification:${notificationId}`,
+      (data: NotificationData | undefined, tx) => {
+        if (data) tx.del();
+        return data;
+      }
+    );
+    chrome.notifications.clear(notificationId);
+    if (!data) return;
+    this.gmExternalDependencies.emitEventToTab(data.sender, {
+      event: "GM_notification",
+      eventId: notificationId,
+      uuid: data.uuid,
+      data: {
+        event: "close",
+        params: {
+          byUser: false,
+        },
+      } as NotificationMessageOption,
+    });
+  }
+
   handlerNotification() {
+    chrome.alarms.onAlarm.addListener((alarm) => {
+      const lastError = chrome.runtime.lastError;
+      if (lastError) {
+        console.error("chrome.runtime.lastError in chrome.alarms.onAlarm:", lastError);
+      }
+      if (alarm.name.startsWith(NOTIFICATION_ALARM_PREFIX)) {
+        this.closeExpiredNotification(alarm.name.slice(NOTIFICATION_ALARM_PREFIX.length));
+      }
+    });
     const send = async (
       event: NotificationMessageOption["event"],
       notificationId: string,
@@ -1625,6 +1687,7 @@ export default class GMApi {
         byUser,
       });
       cacheInstance.del(`GM_notification:${notificationId}`);
+      chrome.alarms.clear(`${NOTIFICATION_ALARM_PREFIX}${notificationId}`);
     });
     chrome.notifications.onClicked.addListener((notificationId) => {
       const lastError = chrome.runtime.lastError;
@@ -1665,7 +1728,7 @@ export default class GMApi {
         if (isInitiatedBySC(details)) {
           const markerID = scXhrRequests.get(details.requestId);
           if (markerID) {
-            redirectedUrls.set(markerID, details.redirectUrl);
+            redirectedUrls.set(markerID, stripRequestMarker(details.redirectUrl, markerID));
           }
         }
       },
@@ -1730,7 +1793,10 @@ export default class GMApi {
           }
           const markerID = scXhrRequests.get(reqId);
           if (!markerID) return undefined;
-          redirectedUrls.set(markerID, details.url);
+          redirectedUrls.set(markerID, stripRequestMarker(details.url, markerID));
+          // 开始下一跳时，前一跳的 headers 不再是最终响应的，不能交给脚本。
+          // 不在 onBeforeRedirect 中清除：Chrome 在 redirect: "manual" 时也会触发它，而脚本要读取该响应的 Location
+          headersReceivedMap.delete(markerID);
         }
         return undefined;
       },
@@ -1762,8 +1828,12 @@ export default class GMApi {
             return undefined;
           }
           const ruleID = modifier.rule.id;
+          // 能按请求辨认时，在请求头发出后就换成重定向用的规则，不必等收到重定向才与下一跳竞争
+          const urlFilter = gmXhrRequestLinker.requestUrlFilter(markerID);
+          if (urlFilter) modifier.rule = toRedirectRule(modifier.rule, urlFilter);
+          const addRules = urlFilter ? [modifier.rule] : [];
           modifier.ruleUpdate = modifier.ruleUpdate
-            .then(() => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleID] }))
+            .then(() => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleID], addRules }))
             .catch((e) => console.error("chrome.declarativeNetRequest.updateSessionRules:", e));
           void modifier.ruleUpdate.then(modifier.release);
         }
@@ -1808,6 +1878,8 @@ export default class GMApi {
                   // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Location
                   // <url> May be relative to the request URL or an absolute URL.
                   const url = new URL(header.value, details.url);
+                  // 重定向目标没有 fragment 时继承原请求的，urlFilter 按含 fragment 的 URL 匹配
+                  if (!url.hash) url.hash = new URL(details.url).hash;
                   if (url.href) {
                     location = url.href;
                   }
@@ -1819,24 +1891,11 @@ export default class GMApi {
 
             // 如果是重定向，并且不是manual模式，则需要重新设置dnr规则
             if (location && redirectNotManual) {
-              // 处理重定向后的unsafeHeader
-              // 使用 object clone 避免 DNR API 新旧rule冲突
-              const newRule = {
-                ...rule,
-                condition: {
-                  ...rule.condition,
-                  // 修改匹配链接。重定向目标的规则不经 gate 排队：
-                  // 同时直接请求该目标 URL 且请求头不同的请求仍可能命中它（不含 cookie），与 #1870 之前相同
-                  urlFilter: exactUrlFilter(location),
-                },
-                action: {
-                  ...rule.action,
-                  // 不处理cookie
-                  requestHeaders: rule.action.requestHeaders?.filter(
-                    (header) => header.header.toLowerCase() !== "cookie"
-                  ),
-                },
-              };
+              // 重定向目标继承了标记：onSendHeaders 换上的规则已经能匹配它
+              if (getMarkerID(location) === markerID) return;
+              // 处理重定向后的unsafeHeader。重定向目标的规则不经 gate 排队：
+              // 同时直接请求该目标 URL 且请求头不同的请求仍可能命中它（不含 cookie），与 #1870 之前相同
+              const newRule = toRedirectRule(rule, exactUrlFilter(location));
               modifier.rule = newRule;
               modifier.ruleUpdate = modifier.ruleUpdate
                 .then(() =>

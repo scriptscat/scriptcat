@@ -38,6 +38,10 @@ export class Runtime {
     retryTime: number;
   }[] = [];
 
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  private readonly retryClockStart = performance.now();
+
   // 供 GM_info.userLanguage 使用，由 SW 经 setSandboxLanguage 同步；收到之前未知，为空串
   userLanguage = "";
 
@@ -47,26 +51,35 @@ export class Runtime {
     private readonly extensionEnvAsync: Promise<TExtensionEnv | undefined>
   ) {
     this.logger = LoggerCore.getInstance().logger({ component: "sandbox" });
-    // 重试队列,5s检查一次
-    setInterval(() => {
-      if (!this.retryList.length) {
-        return;
+  }
+
+  // 重试队列,5s检查一次，队列为空时停止。检查时间点从创建时起固定，不随脚本加入的时间改变，
+  // 否则加入时已到期的脚本也要再等满 5s。不直接等到到期时间：系统休眠会使长定时器推迟
+  private scheduleRetryCheck() {
+    if (this.retryTimer !== undefined || !this.retryList.length) return;
+    const delay = 5000 - ((performance.now() - this.retryClockStart) % 5000);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.checkRetryList();
+      this.scheduleRetryCheck();
+    }, delay);
+  }
+
+  private checkRetryList() {
+    const now = Date.now();
+    const retryList = [];
+    for (let i = 0; i < this.retryList.length; i += 1) {
+      const item = this.retryList[i];
+      if (item.retryTime < now) {
+        this.retryList.splice(i, 1);
+        i -= 1;
+        retryList.push(item.script);
       }
-      const now = Date.now();
-      const retryList = [];
-      for (let i = 0; i < this.retryList.length; i += 1) {
-        const item = this.retryList[i];
-        if (item.retryTime < now) {
-          this.retryList.splice(i, 1);
-          i -= 1;
-          retryList.push(item.script);
-        }
-      }
-      for (const script of retryList) {
-        script.nextruntime = 0;
-        this.execScript(script);
-      }
-    }, 5000);
+    }
+    for (const script of retryList) {
+      script.nextruntime = 0;
+      this.execScript(script);
+    }
   }
 
   joinRetryList(script: ScriptLoadInfo) {
@@ -76,6 +89,7 @@ export class Runtime {
         retryTime: script.nextruntime,
       });
       this.retryList.sort((a, b) => a.retryTime - b.retryTime);
+      this.scheduleRetryCheck();
     }
   }
 

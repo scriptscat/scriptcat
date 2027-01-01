@@ -347,4 +347,35 @@ describe.concurrent("stackAsyncTask 测试", () => {
     expect(order).toEqual([0, 1, 2, 3, 4]);
     expect(results).toEqual([0, 1, 2, 3, 4]);
   });
+
+  // 很多 key 只用一次，只留下固定数量的空闲队列；还有任务的队列必须留下，否则同 key 的后续任务会与它并发
+  it.concurrent.each([
+    [
+      "逐个",
+      async (run: (i: number) => Promise<unknown>) => {
+        for (let i = 0; i < 700; i++) await run(i);
+      },
+    ],
+    ["同时", (run: (i: number) => Promise<unknown>) => Promise.all(Array.from({ length: 700 }, (_, i) => run(i)))],
+  ])("大量新 key %s用完并移除后，仍有任务的队列保持串行，其后可继续使用", async (_label, submit) => {
+    const busy = generateKey("busy");
+    const order: string[] = [];
+    // 先变空一次，使它进入保留名单，之后在执行任务期间被挤出
+    await stackAsyncTask(busy, () => order.push("first"));
+    const gate = setupBlockingTask(busy);
+    await submit((i) => stackAsyncTask(generateKey(`once-${i}`), () => i));
+
+    const second = stackAsyncTask(busy, () => {
+      order.push("second");
+      // 执行期间再次加入同 key 的任务
+      return void stackAsyncTask(busy, () => order.push("third"));
+    });
+    await flush();
+    expect(order).toEqual(["first"]);
+
+    gate.resolve();
+    await second;
+    await stackAsyncTask(busy, () => order.push("fourth"));
+    expect(order).toEqual(["first", "second", "third", "fourth"]);
+  });
 });

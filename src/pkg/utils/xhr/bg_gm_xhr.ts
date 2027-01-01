@@ -216,10 +216,16 @@ export class BgGMXhr {
   };
 
   callback(result: BgGMXhrCallbackResult) {
+    const { finalUrl } = this.resultParams;
+    const { responseURL } = result;
+    // webRequest 事件可能晚于响应送达（Firefox 中响应很快或命中缓存时），此时记录的是空值或重定向前一跳的，以响应自身的为准。
+    // responseURL 不含 fragment；manual 时脚本要读取的是重定向响应，只有 webRequest 能提供
+    const isOutdated =
+      this.details.redirect !== "manual" && !!responseURL && finalUrl.replace(/#.*$/s, "") !== responseURL;
     const data = {
       ...result,
-      finalUrl: this.resultParams.finalUrl,
-      responseHeaders: this.resultParams.responseHeaders || result.responseHeaders || "",
+      finalUrl: isOutdated ? responseURL : finalUrl,
+      responseHeaders: (!isOutdated && this.resultParams.responseHeaders) || result.responseHeaders || "",
     };
     const eventType = result.eventType;
     const msg: TMessageCommAction = {
@@ -288,6 +294,7 @@ export class BgGMXhr {
       this.abort = baseXHR.abort.bind(baseXHR);
 
       const url = details.url;
+      const requestUrl = gmXhrRequestLinker.requestUrl(url, this.markerID);
       if (details.overrideMimeType) {
         baseXHR.overrideMimeType(details.overrideMimeType);
       }
@@ -328,8 +335,9 @@ export class BgGMXhr {
             responseHeaders = normalizeResponseHeaders(xhr.getAllResponseHeaders());
           }
           if (!(xhr instanceof FetchXHR)) {
-            const response = xhr.response;
             if (xhr.readyState === 4 && eventType === "readystatechange") {
+              // 只在完成后读取：接收途中读取会使浏览器每次都把已收到的部分重新生成字符串
+              const response = xhr.response;
               if (xhrResponseType === "" || xhrResponseType === "text") {
                 this.onDataReceived({ chunk: false, type: "text", data: xhr.responseText });
               } else if (xhrResponseType === "arraybuffer" && response instanceof ArrayBuffer) {
@@ -337,6 +345,8 @@ export class BgGMXhr {
               }
             }
           }
+
+          const errorMsg = (err as Error)?.message || err || "Unknown Error";
 
           const result: BgGMXhrCallbackResult = {
             /*
@@ -370,7 +380,8 @@ export class BgGMXhr {
             responseHeaders: responseHeaders,
             responseURL: xhr.responseURL,
             // How to get the error message in native XHR ?
-            error: eventType !== "error" ? undefined : (err as Error)?.message || err || "Unknown Error",
+            // 浏览器的错误信息可能含有实际请求的 URL，换回脚本传入的
+            error: eventType !== "error" ? undefined : `${errorMsg}`.replaceAll(requestUrl, () => url),
           } satisfies BgGMXhrCallbackResult;
 
           if (isProgressEvt) {
@@ -391,7 +402,7 @@ export class BgGMXhr {
         baseXHR.onloadend = callback;
       }
 
-      baseXHR.open(details.method ?? "GET", url, true, details.user, details.password);
+      baseXHR.open(details.method ?? "GET", requestUrl, true, details.user, details.password);
 
       if (details.responseType === "blob" || details.responseType === "document") {
         const err = new Error(
@@ -475,7 +486,7 @@ export class BgGMXhr {
         rawData = new Blob([rawData], { type: "application/octet-stream" });
       }
 
-      await gmXhrRequestLinker.send(baseXHR, rawData ?? null, { markerID: this.markerID, url });
+      await baseXHR.send(rawData ?? null);
     };
 
     await prepareXHR();
@@ -488,10 +499,22 @@ export class BgGMXhr {
 
   do() {
     this.bgXhrRequestFn().catch((e: any) => {
-      this.abort?.();
-      // 请求未能发出时不会有 loadend，在这里收尾以释放 DNR 规则和 gate 占位
-      this.onloaded?.();
       console.error(e);
+      this.abort?.();
+      // 请求未能发出时 xhr 不会触发任何结束事件。在这里补上，脚本才会收到错误，
+      // 后台（offscreen 时经消息）也才会收尾并释放 DNR 规则和 gate 占位
+      const failure = {
+        useFetch: false,
+        ok: false,
+        contentType: "",
+        readyState: 4,
+        status: 0,
+        statusText: "",
+        responseHeaders: "",
+        responseURL: "",
+      } as const;
+      this.callback({ ...failure, eventType: "error", error: e?.message || "Unknown Error" });
+      this.callback({ ...failure, eventType: "loadend", error: undefined });
     });
     this.msgConn.onDisconnect(this.handleDisconnect);
   }

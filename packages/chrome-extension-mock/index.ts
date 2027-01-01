@@ -13,6 +13,7 @@ import MockUserScripts from "./user_scripts";
 import Action from "./action";
 import WebNavigation from "./web_navigation";
 import Scripting from "./scripting";
+import Alarms from "./alarms";
 
 const chromeMock = {
   tabs: new MockTab(),
@@ -30,10 +31,12 @@ const chromeMock = {
   action: new Action(),
   webNavigation: new WebNavigation(),
   scripting: new Scripting(),
+  alarms: new Alarms(),
   init() {
     this.downloads.reset();
     this.permissions.reset();
     this.webRequest.reset();
+    this.alarms.reset();
   },
 };
 
