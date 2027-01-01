@@ -489,9 +489,6 @@ export class ScriptService {
         } catch (restoreError) {
           logger.error("could not restore local watch session after install error", Logger.E(restoreError));
         }
-      } else if (codeInstalled && replacedWatchId !== undefined) {
-        // 写入后的步骤即使失败，也要通知已被替换代码的监听会话。
-        this.publishInstallScript(script, { update, upsertBy, codeInstall: { replacedWatchId } });
       }
       throw e;
     });

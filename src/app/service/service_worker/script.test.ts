@@ -82,7 +82,15 @@ export const buildService = () => {
   service.scriptCodeDAO.useCache = false;
   // 复用 service 自己持有的实例（而非各 new 一份）：ScriptService 只给这两个 DAO 开了缓存，
   // 若测试另起一份未缓存的实例，写读会各自维护一份模块内缓存，读写顺序一旦不再是先写后读就会静默错数据。
-  return { service, mq, scriptDAO, systemConfig, trashDAO: service.trashScriptDAO, codeDAO: service.scriptCodeDAO };
+  return {
+    service,
+    mq,
+    scriptDAO,
+    systemConfig,
+    resourceService,
+    trashDAO: service.trashScriptDAO,
+    codeDAO: service.scriptCodeDAO,
+  };
 };
 
 const saveTrashWithCode = (dao: TrashScriptDAO, overrides: Partial<TrashScript>, code = "// trash code") =>
@@ -143,6 +151,20 @@ describe("local watch install ordering", () => {
     const restarted = buildService().service;
     await restarted.installScript({ script, code: "late save", watch: { id: "first-worker", start: false } });
     expect((await codeDAO.get(script.uuid))?.code).toBe("external");
+  });
+
+  it("revokes a watcher after code is written without broadcasting a failed install as successful", async () => {
+    const { service, codeDAO, mq, resourceService } = buildService();
+    const script = makeScript({ uuid: randomUUID() });
+    const watch = { id: "prior-watch", start: false };
+    await service.installScript({ script, code: "local", watch: { ...watch, start: true } });
+    const publish = vi.spyOn(mq, "publish");
+    vi.spyOn(resourceService, "updateResourceByTypes").mockRejectedValueOnce(new Error("resource refresh failed"));
+
+    await expect(service.installScript({ script, code: "replacement" })).rejects.toThrow("resource refresh failed");
+    await service.installScript({ script, code: "late save", watch });
+    expect((await codeDAO.get(script.uuid))?.code).toBe("replacement");
+    expect(publish).not.toHaveBeenCalledWith("installScript", expect.anything());
   });
 });
 
