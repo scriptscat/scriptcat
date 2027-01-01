@@ -27,6 +27,7 @@ const tplPlugin = {
 //   - inject.js 的启动与两个环境间的传值，依赖 vmThreads 的 VM 上下文里缺少或不同的原生流、Blob、类型化数组与
 //     performance 访问器：page_startup、page_runtime、page_host、page_bridge、remote_peer、response_stream、runtime 的 test.ts
 //   - 替换 Dexie 的 IndexedDB 来源并打开 dao.ts 的 Dexie 单例，共享模块会泄漏给其它文件：migrate.test.ts、logger.test.ts
+//   - 浏览器类型在模块加载时判断，需在导入前设为 Firefox：gm_xhr_firefox.test.ts
 const ISOLATED = [
   "src/app/migrate.test.ts",
   "src/app/repo/logger.test.ts",
@@ -41,6 +42,7 @@ const ISOLATED = [
   "src/app/service/service_worker/runtime.test.ts",
   "src/page_bridge.test.ts",
   "packages/message/remote_peer.test.ts",
+  "src/app/service/service_worker/gm_api/gm_xhr_firefox.test.ts",
 ];
 
 const BASE_EXCLUDE = ["**/node_modules/**", "**/.claude/**", "**/.dev-kit/**", "e2e/**"];

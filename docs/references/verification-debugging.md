@@ -33,7 +33,7 @@ Key extension URLs (replace `<id>` with `extensionId`):
 | Options / dashboard | `chrome-extension://<id>/src/options.html` |
 | Popup | `chrome-extension://<id>/src/popup.html` |
 | Script editor | `chrome-extension://<id>/src/options.html#/script/editor` |
-| Install flow | `chrome-extension://<id>/src/install.html?url=<encoded userscript url>` |
+| Install flow | `chrome-extension://<id>/src/install.html?url=<raw userscript url>` — do not encode it, see [script install links](../architecture.md#script-install-links) |
 
 ## Common gotchas
 

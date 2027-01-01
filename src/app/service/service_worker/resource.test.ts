@@ -475,6 +475,49 @@ function dataUriResource(): Resource {
   };
 }
 
+describe("ResourceService - 新下载的资源也校验 SRI", () => {
+  const CODE = "lib()";
+  let service: ResourceService;
+  let url: string;
+  let integrity: string;
+  let n = 0;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    service = new ResourceService({} as Group, {} as IMessageQueue);
+    url = `https://example.com/sri-${n++}.js`;
+    mockFetch.mockImplementation(async () => mockResponse(textBlob(CODE), 200, "text/javascript"));
+    integrity = (await service.calculateHash(textBlob(CODE))).sha256;
+  });
+
+  const load = async (hash: string) => {
+    const key = `${url}#sha256=${hash}`;
+    const [res] = await service.getResourceByTypes(normalScript("sri", { require: [key] }), ["require"]);
+    return res[key].content;
+  };
+
+  it("没有记录而即时下载时，校验不通过的内容第一次就不会交给脚本", async () => {
+    const first = await load("0".repeat(64));
+    expect(first).toContain("SRI error");
+    expect(await load("0".repeat(64))).toBe(first);
+  });
+
+  it("校验通过时返回下载的内容", async () => {
+    expect(await load(integrity)).toBe(CODE);
+  });
+
+  it("强制更新后返回的内容也经过校验", async () => {
+    const res = await service.getResource("sri", `${url}#sha256=${"0".repeat(64)}`, "require", true);
+    expect(res?.content).toContain("SRI error");
+  });
+
+  it("保存的是原内容，不影响以正确 hash 引用同一 URL 的脚本", async () => {
+    await load("0".repeat(64));
+    expect((await service.resourceDAO.get(url))?.content).toBe(CODE);
+    expect(await load(integrity)).toBe(CODE);
+  });
+});
+
 describe("ResourceService - resource list and chunks", () => {
   let service: ResourceService;
   const listScript = (resources: Record<string, string>) =>
