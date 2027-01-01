@@ -9,13 +9,19 @@ export async function navigateAndWait(
   timeoutMs: number,
   signal?: AbortSignal
 ): Promise<{ tabId: number; loaded: boolean }> {
+  const restored = new Set<number>();
   const started = new Set<number>();
   const completed = new Set<number>();
   let tabId: number | undefined;
   let onLoaded = () => {};
-  const listener = (updatedTabId: number, { status, url }: { status?: string; url?: string }) => {
-    // 只改 hash 时 Firefox 没有 loading，但 complete 会带上新网址
-    if (status === "loading" || url) started.add(updatedTabId);
+  const listener = (
+    updatedTabId: number,
+    { status, url, discarded }: { status?: string; url?: string; discarded?: boolean }
+  ) => {
+    if (discarded === false) restored.add(updatedTabId);
+    // 只改 hash 时 Firefox 没有 loading，但 complete 会带上新网址。
+    // 恢复已丢弃的标签页时，它会先补发一次同样形式的旧页面 complete，不能算
+    if (status === "loading" || (url && !restored.has(updatedTabId))) started.add(updatedTabId);
     if (status === "complete" && started.has(updatedTabId)) completed.add(updatedTabId);
     if (tabId !== undefined && completed.has(tabId)) onLoaded();
   };

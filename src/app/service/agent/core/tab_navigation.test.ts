@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { navigateAndWait } from "./tab_navigation";
 
-type Change = { status?: string; url?: string };
+type Change = { status?: string; url?: string; discarded?: boolean };
 
 describe("navigateAndWait 发起导航并等待新页面加载完成", () => {
   const listeners = new Set<(tabId: number, change: Change) => void>();
@@ -36,6 +36,11 @@ describe("navigateAndWait 发起导航并等待新页面加载完成", () => {
       [{ status: "loading" }, { status: "loading", url: "https://a.test/b" }, { status: "complete" }],
     ],
     ["Firefox 只改 hash，没有 loading", [{ status: "complete" }], [{ status: "complete", url: "https://a.test/a#x" }]],
+    [
+      "Firefox 恢复已丢弃的标签页，先补发旧页面的完成状态",
+      [{ discarded: false }, { status: "complete", url: "https://a.test/a" }],
+      [{ status: "loading" }, { status: "loading", url: "https://a.test/a" }, { status: "complete" }],
+    ],
     ["Chrome 普通导航", [], [{ status: "loading", url: "https://a.test/b" }, { status: "complete" }]],
   ])("%s", async (_name, stale, changes) => {
     const done = vi.fn();
