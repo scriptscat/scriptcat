@@ -427,7 +427,7 @@ export class ScriptService {
     ) {
       delete script.subscribeUrl;
     }
-    // Revoke the old lease before a replacement can write. A suspended worker cannot revive a revoked lease.
+    // 替换写入前撤销旧会话，避免 Service Worker 重启后仍接受旧请求。
     const replacedWatchId = previousWatchId !== watch?.id ? previousWatchId : undefined;
     if (replacedWatchId !== undefined) await chrome.storage.session.remove(watchKey);
     let codeInstalled = false;
@@ -490,7 +490,7 @@ export class ScriptService {
           logger.error("could not restore local watch session after install error", Logger.E(restoreError));
         }
       } else if (codeInstalled && replacedWatchId !== undefined) {
-        // A post-write failure must still stop a watcher whose code was already replaced.
+        // 写入后的步骤即使失败，也要通知已被替换代码的监听会话。
         this.publishInstallScript(script, { update, upsertBy, codeInstall: { replacedWatchId } });
       }
       throw e;
