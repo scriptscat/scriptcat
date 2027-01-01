@@ -5,7 +5,10 @@ import { DNRHeaderModifierGate } from "./dnr_header_modifier_gate";
 export const scXhrRequests = new Map<string, string>(); // 关联SC后台发出的 xhr/fetch 的 requestId
 export const redirectedUrls = new Map<string, string>(); // 关联SC后台发出的 xhr/fetch 的 redirectUrl
 export const nwErrorResults = new Map<string, string>(); // 关联SC后台发出的 xhr/fetch 的 network error
-export const nwErrorResultPromises = new Map<string, any>();
+// 浏览器已报告结束（onCompleted / onErrorOccurred）的请求
+export const finishedRequests = new Set<string>();
+// 正在等待 webRequest 事件的请求。收到它的事件后调用；脚本已断开时传入 true 放弃等待
+export const reportWaiters = new Map<string, (abandoned?: boolean) => void>();
 // net::ERR_NAME_NOT_RESOLVED, net::ERR_CONNECTION_REFUSED, net::ERR_ABORTED, net::ERR_FAILED
 
 // 接收 xhr/fetch 的 responseHeaders
@@ -13,10 +16,34 @@ export const headersReceivedMap = new Map<
   string,
   { url: string; responseHeaders: chrome.webRequest.HttpHeader[] | undefined | null; statusCode: number | null }
 >();
-// 正在等待 onHeadersReceived 的请求，更新 headersReceivedMap 后调用
-export const headersReceivedWaiters = new Map<string, () => void>();
-// 实测通常晚几毫秒到几十毫秒，机器繁忙时可达数百毫秒；只有不触发事件的网址会等满
-const HEADERS_WAIT_LIMIT_MS = 500;
+// 浏览器不报告受限网站等的请求，也不报告未能发出的请求，只能靠时限判断
+const UNREPORTED_WAIT_LIMIT_MS = 1000;
+// 等到时限仍没有报告的网站，不让它的每个请求都等；收到它的事件后移除
+export const unreportedOrigins = new Set<string>();
+
+/**
+ * webRequest 事件与响应各走各的通道，先后不定，事件晚多久也取决于机器负载，不能用时限判断它会不会来。
+ * 但浏览器报告过的请求必然会报告到结束，所以只对还没有报告过的请求计时。
+ * @returns 到时限仍没有报告时为 false
+ */
+const waitForReport = (markerID: string, isReported: () => boolean, isSettled: () => boolean) => {
+  if (isSettled()) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const finish = (reported: boolean) => {
+      clearTimeout(timer);
+      reportWaiters.delete(markerID);
+      resolve(reported);
+    };
+    const timer = setTimeout(() => finish(false), UNREPORTED_WAIT_LIMIT_MS);
+    const check = (abandoned = false) => {
+      if (abandoned || finishedRequests.has(markerID) || isSettled()) finish(true);
+      else if (isReported()) clearTimeout(timer);
+    };
+    reportWaiters.set(markerID, check);
+    check();
+  });
+};
+
 // 特殊方式处理：以 DNR Rule per request 方式处理 header 修改 (e.g. cookie, unsafeHeader)
 export const headerModifierMap = new Map<
   string,
@@ -42,22 +69,25 @@ export class SWRequestResultParams {
 
   /**
    * Firefox 的 onHeadersReceived 常晚于响应送达，而 Set-Cookie 与 redirect: "manual" 时的 Location 只有它能提供，
-   * 所以在第一次回传响应前等它。受限网站等不会触发事件，等待须有上限
+   * 所以在第一次回传响应前等它
    */
   async waitForHeaders(responseURL: string | undefined) {
     if (this.headersWaited || !isFirefox() || !responseURL || !/^https?:/.test(responseURL)) return;
     this.headersWaited = true;
-    const isReceived = () => headersReceivedMap.get(this.markerID)?.url === responseURL;
-    if (isReceived()) return;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, HEADERS_WAIT_LIMIT_MS);
-      headersReceivedWaiters.set(this.markerID, () => {
-        if (!isReceived()) return;
-        clearTimeout(timer);
-        resolve();
-      });
-    });
-    headersReceivedWaiters.delete(this.markerID);
+    const { origin } = new URL(responseURL);
+    if (unreportedOrigins.has(origin)) return;
+    const { markerID } = this;
+    const reported = await waitForReport(
+      markerID,
+      // 重定向后只看最终网址：前一跳报告过，不代表最终网址也会报告
+      () => redirectedUrls.get(markerID)?.replace(/#.*$/s, "") === responseURL,
+      () => headersReceivedMap.get(markerID)?.url === responseURL
+    );
+    if (!reported) unreportedOrigins.add(origin);
+  }
+
+  stopWaiting() {
+    reportWaiters.get(this.markerID)?.(true);
   }
 
   get statusCode() {
@@ -113,6 +143,8 @@ export interface GMXhrStrategy {
   ): Promise<void>;
 }
 
+const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
+
 // fetch策略
 export class GMXhrFetchStrategy implements GMXhrStrategy {
   protected requestUrl: string = "";
@@ -138,19 +170,12 @@ export class GMXhrFetchStrategy implements GMXhrStrategy {
       this.resultParam.resultParamFinalUrl = this.requestUrl;
       msg.data.finalUrl = this.requestUrl;
     } else if (msg.action === "onerror" && this.isRedirectError && msg.data) {
-      let nwErr = nwErrorResults.get(this.resultParam.markerID);
-      if (!nwErr) {
-        // 等 Network Error 捕捉
-        await Promise.race([
-          new Promise((resolve) => {
-            nwErrorResultPromises.set(this.resultParam.markerID, resolve);
-          }),
-          new Promise((r) => setTimeout(r, 800)),
-        ]);
-        nwErrorResultPromises.delete(this.resultParam.markerID);
-        nwErr = nwErrorResults.get(this.resultParam.markerID);
-      }
-      if (nwErr) {
+      const { markerID } = this.resultParam;
+      // Firefox 把被拒绝的重定向当作正常完成，不触发 onErrorOccurred
+      const isFailureReported = () =>
+        nwErrorResults.has(markerID) || REDIRECT_STATUS.has(headersReceivedMap.get(markerID)?.statusCode ?? 0);
+      await waitForReport(markerID, () => !!scXhrRequests.get(markerID), isFailureReported);
+      if (isFailureReported()) {
         msg.data.status = 408;
         msg.data.statusText = "";
         msg.data.responseHeaders = "";

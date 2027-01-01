@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { scXhrRequests } from "./gm_xhr";
 import { createGmXhrHarness } from "./gm_xhr_test_harness";
 
 // 浏览器类型与扩展 origin 在模块加载时读取，须在导入前设定
@@ -117,7 +118,7 @@ describe("Firefox 后台的 GM_xmlhttpRequest", () => {
 
     await vi.waitFor(
       async () => {
-        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(1000);
         expect(messages.at(-1)?.action).toBe("onloadend");
       },
       { interval: 5 }
@@ -126,6 +127,89 @@ describe("Firefox 后台的 GM_xmlhttpRequest", () => {
     expect(data.finalUrl).toBe("https://api.test/b");
     expect(data.responseHeaders).toContain("x-final:yes");
     expect(data.responseHeaders).not.toContain("location");
+  });
+
+  it.each([
+    ["响应到达时已报告", true],
+    ["等待期间才报告", false],
+  ])("浏览器报告过该网址的请求（%s）时，onHeadersReceived 再晚也等到为止", async (_name, before) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { url, resolve, messages } = await request({ url: "https://api.test/a" });
+    const report = () => {
+      emit("onBeforeRequest", "1", url);
+      emit("onBeforeSendHeaders", "1", url);
+    };
+    if (before) report();
+    resolve(responseFrom("https://api.test/a"));
+    await vi.advanceTimersByTimeAsync(100);
+    if (!before) report();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(messages.map(({ action }) => action)).not.toContain("onload");
+
+    emit("onHeadersReceived", "1", url, { statusCode: 200, responseHeaders: [{ name: "Set-Cookie", value: "a=1" }] });
+    expect((await loaded(messages)).responseHeaders).toBe("Set-Cookie:a=1");
+  });
+
+  it("浏览器不报告的网站只在第一个请求等到时限，收到它的事件后恢复等待", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const send = async (path: string) => {
+      const sent = await request({ url: `https://unreported.test/${path}` });
+      sent.resolve(responseFrom(`https://unreported.test/${path}`));
+      return sent;
+    };
+    const first = await send("1");
+    await vi.advanceTimersByTimeAsync(1000);
+    await loaded(first.messages);
+
+    const second = await send("2");
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+    expect(second.messages.at(-1)?.action).toBe("onloadend");
+
+    emit("onBeforeSendHeaders", "9", second.url);
+    const third = await send("3");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(third.messages.map(({ action }) => action)).not.toContain("onload");
+  });
+
+  it("浏览器报告请求已结束却没有给出 headers 时不再等待", async () => {
+    const { url, resolve, messages } = await request({ url: "https://api.test/a" });
+    emit("onBeforeRequest", "1", url);
+    emit("onBeforeSendHeaders", "1", url);
+    resolve(responseFrom("https://api.test/a", { headers: { "x-final": "yes" } }));
+    await settle();
+    emit("onCompleted", "1", url, { statusCode: 200 });
+
+    expect((await loaded(messages)).responseHeaders).toContain("x-final:yes");
+  });
+
+  it("脚本在等待期间断开时放弃等待并收尾", async () => {
+    scXhrRequests.clear();
+    const { url, resolve, disconnect } = await request({ url: "https://api.test/a" });
+    emit("onBeforeRequest", "1", url);
+    emit("onBeforeSendHeaders", "1", url);
+    resolve(responseFrom("https://api.test/a"));
+    await settle();
+    expect(scXhrRequests.size).toBeGreaterThan(0);
+
+    disconnect();
+
+    await vi.waitFor(() => expect(scXhrRequests.size).toBe(0));
+  });
+
+  it.each([
+    ["重定向被拒绝：Firefox 视为正常完成，不触发 onErrorOccurred", 302, 408],
+    ["响应完整但读取失败", 200, 0],
+  ])('redirect: "error" 失败（%s）时，不必等到时限就得到状态码', async (_name, statusCode, expected) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { url, resolve, messages } = await request({ url: "https://api.test/a", redirect: "error" });
+    resolve(Promise.reject(new TypeError("NetworkError when attempting to fetch resource.")));
+    emit("onBeforeRequest", "1", url);
+    emit("onBeforeSendHeaders", "1", url);
+    emit("onHeadersReceived", "1", url, { statusCode, responseHeaders: [{ name: "Location", value: "/b" }] });
+    emit("onCompleted", "1", url, { statusCode });
+
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(messages.find(({ action }) => action === "onerror")?.data.status).toBe(expected);
   });
 
   it("浏览器的错误信息含有请求 URL 时，脚本看到的是原网址", async () => {

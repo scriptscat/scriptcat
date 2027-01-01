@@ -3,6 +3,7 @@ import { GetSenderType, type IGetSender } from "@Packages/message/server";
 import type { MessageConnect, TMessage } from "@Packages/message/types";
 import type { GMApiRequest } from "../types";
 import GMApi from "./gm_api";
+import { unreportedOrigins } from "./gm_xhr";
 
 type Rule = chrome.declarativeNetRequest.Rule;
 type Details = Record<string, unknown>;
@@ -15,6 +16,7 @@ const EVENTS = [
   "onSendHeaders",
   "onHeadersReceived",
   "onResponseStarted",
+  "onCompleted",
 ] as const;
 
 /** 以记录下来的浏览器事件驱动 GM_xmlhttpRequest；请求由 stub 的 fetch 发出，由用例决定何时响应 */
@@ -28,6 +30,7 @@ export const createGmXhrHarness = () => {
 
   const setup = () => {
     handlers.clear();
+    unreportedOrigins.clear();
     rules.clear();
     fetches = [];
     origin = new URL(original.chrome.runtime.getURL("/")).origin;
@@ -63,9 +66,10 @@ export const createGmXhrHarness = () => {
 
   const request = async (details: Partial<GMSend.XHRDetails>) => {
     const messages: TMessage[] = [];
+    const onDisconnects: (() => void)[] = [];
     const connect = {
       sendMessage: (message: TMessage) => messages.push(message),
-      onDisconnect: () => {},
+      onDisconnect: (fn: () => void) => onDisconnects.push(fn),
     } as unknown as MessageConnect;
     const sender = {
       isType: (type: GetSenderType) => type === GetSenderType.CONNECT,
@@ -76,7 +80,7 @@ export const createGmXhrHarness = () => {
     const params = [{ method: "GET", anonymous: true, ...details }];
     await gmApi.GM_xmlhttpRequest({ params } as GMApiRequest<[GMSend.XHRDetails]>, sender);
     await vi.waitFor(() => expect(fetches.length).toBe(count + 1));
-    return { ...fetches[count], messages };
+    return { ...fetches[count], messages, disconnect: () => onDisconnects.forEach((fn) => fn()) };
   };
 
   const emit = (name: (typeof EVENTS)[number], requestId: string, url: string, extra: Details = {}) =>
