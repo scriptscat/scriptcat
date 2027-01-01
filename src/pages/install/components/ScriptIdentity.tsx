@@ -92,12 +92,12 @@ export function ScriptIdentity({
             >
               {name}
             </h1>
-            {version.kind === "install" ? (
+            {version.kind === "install" || !version.changed ? (
               <span
                 data-testid="version-single"
                 className="whitespace-nowrap rounded-md bg-input px-1.5 py-0.5 font-mono text-xs text-foreground"
               >
-                {`v${version.version}`}
+                {`v${version.kind === "install" ? version.version : version.newVersion}`}
               </span>
             ) : (
               <span className="flex flex-wrap items-center gap-1">
