@@ -280,6 +280,7 @@ export function useInstallData(): UseInstallData {
     // agent 关闭时(正式版)不识别 skill 安装入口
     const skill = EnableAgent ? params.get("skill") : null;
     const fid = params.get("file");
+    // url= 之后整段都是未编码的脚本地址，可能自带查询参数：用 params.get 会被解码，并在 & 处截断
     const urlIdx = location.search.indexOf("url=");
     const rawUrl = !uuid && urlIdx !== -1 ? location.search.slice(urlIdx + 4) : null;
     let cancelled = false;

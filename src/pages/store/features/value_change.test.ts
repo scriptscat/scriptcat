@@ -44,11 +44,16 @@ describe("脚本储存变更订阅 subscribeScriptValueChange", () => {
     expect(cb).toHaveBeenCalledTimes(1);
   });
 
-  it("数据多到分片存储后，只改动分片内容、不改变头记录的写入也会通知，名称相近的储存空间不会", async () => {
+  it.each([
+    ["首次分片", 1],
+    ["重排过", 2],
+  ])("%s的储存空间只改动分片内容、不改变头记录的写入也会通知，名称相近的储存空间不会", async (_name, saves) => {
     const dao = new ValueDAO();
     const data = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`k${i}`, 1]));
     await chrome.storage.local.clear();
-    await dao.save("a:shared", { uuid: "u1", data, createtime: 1, updatetime: 1 });
+    for (let i = 0; i < saves; i++) {
+      await dao.save("a:shared", { uuid: "u1", data, createtime: 1, updatetime: 1 });
+    }
     const before = await chrome.storage.local.get(null);
     await dao.commit("a:shared", (await dao.open("a:shared"))!, new Map([["k0", 2]]));
     const after = await chrome.storage.local.get(null);

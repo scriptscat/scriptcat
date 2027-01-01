@@ -15,6 +15,7 @@
 - [The Big Picture](#the-big-picture)
 - [The Five Contexts (Process Model)](#the-five-contexts-process-model)
 - [Message Passing](#message-passing)
+- [Script Install Links](#script-install-links)
 - [Service layer](./references/architecture-services.md)
 - [Script updates & batch update](./references/architecture-script-updates.md)
 - [Data layer (backend taxonomy: Repo\<T\> / DAO\<T\> / OPFSRepo)](./references/architecture-data.md)
@@ -263,6 +264,21 @@ attempt replaces an old one, discard late progress from the old one.
 e.g. [`tests/utils.ts`](../tests/utils.ts) builds the SW/offscreen mock buses from it. The separate `chrome.*`
 mock ([`@Packages/chrome-extension-mock`](../packages/chrome-extension-mock)) is what
 [`tests/vitest.setup.ts`](../tests/vitest.setup.ts) registers globally.
+
+---
+
+## Script Install Links
+
+A userscript link on a web page reaches the install page as `install.html?url=<script URL>`, usually through a
+`declarativeNetRequest` redirect. The query string is part of the script URL and may carry an access token or a
+version, so every step must pass it on unchanged; only the hash may be dropped.
+
+- **Reading:** everything after `url=` is the raw script URL. Take the rest of the string; do not use
+  `URLSearchParams.get("url")`, which decodes it and stops at `&`. For the same reason, do not encode the URL when
+  building the link.
+- **Redirecting:** `regexSubstitution` replaces only the matched part and keeps the rest, so each rule in
+  [`script_install_url.ts`](../src/pkg/utils/script_install_url.ts) must match the whole URL and capture the query
+  string. Otherwise `a.user.js?token=x` can become `a.user.jstoken=x`.
 
 ---
 

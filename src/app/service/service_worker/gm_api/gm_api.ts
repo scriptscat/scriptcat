@@ -81,7 +81,9 @@ import { detachDownloadCallback, startDownload } from "../download";
 import {
   exactUrlFilter,
   isRequestInitiatorOriginMatched,
+  getMarkerID,
   gmXhrRequestLinker,
+  stripRequestMarker,
   type IWebRequestDetails,
 } from "./mv3_utils";
 import { INTERNAL_DNR_PRIORITY } from "../dnr_rule_ids";
@@ -125,6 +127,19 @@ const headersSettled = (markerID: string) => {
     )
     .finally(modifier.release);
 };
+
+// 重定向后使用的规则：匹配条件换成目标的，并且不再带上 cookie
+const toRedirectRule = (
+  rule: chrome.declarativeNetRequest.Rule,
+  urlFilter: string
+): chrome.declarativeNetRequest.Rule => ({
+  ...rule,
+  condition: { ...rule.condition, urlFilter },
+  action: {
+    ...rule.action,
+    requestHeaders: rule.action.requestHeaders?.filter((header) => header.header.toLowerCase() !== "cookie"),
+  },
+});
 
 const cleanupOnAPIError = (requestId: string) => {
   const markerID = scXhrRequests.get(requestId) as string | undefined;
@@ -841,7 +856,7 @@ export default class GMApi {
       }
       const redirectNotManual = params.redirect !== "manual";
 
-      const urlFilter = exactUrlFilter(params.url);
+      const urlFilter = exactUrlFilter(gmXhrRequestLinker.requestUrl(params.url, markerID));
       const release = await dnrHeaderModifierGate.acquire(`${requestMethod} ${urlFilter}`, modifyReqHeaders);
       let ruleId: number | undefined;
       try {
@@ -1713,7 +1728,7 @@ export default class GMApi {
         if (isInitiatedBySC(details)) {
           const markerID = scXhrRequests.get(details.requestId);
           if (markerID) {
-            redirectedUrls.set(markerID, details.redirectUrl);
+            redirectedUrls.set(markerID, stripRequestMarker(details.redirectUrl, markerID));
           }
         }
       },
@@ -1778,7 +1793,10 @@ export default class GMApi {
           }
           const markerID = scXhrRequests.get(reqId);
           if (!markerID) return undefined;
-          redirectedUrls.set(markerID, details.url);
+          redirectedUrls.set(markerID, stripRequestMarker(details.url, markerID));
+          // 开始下一跳时，前一跳的 headers 不再是最终响应的，不能交给脚本。
+          // 不在 onBeforeRedirect 中清除：Chrome 在 redirect: "manual" 时也会触发它，而脚本要读取该响应的 Location
+          headersReceivedMap.delete(markerID);
         }
         return undefined;
       },
@@ -1810,8 +1828,12 @@ export default class GMApi {
             return undefined;
           }
           const ruleID = modifier.rule.id;
+          // 能按请求辨认时，在请求头发出后就换成重定向用的规则，不必等收到重定向才与下一跳竞争
+          const urlFilter = gmXhrRequestLinker.requestUrlFilter(markerID);
+          if (urlFilter) modifier.rule = toRedirectRule(modifier.rule, urlFilter);
+          const addRules = urlFilter ? [modifier.rule] : [];
           modifier.ruleUpdate = modifier.ruleUpdate
-            .then(() => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleID] }))
+            .then(() => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleID], addRules }))
             .catch((e) => console.error("chrome.declarativeNetRequest.updateSessionRules:", e));
           void modifier.ruleUpdate.then(modifier.release);
         }
@@ -1856,6 +1878,8 @@ export default class GMApi {
                   // https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Location
                   // <url> May be relative to the request URL or an absolute URL.
                   const url = new URL(header.value, details.url);
+                  // 重定向目标没有 fragment 时继承原请求的，urlFilter 按含 fragment 的 URL 匹配
+                  if (!url.hash) url.hash = new URL(details.url).hash;
                   if (url.href) {
                     location = url.href;
                   }
@@ -1867,24 +1891,11 @@ export default class GMApi {
 
             // 如果是重定向，并且不是manual模式，则需要重新设置dnr规则
             if (location && redirectNotManual) {
-              // 处理重定向后的unsafeHeader
-              // 使用 object clone 避免 DNR API 新旧rule冲突
-              const newRule = {
-                ...rule,
-                condition: {
-                  ...rule.condition,
-                  // 修改匹配链接。重定向目标的规则不经 gate 排队：
-                  // 同时直接请求该目标 URL 且请求头不同的请求仍可能命中它（不含 cookie），与 #1870 之前相同
-                  urlFilter: exactUrlFilter(location),
-                },
-                action: {
-                  ...rule.action,
-                  // 不处理cookie
-                  requestHeaders: rule.action.requestHeaders?.filter(
-                    (header) => header.header.toLowerCase() !== "cookie"
-                  ),
-                },
-              };
+              // 重定向目标继承了标记：onSendHeaders 换上的规则已经能匹配它
+              if (getMarkerID(location) === markerID) return;
+              // 处理重定向后的unsafeHeader。重定向目标的规则不经 gate 排队：
+              // 同时直接请求该目标 URL 且请求头不同的请求仍可能命中它（不含 cookie），与 #1870 之前相同
+              const newRule = toRedirectRule(rule, exactUrlFilter(location));
               modifier.rule = newRule;
               modifier.ruleUpdate = modifier.ruleUpdate
                 .then(() =>

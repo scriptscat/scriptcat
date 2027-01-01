@@ -339,7 +339,7 @@ export class SubscribeService {
   }
 
   // 订阅始终尝试静默更新，不受「非重要变更静默更新脚本」开关控制
-  // 仅当订阅的 @connect 新增了域时才需要用户确认
+  // 仅当订阅的 @connect 新增了域，或 @scriptURL 从有到无时才需要用户确认
   async trySilenceUpdate(code: string, url: string) {
     const logger = this.logger.with({
       url,
@@ -351,7 +351,11 @@ export class SubscribeService {
       logger.error("prepare script failed", Logger.E(e));
       return;
     }
-    if (checkSilenceUpdate(newSubscribe.oldSubscribe!.metadata, newSubscribe.subscribe.metadata)) {
+    const oldMetadata = newSubscribe.oldSubscribe!.metadata;
+    const newMetadata = newSubscribe.subscribe.metadata;
+    // 缺少 @scriptURL 会被当成空订阅并删除其安装的全部脚本，无法区分作者清空与地址返回了残缺内容
+    const scriptsCleared = !!oldMetadata.scripturl?.length && !newMetadata.scripturl?.length;
+    if (!scriptsCleared && checkSilenceUpdate(oldMetadata, newMetadata)) {
       logger.info("silence update subscribe");
       await this.installSubscribe({
         subscribe: newSubscribe.subscribe,

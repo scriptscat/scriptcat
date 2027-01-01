@@ -29,13 +29,20 @@ const withoutHash = (url: string) => url.split("#")[0];
 
 const isExtensionPage = (url: string) => url.startsWith("chrome-extension://") || url.startsWith("moz-extension://");
 
+/** 是否为其他脚本管理器替 scriptUrl 打开的中间页（`…#url=<脚本地址>`） */
+const isInstallEntryOf = (url: string, scriptUrl: string) => {
+  const idx = url.indexOf("#url=");
+  return idx !== -1 && withoutHash(url.slice(idx + 5)) === withoutHash(scriptUrl);
+};
+
 /**
  * 网页上的脚本链接：原标签页能拿到就地显示安装页，拿不到时在新标签页打开，不和其他脚本管理器抢。
  *
  * - DNR 把脚本链接就地重定向到 `install.html?url=`，安装页自己取脚本、显示错误。规则带响应头条件，
  *   在所有扩展的请求阶段规则之后才裁决，Tampermonkey 在请求阶段重定向到它的中间页时由它接手。
- * - 原标签页落到别处时在新标签页打开：被其他扩展重定向走；就地打开的安装页紧接着被其他扩展的页面换走
- *   （Violentmonkey 用 tabs.update 换成它的确认页）；规则没拦下、浏览器自己显示了脚本（打开后再退回原网页）。
+ * - 原标签页落到别处时在新标签页打开：被其他扩展重定向走；脚本或就地打开的安装页紧接着被其他扩展的页面换走
+ *   （Violentmonkey 用 tabs.update 换成它的确认页，安装页这时可能还没提交）；规则没拦下、浏览器自己显示了
+ *   脚本（打开后再退回原网页）。
  *
  * @param open 在新标签页打开安装页，返回是否成功（地址不是有效脚本时为 false）
  * @param options.responseStage 浏览器是否支持 DNR 响应头条件（Chrome 128+）；不支持时退回请求阶段规则
@@ -49,8 +56,9 @@ export function listenScriptInstallNavigation(
   const ownPrefix = chrome.runtime.getURL("/");
   const installPageUrl = `${ownPrefix}src/install.html`;
   const pending = new Map<number, PendingInstall>();
-  // 就地显示着安装页的标签页 → 脚本地址：这个标签页的下一次提交若是其他扩展的页面，说明安装页被换走了
-  const inPlace = new Map<number, string>();
+  // 标签页的下一次提交若是其他扩展的页面，说明脚本被对方接手，要补开安装页。记录的是就地显示着安装页的
+  // 标签页，以及脚本没加载出来就回到网页的标签页（后者限时，免得把用户之后的操作当成接手）
+  const awaitingTakeover = new Map<number, { scriptUrl: string; expiresAt: number }>();
 
   const conditions = scriptInstallUrlRules(options).map(
     (rule): chrome.declarativeNetRequest.RuleCondition => ({
@@ -172,21 +180,34 @@ export function listenScriptInstallNavigation(
     }
     if (details.frameId !== 0) return;
     const { tabId, url } = details;
+    const isOtherExtensionPage = isExtensionPage(url) && !url.startsWith(ownPrefix);
 
-    const replacedScript = inPlace.get(tabId);
-    if (replacedScript !== undefined) {
-      inPlace.delete(tabId);
-      if (isExtensionPage(url) && !url.startsWith(ownPrefix)) void openInNewTab(replacedScript, tabId);
+    const awaiting = awaitingTakeover.get(tabId);
+    if (awaiting) {
+      awaitingTakeover.delete(tabId);
+      if (isOtherExtensionPage && Date.now() < awaiting.expiresAt) void openInNewTab(awaiting.scriptUrl, tabId);
     }
 
     const entry = pending.get(tabId);
     if (!entry) return;
     pending.delete(tabId);
     if (url.startsWith(installPageUrl)) {
-      inPlace.set(tabId, entry.scriptUrl);
+      awaitingTakeover.set(tabId, { scriptUrl: entry.scriptUrl, expiresAt: Infinity });
       return;
     }
-    if (!entry.loadingUrl || withoutHash(url) !== withoutHash(entry.loadingUrl)) return;
+    // 被重定向走时已经在新标签页打开过
+    if (entry.redirectedTo) return;
+    // 只有到提交时才看得出被其他扩展拿走的两种情况：安装页还没提交就被换成对方的页面（Violentmonkey）；
+    // 服务器先跳转过一次，Chrome 不再派发之后的扩展重定向，标签页直接停在对方的中间页（Tampermonkey）
+    if (isOtherExtensionPage || (entry.loadingUrl && isInstallEntryOf(url, entry.loadingUrl))) {
+      void openInNewTab(entry.scriptUrl, tabId);
+      return;
+    }
+    if (!entry.loadingUrl || withoutHash(url) !== withoutHash(entry.loadingUrl)) {
+      // Violentmonkey 有时先中断脚本的加载、让标签页回到原网页，再换成它的确认页
+      awaitingTakeover.set(tabId, { scriptUrl: entry.scriptUrl, expiresAt: entry.time + PENDING_TTL_MS });
+      return;
+    }
     // 规则没拦下，浏览器自己显示了脚本：在新标签页打开安装页，成功后再离开这个脚本页
     openInNewTab(entry.scriptUrl, tabId)
       .then((ok) => (ok ? leaveScriptPage(tabId, url) : undefined))
@@ -195,7 +216,7 @@ export function listenScriptInstallNavigation(
 
   chrome.tabs.onRemoved.addListener((tabId) => {
     pending.delete(tabId);
-    inPlace.delete(tabId);
+    awaitingTakeover.delete(tabId);
   });
 
   return {

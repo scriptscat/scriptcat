@@ -99,10 +99,13 @@ export class FetchXHR {
     }
   };
 
-  private readonly sendAsync = async (resolve: (value: void | PromiseLike<void>) => void) => {
+  private readonly sendAsync = async (
+    resolve: (value: void | PromiseLike<void>) => void,
+    reject: (reason: Error) => void
+  ) => {
     if (this.readyState !== FetchXHR.OPENED || !this.method || !this.url) {
-      resolve();
-      throw new Error("Invalid state: call open() first.");
+      reject(new Error("Invalid state: call open() first."));
+      return;
     }
     this.reqDone = false;
 

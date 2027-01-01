@@ -307,7 +307,8 @@ export class ResourceService {
           if (saved) result = saved;
           this.logger.info("reload resource success", { url: u.url });
         }
-        return result;
+        // 保存的是下载到的原内容；交给脚本使用前仍要校验，与从缓存读取时一致
+        return this.verifyIntegrity(result, u);
       } else {
         // 如果有旧资源，则使用旧资源
         if (oldResources) return oldResources;
@@ -341,36 +342,27 @@ export class ResourceService {
 
   async getResourceModel(u: TUrlSRIInfo) {
     const resource = await this.resourceDAO.get(u.url);
-    if (resource) {
-      // 校验hash
-      const hash = u.hash;
-      if (hash) {
-        let flag = true;
-        for (const key of Object.keys(hash)) {
-          if (isBase64(hash[key])) {
-            // 对比base64编码的hash
-            const integrity = resource.hash.integrity as Partial<Record<string, string>>;
-            if (integrity && integrity[key] !== hash[key]) {
-              flag = false;
-              break;
-            }
-          } else {
-            // 对比普通的hash
-            if (key in resource.hash) {
-              if (resource.hash[key as keyof ResourceHash] !== hash[key].toLowerCase()) {
-                flag = false;
-                break;
-              }
-            }
-          }
-        }
-        if (!flag) {
-          resource.content = `console.warn("ScriptCat: couldn't load resource from URL ${u.originalUrl} due to a SRI error ");`;
-        }
+    return resource && this.verifyIntegrity(resource, u);
+  }
+
+  // 校验失败时返回替换了 content 的副本，不修改传入的记录
+  private verifyIntegrity(resource: Resource, u: TUrlSRIInfo): Resource {
+    const hash = u.hash;
+    if (!hash) return resource;
+    const matched = Object.keys(hash).every((key) => {
+      if (isBase64(hash[key])) {
+        // 对比base64编码的hash
+        const integrity = resource.hash.integrity as Partial<Record<string, string>>;
+        return !integrity || integrity[key] === hash[key];
       }
-      return resource;
-    }
-    return undefined;
+      // 对比普通的hash
+      return !(key in resource.hash) || resource.hash[key as keyof ResourceHash] === hash[key].toLowerCase();
+    });
+    if (matched) return resource;
+    return {
+      ...resource,
+      content: `console.warn("ScriptCat: couldn't load resource from URL ${u.originalUrl} due to a SRI error ");`,
+    };
   }
 
   calculateHash(blob: Blob): Promise<ResourceHash> {
