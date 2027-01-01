@@ -47,6 +47,7 @@ import { encodeRValue, type TKeyValuePair } from "@App/pkg/utils/message_value";
 import { createObjectURL } from "../../offscreen/client";
 import type { GMXhrStrategy } from "./gm_xhr";
 import {
+  headersReceivedWaiters,
   GMXhrFetchStrategy,
   GMXhrXhrStrategy,
   nwErrorResultPromises,
@@ -55,7 +56,7 @@ import {
   scXhrRequests,
   SWRequestResultParams,
 } from "./gm_xhr";
-import { dnrHeaderModifierGate, headerModifierMap, headersReceivedMap, headersReceivedWaiters } from "./gm_xhr";
+import { dnrHeaderModifierGate, headerModifierMap, headersReceivedMap } from "./gm_xhr";
 import { BgGMXhr } from "@App/pkg/utils/xhr/bg_gm_xhr";
 import { mightPrepareSetClipboard, setClipboard } from "../clipboard";
 import { nativePageWindowOpen } from "../../offscreen/gm_api";
