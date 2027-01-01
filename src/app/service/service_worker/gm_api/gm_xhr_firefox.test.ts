@@ -11,7 +11,10 @@ vi.hoisted(() => {
 describe("Firefox 后台的 GM_xmlhttpRequest", () => {
   const { rules, setup, restore, request, emit, settle } = createGmXhrHarness();
   beforeEach(setup);
-  afterEach(restore);
+  afterEach(() => {
+    vi.useRealTimers();
+    restore();
+  });
 
   it("前一个请求没有触发 onBeforeRequest 也没有结束时，后续请求照常发出", async () => {
     await request({ url: "http://p.test:1/" });
@@ -42,10 +45,67 @@ describe("Firefox 后台的 GM_xmlhttpRequest", () => {
     expect(JSON.stringify(messages)).not.toContain("sc-request-marker");
   });
 
+  const responseFrom = (url: string, init?: ResponseInit) =>
+    Object.defineProperty(new Response("ok", init), "url", { value: url });
+  const loaded = async (messages: Awaited<ReturnType<typeof request>>["messages"]) => {
+    await vi.waitFor(() => expect(messages.at(-1)?.action).toBe("onloadend"));
+    return messages.find(({ action }) => action === "onload")!.data;
+  };
+
+  it("响应先于 onHeadersReceived 到达时等待该事件，脚本能读到只有它提供的 Set-Cookie", async () => {
+    const { url, resolve, messages } = await request({ url: "https://api.test/a#frag" });
+    resolve(responseFrom("https://api.test/a"));
+    await settle();
+    expect(messages.map(({ action }) => action)).not.toContain("onload");
+
+    emit("onBeforeRequest", "1", url);
+    emit("onBeforeSendHeaders", "1", url);
+    emit("onHeadersReceived", "1", url, { statusCode: 200, responseHeaders: [{ name: "Set-Cookie", value: "a=1" }] });
+
+    const data = await loaded(messages);
+    expect(data.responseHeaders).toBe("Set-Cookie:a=1");
+    expect(data.finalUrl).toBe("https://api.test/a#frag");
+  });
+
+  it("只收到重定向前一跳的 onHeadersReceived 时继续等待最终响应的", async () => {
+    const { url, resolve, messages } = await request({ url: "https://api.test/a" });
+    const target = `https://api.test/b${new URL(url).hash}`;
+    resolve(responseFrom("https://api.test/b"));
+    emit("onBeforeRequest", "1", url);
+    emit("onBeforeSendHeaders", "1", url);
+    emit("onHeadersReceived", "1", url, { statusCode: 302, responseHeaders: [{ name: "location", value: "/b" }] });
+    await settle();
+    expect(messages.map(({ action }) => action)).not.toContain("onload");
+
+    emit("onBeforeRequest", "1", target);
+    emit("onBeforeSendHeaders", "1", target);
+    emit("onHeadersReceived", "1", target, { statusCode: 200, responseHeaders: [{ name: "x-final", value: "yes" }] });
+
+    expect((await loaded(messages)).responseHeaders).toBe("x-final:yes");
+  });
+
+  it('redirect: "manual" 时等待重定向响应的 onHeadersReceived，脚本能读到 Location', async () => {
+    const { url, resolve, messages } = await request({ url: "https://api.test/a", redirect: "manual" });
+    const opaque = new Response(null);
+    Object.defineProperties(opaque, {
+      type: { value: "opaqueredirect" },
+      status: { value: 0 },
+      url: { value: "https://api.test/a" },
+    });
+    resolve(opaque);
+    await settle();
+    emit("onBeforeRequest", "1", url);
+    emit("onBeforeSendHeaders", "1", url);
+    emit("onHeadersReceived", "1", url, { statusCode: 302, responseHeaders: [{ name: "Location", value: "/b" }] });
+
+    expect((await loaded(messages)).responseHeaders).toBe("Location:/b");
+  });
+
   it.each([
-    ["所有事件都未到达", false],
-    ["只到达了重定向前一跳的事件", true],
-  ])("响应先于 webRequest 事件到达（%s）时，finalUrl 与 headers 取自响应", async (_name, firstHop) => {
+    ["全部", false],
+    ["重定向前一跳以外的", true],
+  ])("webRequest 事件始终没有送达（%s）时不会一直等待，finalUrl 与 headers 取自响应", async (_name, firstHop) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { url, resolve, messages } = await request({ url: "https://api.test/a" });
     if (firstHop) {
       emit("onBeforeRequest", "1", url);
@@ -53,11 +113,16 @@ describe("Firefox 后台的 GM_xmlhttpRequest", () => {
       emit("onHeadersReceived", "1", url, { statusCode: 302, responseHeaders: [{ name: "location", value: "/b" }] });
     }
 
-    const response = new Response("ok", { headers: { "x-final": "yes" } });
-    resolve(Object.defineProperty(response, "url", { value: "https://api.test/b" }));
+    resolve(responseFrom("https://api.test/b", { headers: { "x-final": "yes" } }));
 
-    await vi.waitFor(() => expect(messages.at(-1)?.action).toBe("onloadend"));
-    const { data } = messages.find(({ action }) => action === "onload")!;
+    await vi.waitFor(
+      async () => {
+        await vi.advanceTimersByTimeAsync(500);
+        expect(messages.at(-1)?.action).toBe("onloadend");
+      },
+      { interval: 5 }
+    );
+    const data = await loaded(messages);
     expect(data.finalUrl).toBe("https://api.test/b");
     expect(data.responseHeaders).toContain("x-final:yes");
     expect(data.responseHeaders).not.toContain("location");

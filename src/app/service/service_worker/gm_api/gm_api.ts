@@ -55,7 +55,7 @@ import {
   scXhrRequests,
   SWRequestResultParams,
 } from "./gm_xhr";
-import { dnrHeaderModifierGate, headerModifierMap, headersReceivedMap } from "./gm_xhr";
+import { dnrHeaderModifierGate, headerModifierMap, headersReceivedMap, headersReceivedWaiters } from "./gm_xhr";
 import { BgGMXhr } from "@App/pkg/utils/xhr/bg_gm_xhr";
 import { mightPrepareSetClipboard, setClipboard } from "../clipboard";
 import { nativePageWindowOpen } from "../../offscreen/gm_api";
@@ -126,6 +126,20 @@ const headersSettled = (markerID: string) => {
     )
     .finally(modifier.release);
 };
+
+const recordHeaders = (
+  markerID: string,
+  {
+    url,
+    responseHeaders,
+    statusCode,
+  }: Pick<chrome.webRequest.OnHeadersReceivedDetails, "url" | "responseHeaders" | "statusCode">
+) =>
+  headersReceivedMap.set(markerID, {
+    url: stripRequestMarker(url, markerID).replace(/#.*$/s, ""), // 与 responseURL 一致，不含 fragment
+    responseHeaders,
+    statusCode,
+  });
 
 // 重定向后使用的规则：匹配条件换成目标的，并且不再带上 cookie
 const toRedirectRule = (
@@ -1789,10 +1803,8 @@ export default class GMApi {
 
           const markerID = scXhrRequests.get(reqId);
           if (!markerID) return;
-          headersReceivedMap.set(markerID, {
-            responseHeaders: details.responseHeaders,
-            statusCode: details.statusCode,
-          });
+          recordHeaders(markerID, details);
+          headersReceivedWaiters.get(markerID)?.();
 
           // 判断请求是否与gmXhrRequest关联
           const modifier = headerModifierMap.get(markerID);
@@ -1863,10 +1875,7 @@ export default class GMApi {
           const markerID = scXhrRequests.get(reqId);
           if (!markerID) return;
           if (details.responseHeaders && details.statusCode) {
-            headersReceivedMap.set(markerID, {
-              responseHeaders: details.responseHeaders,
-              statusCode: details.statusCode,
-            });
+            recordHeaders(markerID, details);
           }
 
           headersSettled(markerID); // onResponseStarted 已触发，headers 已固定

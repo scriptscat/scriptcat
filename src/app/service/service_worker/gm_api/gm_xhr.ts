@@ -1,4 +1,5 @@
 import { type TMessageCommAction } from "@Packages/message/types";
+import { isFirefox } from "@App/pkg/utils/utils";
 import { DNRHeaderModifierGate } from "./dnr_header_modifier_gate";
 
 export const scXhrRequests = new Map<string, string>(); // 关联SC后台发出的 xhr/fetch 的 requestId
@@ -10,8 +11,12 @@ export const nwErrorResultPromises = new Map<string, any>();
 // 接收 xhr/fetch 的 responseHeaders
 export const headersReceivedMap = new Map<
   string,
-  { responseHeaders: chrome.webRequest.HttpHeader[] | undefined | null; statusCode: number | null }
+  { url: string; responseHeaders: chrome.webRequest.HttpHeader[] | undefined | null; statusCode: number | null }
 >();
+// 正在等待 onHeadersReceived 的请求，更新 headersReceivedMap 后调用
+export const headersReceivedWaiters = new Map<string, () => void>();
+// 实测通常晚几毫秒到几十毫秒，机器繁忙时可达数百毫秒；只有不触发事件的网址会等满
+const HEADERS_WAIT_LIMIT_MS = 500;
 // 特殊方式处理：以 DNR Rule per request 方式处理 header 修改 (e.g. cookie, unsafeHeader)
 export const headerModifierMap = new Map<
   string,
@@ -31,7 +36,29 @@ export class SWRequestResultParams {
   resultParamStatusCode: number = 0;
   resultParamResponseHeader: string = "";
 
+  private headersWaited = false;
+
   constructor(public markerID: string) {}
+
+  /**
+   * Firefox 的 onHeadersReceived 常晚于响应送达，而 Set-Cookie 与 redirect: "manual" 时的 Location 只有它能提供，
+   * 所以在第一次回传响应前等它。受限网站等不会触发事件，等待须有上限
+   */
+  async waitForHeaders(responseURL: string | undefined) {
+    if (this.headersWaited || !isFirefox() || !responseURL || !/^https?:/.test(responseURL)) return;
+    this.headersWaited = true;
+    const isReceived = () => headersReceivedMap.get(this.markerID)?.url === responseURL;
+    if (isReceived()) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, HEADERS_WAIT_LIMIT_MS);
+      headersReceivedWaiters.set(this.markerID, () => {
+        if (!isReceived()) return;
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    headersReceivedWaiters.delete(this.markerID);
+  }
 
   get statusCode() {
     const responsed = headersReceivedMap.get(this.markerID);
