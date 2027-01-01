@@ -252,6 +252,23 @@ describe("PopupService addScriptRunNumber 页面脚本执行计数", () => {
     await expect(service.getScriptMenu(1)).resolves.toEqual([]);
   });
 
+  it("没有脚本的 subframe 不改变菜单记录，不写入 session 缓存", async () => {
+    await cacheInstance.set(`${CACHE_KEY_TAB_SCRIPT}${1}`, [createMenu("uuid-test", { runNum: 2 })]);
+    const { service } = createService();
+    const set = vi.spyOn(cacheInstance, "set");
+
+    await service.addScriptRunNumber({
+      tabId: 1,
+      frameId: 10,
+      url: "https://frame.example.com/",
+      scriptmenus: [],
+    });
+
+    expect(set).not.toHaveBeenCalled();
+    set.mockRestore();
+    await expect(service.getScriptMenu(1)).resolves.toMatchObject([{ uuid: "uuid-test", runNum: 2 }]);
+  });
+
   it("subframe 加载时多个脚本应分别独立累加各自的 runNum（frameId 非 0 不重置缓存）", async () => {
     const uuidA = "uuid-a";
     const uuidB = "uuid-b";

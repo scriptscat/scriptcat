@@ -335,8 +335,9 @@ export class BgGMXhr {
             responseHeaders = normalizeResponseHeaders(xhr.getAllResponseHeaders());
           }
           if (!(xhr instanceof FetchXHR)) {
-            const response = xhr.response;
             if (xhr.readyState === 4 && eventType === "readystatechange") {
+              // 只在完成后读取：接收途中读取会使浏览器每次都把已收到的部分重新生成字符串
+              const response = xhr.response;
               if (xhrResponseType === "" || xhrResponseType === "text") {
                 this.onDataReceived({ chunk: false, type: "text", data: xhr.responseText });
               } else if (xhrResponseType === "arraybuffer" && response instanceof ArrayBuffer) {
@@ -498,10 +499,22 @@ export class BgGMXhr {
 
   do() {
     this.bgXhrRequestFn().catch((e: any) => {
-      this.abort?.();
-      // 请求未能发出时不会有 loadend，在这里收尾以释放 DNR 规则和 gate 占位
-      this.onloaded?.();
       console.error(e);
+      this.abort?.();
+      // 请求未能发出时 xhr 不会触发任何结束事件。在这里补上，脚本才会收到错误，
+      // 后台（offscreen 时经消息）也才会收尾并释放 DNR 规则和 gate 占位
+      const failure = {
+        useFetch: false,
+        ok: false,
+        contentType: "",
+        readyState: 4,
+        status: 0,
+        statusText: "",
+        responseHeaders: "",
+        responseURL: "",
+      } as const;
+      this.callback({ ...failure, eventType: "error", error: e?.message || "Unknown Error" });
+      this.callback({ ...failure, eventType: "loadend", error: undefined });
     });
     this.msgConn.onDisconnect(this.handleDisconnect);
   }

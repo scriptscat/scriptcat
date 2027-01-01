@@ -34,6 +34,94 @@ import { startRegistrationId } from "./utils";
 
 initTestEnv();
 
+describe("RuntimeService - updateSites 脚本运行过的网站", () => {
+  const setup = () => {
+    const localStorageDAO = new LocalStorageDAO();
+    const group = { use: vi.fn().mockReturnThis() } as unknown as Group;
+    const mq = { group: vi.fn().mockReturnValue(group) } as unknown as IMessageQueue;
+    const runtime = new RuntimeService(
+      {} as SystemConfig,
+      group,
+      {} as ServiceWorkerMessageSend,
+      mq,
+      {} as ValueService,
+      {} as ScriptService,
+      {} as ResourceService,
+      {} as ScriptDAO,
+      localStorageDAO
+    );
+    const visit = (domain: string, uuids = ["script"]) => {
+      runtime.recordSite(uuids, domain);
+      return runtime.updateSites();
+    };
+    const readSites = async () => (await localStorageDAO.getValue<Record<string, string[]>>("sites"))!;
+    return { localStorageDAO, runtime, visit, readSites };
+  };
+
+  it("最近运行的网站排在最前，最多保留 50 个；记录没有变化时不写入", async () => {
+    const { localStorageDAO, visit } = setup();
+    for (let i = 0; i < 51; i++) await visit(`site${i}.test`);
+    const save = vi.spyOn(localStorageDAO, "saveValue");
+
+    await visit("site50.test");
+    expect(save).not.toHaveBeenCalled();
+
+    await visit("site10.test");
+    expect(save).toHaveBeenCalledOnce();
+    const sites = await localStorageDAO.getValue<Record<string, string[]>>("sites");
+    expect(sites!.script).toHaveLength(50);
+    expect(sites!.script.slice(0, 3)).toEqual(["site10.test", "site50.test", "site49.test"]);
+  });
+
+  it("写入失败时保留这批记录，与写入期间的新访问一起随下次访问写入，最近的在前", async () => {
+    const { localStorageDAO, visit, readSites } = setup();
+    let failWrite: (error: Error) => void = () => {};
+    const save = vi
+      .spyOn(localStorageDAO, "saveValue")
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (failWrite = reject)));
+
+    const failing = visit("failed.test");
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    await visit("during.test");
+    failWrite(new Error("quota"));
+    await failing;
+    // 持续失败时（如配额用尽）不能立刻反复重试
+    expect(save).toHaveBeenCalledOnce();
+
+    await visit("next.test");
+    expect((await readSites()).script.slice(0, 3)).toEqual(["next.test", "during.test", "failed.test"]);
+  });
+
+  it.each(["getValue", "saveValue"] as const)(
+    "%s 持续失败后恢复：保留各脚本最近的 50 个网站，期间占用不增长、只记录一次错误",
+    async (method) => {
+      const { localStorageDAO, runtime, visit, readSites } = setup();
+      // 存储在用例之间共用，每次用不同的脚本
+      const [first, second] = [`${method}-1`, `${method}-2`];
+      const failing = vi.spyOn(localStorageDAO, method).mockRejectedValue(new Error("quota"));
+      const logError = vi.spyOn(runtime.logger, "error").mockImplementation(() => {});
+      for (let i = 0; i < 200; i++) await visit(`d${i}.test`, i === 0 ? [first, second] : [first]);
+      await visit("d180.test", [first]);
+
+      expect([...runtime.pendingSites.values()].map((domains) => domains.length)).toEqual([50, 1]);
+      expect(logError).toHaveBeenCalledOnce();
+
+      failing.mockRestore();
+      await visit("recovery.test", [first]);
+      const latest = Array.from({ length: 50 }, (_, i) => `d${199 - i}.test`).filter((d) => d !== "d180.test");
+      const sites = await readSites();
+      expect(sites[first]).toEqual(["recovery.test", "d180.test", ...latest].slice(0, 50));
+      expect(sites[second]).toEqual(["d0.test"]);
+      expect(runtime.pendingSites.size).toBe(0);
+
+      // 恢复后再次失败属于新的问题，须重新记录
+      vi.spyOn(localStorageDAO, method).mockRejectedValueOnce(new Error("quota"));
+      await visit("again.test", [first]);
+      expect(logError).toHaveBeenCalledTimes(2);
+    }
+  );
+});
+
 describe.concurrent("RuntimeService - getPageScriptMatchingResultByUrl 脚本匹配", () => {
   let runtime: RuntimeService;
   let mockSystemConfig: {

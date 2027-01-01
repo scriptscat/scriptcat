@@ -16,7 +16,8 @@ const locales = fs
   .map((entry) => entry.name)
   .sort();
 
-const IMPORT = /^\s*(?:import|export)\s+(?!type\b)([^;]*?)from\s*"([^"]+)"|^\s*import\s*"([^"]+)"/gm;
+const IMPORT =
+  /^\s*(?:import|export)\s+(?!type\b)([^;]*?)from\s*"([^"]+)"|^\s*import\s*"([^"]+)"|\bimport\((?:\s*\/\*[^*]*\*\/)?\s*"([^"]+)"/gm;
 const TYPE_ONLY = /^\{\s*(type\s+\w+(\s+as\s+\w+)?\s*,?\s*)+\}\s*$/;
 const T_CALL = /(?:\bi18n(?:ext)?\.t|(?<![\w$.])(?:i18n_)?t)\(\s*(?:"([^"]+)"|`([^`$]*)(\$\{)?|([\w$]))/g;
 
@@ -26,6 +27,7 @@ function resolveModule(from: string, specifier: string): string | undefined {
   else if (specifier.startsWith("@Packages/")) base = path.join(root, "packages", specifier.slice(10));
   else if (specifier.startsWith(".")) base = path.resolve(path.dirname(from), specifier);
   else return undefined;
+  if (/\.tsx?$/.test(base)) return fs.existsSync(base) ? base : undefined;
   return [".ts", ".tsx", "/index.ts", "/index.tsx"].map((ext) => base + ext).find((file) => fs.existsSync(file));
 }
 
@@ -42,9 +44,9 @@ function collectKeys(entry: string) {
       if (identifier) dynamic.push(relative);
       else keys.set(literal ?? template, { prefix: !!interpolated, at: relative });
     }
-    for (const [, clause, from, bare] of source.matchAll(IMPORT)) {
+    for (const [, clause, from, bare, dynamicImport] of source.matchAll(IMPORT)) {
       if (clause && TYPE_ONLY.test(clause)) continue;
-      const target = resolveModule(file, from ?? bare);
+      const target = resolveModule(file, from ?? bare ?? dynamicImport);
       if (target && !seen.has(target)) {
         seen.add(target);
         queue.push(target);
@@ -53,6 +55,11 @@ function collectKeys(entry: string) {
   }
   return { keys, dynamic, modules: seen.size };
 }
+
+const leafKeys = (value: object, prefix = ""): string[] =>
+  Object.entries(value).flatMap(([key, child]) =>
+    typeof child === "object" ? leafKeys(child, `${prefix}${key}.`) : `${prefix}${key}`
+  );
 
 describe.each([
   { name: "Service Worker", entry: "src/service_worker.ts", init: () => initBackgroundLanguage("en-US") },
@@ -78,5 +85,19 @@ describe.each([
       }
     }
     expect(missing).toEqual([]);
+  });
+
+  // 每个语言都会带上这些文案，用不到的也要在每次启动时解析并常驻内存
+  it("除整个打包的 common 与 permission 外，不应包含该入口用不到的文案", () => {
+    init();
+    const used = [...collectKeys(entry).keys].map(([key, { prefix }]) => ({ key: key.replace(/\.$/, ""), prefix }));
+    const isUsed = (key: string) => used.some((u) => key === u.key || (u.prefix && key.startsWith(`${u.key}.`)));
+
+    const unused: string[] = [];
+    for (const [ns, bundle] of Object.entries(i18n.store.data["en-US"])) {
+      if (ns === "common" || ns === "permission") continue;
+      for (const key of leafKeys(bundle as object)) if (!isUsed(`${ns}:${key}`)) unused.push(`${ns}:${key}`);
+    }
+    expect(unused).toEqual([]);
   });
 });

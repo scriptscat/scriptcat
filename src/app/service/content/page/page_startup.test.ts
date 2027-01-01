@@ -264,6 +264,11 @@ describe("由干净环境启动 inject.js", () => {
     expect(code).not.toContain("secret-key");
   });
 
+  // 启动函数随 content.js 进入每个 frame，一个非 Latin-1 字符就会使整份脚本占用双倍内存
+  it("启动函数的源码只有 Latin-1 字符", () => {
+    expect(compilePageRuntime("").match(/[^\n\u0020-\u00ff]+/g)).toBeNull();
+  });
+
   it("启动途中执行到页面的代码时，不能经调用栈取得密钥", () => {
     const page = createWindow();
     page.run(`window.spied = [];

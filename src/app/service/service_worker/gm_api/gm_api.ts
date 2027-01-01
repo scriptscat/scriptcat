@@ -321,6 +321,9 @@ export const getExtensionSiteAccessOriginPattern = (url: URL): string | undefine
   return `${url.protocol}//${url.hostname}/*`;
 };
 
+const NOTIFICATION_ALARM_PREFIX = "GM_notification:";
+const NOTIFICATION_ALARM_MIN_MS = 30_000;
+
 type NotificationData = {
   uuid: string;
   details: GMTypes.NotificationDetails;
@@ -1043,8 +1046,11 @@ export default class GMApi {
     }
 
     let isConnDisconnected = false;
+    let onPageClosed: (() => void) | undefined;
+    // 只在这里登记：准备请求期间页面可能已关闭，对已断开的连接再登记会抛出错误
     msgConn.onDisconnect(() => {
       isConnDisconnected = true;
+      onPageClosed?.();
     });
 
     // 关联自己生成的请求id与chrome.webRequest的请求id
@@ -1054,6 +1060,32 @@ export default class GMApi {
     const resultParam = new SWRequestResultParams(markerID);
 
     const details = request.params[0];
+
+    const loadendCleanUp = () => {
+      redirectedUrls.delete(markerID);
+      nwErrorResults.delete(markerID);
+      nwErrorResultPromises.delete(markerID);
+      const reqId = scXhrRequests.get(markerID);
+      if (reqId) scXhrRequests.delete(reqId);
+      scXhrRequests.delete(markerID);
+      headersReceivedMap.delete(markerID);
+      headersSettled(markerID); // 处理完毕
+    };
+
+    // 请求没有自己的结束事件时，由这里收尾并通知脚本。
+    // 必须成对发送：脚本端收到 onerror 后会等 onloadend 才结束 Promise，其后的 code: -1 不再处理
+    const failRequest = (error: string) => {
+      loadendCleanUp();
+      if (isConnDisconnected) return;
+      const data = {
+        status: resultParam.statusCode,
+        responseHeaders: resultParam.responseHeaders,
+        error,
+        readyState: 4, // ERROR. DONE.
+      };
+      msgConn.sendMessage({ action: "onerror", data });
+      msgConn.sendMessage({ action: "onloadend", data });
+    };
 
     try {
       /*
@@ -1093,16 +1125,6 @@ export default class GMApi {
 
         useFetch = isFetch || !!redirect || anonymous || isBufferStream;
       }
-      const loadendCleanUp = () => {
-        redirectedUrls.delete(markerID);
-        nwErrorResults.delete(markerID);
-        nwErrorResultPromises.delete(markerID);
-        const reqId = scXhrRequests.get(markerID);
-        if (reqId) scXhrRequests.delete(reqId);
-        scXhrRequests.delete(markerID);
-        headersReceivedMap.delete(markerID);
-        headersSettled(markerID); // 处理完毕
-      };
       let strategy: GMXhrStrategy | undefined = undefined;
       if (useFetch) {
         strategy = new GMXhrFetchStrategy(details, resultParam);
@@ -1118,6 +1140,18 @@ export default class GMApi {
       } else {
         // 再发送到offscreen, 处理请求
         const offscreenCon = await connect(this.msgSender, "offscreen/gmApi/xmlHttpRequest", details);
+        let isFinished = false; // 已收到 onloadend 或页面已关闭，之后的断开属于正常
+        // 关闭连接。断开后 offscreen 的 onloadend 不会再传回来，在这里收尾，否则同 URL 的后续请求会一直等它的 gate 占位
+        // 建立连接前页面已关闭时不会执行：请求照常发出，由 onloadend 收尾
+        onPageClosed = () => {
+          isFinished = true;
+          loadendCleanUp();
+          offscreenCon.disconnect(true);
+        };
+        // offscreen 先断开时不会再有 onloadend，不能等到页面关闭才收尾
+        offscreenCon.onDisconnect(() => {
+          if (!isFinished) failRequest("GM_xmlhttpRequest ERROR: offscreen disconnected");
+        });
         offscreenCon.onMessage((msg) => {
           // 发送到content
           let data = msg.data;
@@ -1136,33 +1170,17 @@ export default class GMApi {
             data: data,
           } as TMessageCommAction;
           if (msg.action === "onloadend") {
+            isFinished = true;
             loadendCleanUp();
           }
           if (!isConnDisconnected) {
             msgConn.sendMessage(msg);
           }
         });
-        // 关闭连接。断开后 offscreen 的 onloadend 不会再传回来，在这里收尾，否则同 URL 的后续请求会一直等它的 gate 占位
-        msgConn.onDisconnect(() => {
-          offscreenCon.disconnect();
-          loadendCleanUp();
-        });
       }
     } catch (e: any) {
-      scXhrRequests.delete(markerID);
-      headersSettled(markerID);
       const errorMsg = `GM_xmlhttpRequest ERROR: ${e?.message || e || "Unknown Error"}`;
-      if (!isConnDisconnected) {
-        msgConn.sendMessage({
-          action: "onerror",
-          data: {
-            status: resultParam.statusCode,
-            responseHeaders: resultParam.responseHeaders,
-            error: errorMsg,
-            readyState: 4, // ERROR. DONE.
-          },
-        });
-      }
+      failRequest(errorMsg);
       throw new Error(errorMsg);
     }
   }
@@ -1386,24 +1404,18 @@ export default class GMApi {
         sender: sender.getExtMessageSender(),
       });
       if (details.timeout) {
-        setTimeout(async () => {
-          chrome.notifications.clear(notificationId);
-          const sender = await cacheInstance.get<NotificationData>(`GM_notification:${notificationId}`);
-          if (sender) {
-            this.gmExternalDependencies.emitEventToTab(sender.sender, {
-              event: "GM_notification",
-              eventId: notificationId,
-              uuid: sender.uuid,
-              data: {
-                event: "close",
-                params: {
-                  byUser: false,
-                },
-              } as NotificationMessageOption,
+        setTimeout(() => this.closeExpiredNotification(notificationId), details.timeout);
+        // 后台空闲约 30s 会被终止，计时器随之消失，由 alarm 唤醒后台补上。
+        // 不能只用 alarm：它可能延迟触发，且 Chrome 不支持短于 30s 的
+        if (details.timeout >= NOTIFICATION_ALARM_MIN_MS) {
+          try {
+            await chrome.alarms.create(`${NOTIFICATION_ALARM_PREFIX}${notificationId}`, {
+              when: Date.now() + Number(details.timeout),
             });
+          } catch (e) {
+            this.logger.warn("GM_notification create timeout alarm", Logger.E(e));
           }
-          cacheInstance.del(`GM_notification:${notificationId}`);
-        }, details.timeout);
+        }
       }
       return notificationId;
     }
@@ -1594,7 +1606,41 @@ export default class GMApi {
     }
   }
 
+  // 计时器与 alarm 都会执行：取出记录的一方负责通知脚本，另一方不再重复
+  private async closeExpiredNotification(notificationId: string) {
+    chrome.alarms.clear(`${NOTIFICATION_ALARM_PREFIX}${notificationId}`);
+    const data = await cacheInstance.tx(
+      `GM_notification:${notificationId}`,
+      (data: NotificationData | undefined, tx) => {
+        if (data) tx.del();
+        return data;
+      }
+    );
+    chrome.notifications.clear(notificationId);
+    if (!data) return;
+    this.gmExternalDependencies.emitEventToTab(data.sender, {
+      event: "GM_notification",
+      eventId: notificationId,
+      uuid: data.uuid,
+      data: {
+        event: "close",
+        params: {
+          byUser: false,
+        },
+      } as NotificationMessageOption,
+    });
+  }
+
   handlerNotification() {
+    chrome.alarms.onAlarm.addListener((alarm) => {
+      const lastError = chrome.runtime.lastError;
+      if (lastError) {
+        console.error("chrome.runtime.lastError in chrome.alarms.onAlarm:", lastError);
+      }
+      if (alarm.name.startsWith(NOTIFICATION_ALARM_PREFIX)) {
+        this.closeExpiredNotification(alarm.name.slice(NOTIFICATION_ALARM_PREFIX.length));
+      }
+    });
     const send = async (
       event: NotificationMessageOption["event"],
       notificationId: string,
@@ -1641,6 +1687,7 @@ export default class GMApi {
         byUser,
       });
       cacheInstance.del(`GM_notification:${notificationId}`);
+      chrome.alarms.clear(`${NOTIFICATION_ALARM_PREFIX}${notificationId}`);
     });
     chrome.notifications.onClicked.addListener((notificationId) => {
       const lastError = chrome.runtime.lastError;
