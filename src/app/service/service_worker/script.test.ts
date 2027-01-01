@@ -130,6 +130,20 @@ describe("local watch install ordering", () => {
     await service.installScript({ script, code: "late edit", watch: { id: "watch-session", start: false } });
     expect((await codeDAO.get(script.uuid))?.code).toBe("own edit");
   });
+
+  it("rejects a previous worker's queued save after an external install in a new worker", async () => {
+    const { service, codeDAO } = buildService();
+    const script = makeScript({ uuid: randomUUID() });
+    await service.installScript({ script, code: "local", watch: { id: "first-worker", start: true } });
+
+    const resumed = buildService().service;
+    await resumed.installScript({ script, code: "own after restart", watch: { id: "first-worker", start: false } });
+    expect((await codeDAO.get(script.uuid))?.code).toBe("own after restart");
+    await resumed.installScript({ script, code: "external", upsertBy: "system" });
+    const restarted = buildService().service;
+    await restarted.installScript({ script, code: "late save", watch: { id: "first-worker", start: false } });
+    expect((await codeDAO.get(script.uuid))?.code).toBe("external");
+  });
 });
 
 describe("ScriptService.purgeScripts —— 彻底删除", () => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Script } from "@App/app/repo/scripts";
-import { ScriptCodeDAO, SCRIPT_STATUS_ENABLE, SCRIPT_STATUS_DISABLE } from "@App/app/repo/scripts";
+import { SCRIPT_STATUS_ENABLE, SCRIPT_STATUS_DISABLE } from "@App/app/repo/scripts";
 import type { Subscribe } from "@App/app/repo/subscribe";
 import type { SCMetadata } from "@App/app/repo/metadata";
 import type { ScriptInfo } from "@App/pkg/utils/scriptInstall";
@@ -19,9 +19,11 @@ import {
   externalAccessClient,
   installCompleteClient,
 } from "@App/pages/store/features/script";
+import type { TInstallScript } from "@App/app/service/queue";
+import { subscribeMessage } from "@App/pages/store/global";
 import type { SkillConfigField } from "@App/app/service/agent/core/types";
 import { loadHandle } from "@App/pkg/utils/filehandle-db";
-import { startFileTrack } from "@App/pkg/utils/file-tracker";
+import { startFileTrack, unmountFileTrack, type FTInfo } from "@App/pkg/utils/file-tracker";
 import { TempStorageDAO } from "@App/app/repo/tempStorage";
 import { EnableAgent } from "@App/app/const";
 import { derivePermissions, derivePermissionDiff, type PermissionRow } from "./permissions";
@@ -258,7 +260,7 @@ interface LocalWatch {
   id: string;
   uuid: string;
   unsubscribe?: () => void;
-  stopObserver?: () => void;
+  tracker?: FTInfo;
 }
 
 export function useInstallData(): UseInstallData {
@@ -446,10 +448,11 @@ export function useInstallData(): UseInstallData {
     const watch = watchRef.current;
     watchRef.current = null;
     watch?.unsubscribe?.();
-    watch?.stopObserver?.();
+    if (watch) {
+      void scriptClient.stopLocalWatch(watch.uuid, watch.id).catch((error) => console.warn(error));
+    }
+    if (watch?.tracker && handleRef.current) void unmountFileTrack(handleRef.current, watch.tracker);
   }, []);
-
-  useEffect(() => disposeWatch, [disposeWatch]);
 
   const stopWatch = useCallback(
     (superseded = false) => {
@@ -462,6 +465,15 @@ export function useInstallData(): UseInstallData {
     },
     [disposeWatch]
   );
+
+  useEffect(() => {
+    const onPageHide = () => stopWatch();
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      disposeWatch();
+    };
+  }, [disposeWatch, stopWatch]);
 
   const setEnabled = useCallback((v: boolean) => {
     setEnabledState(v);
@@ -618,18 +630,22 @@ export function useInstallData(): UseInstallData {
         code === info.code ? action : (await prepareScriptByCode(code, info.url, watch.uuid, false)).script;
       const script = { ...prepared, status: action.status };
       if (watchRef.current !== watch) return;
-      watch.unsubscribe = new ScriptCodeDAO().watchForReplacement(watch.uuid, watch.id, () => stopWatch(true));
+      watch.unsubscribe = subscribeMessage<TInstallScript>("installScript", ({ script, codeInstall }) => {
+        if (watchRef.current === watch && script.uuid === watch.uuid && codeInstall?.replacedWatchId === watch.id) {
+          stopWatch(true);
+        }
+      });
       await scriptClient.install({ script, code, watch: { id: watch.id, start: true } });
       if (watchRef.current !== watch) return;
-      watch.stopObserver = startFileTrack(
-        handle,
-        (nextCode) => void onWatchedCodeChanged(watch, nextCode),
-        (error) => {
-          if (watchRef.current !== watch) return;
-          stopWatch();
-          setOutcome({ phase: "failed", message: (error as Error)?.message || String(error) });
-        }
-      );
+      watch.tracker = {
+        uuid: watch.uuid,
+        fileName: handle.name,
+        setCode: (nextCode) => void onWatchedCodeChanged(watch, nextCode),
+        onFileError: () => {
+          if (watchRef.current === watch) stopWatch();
+        },
+      };
+      startFileTrack(handle, watch.tracker);
       syncWatchedCode(script, code);
       setWatchFileName(handle.name);
       setWatchSuperseded(false);
