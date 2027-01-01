@@ -181,6 +181,23 @@ describe("AgentDomService", () => {
       expect(result.tabId).toBe(5);
     });
 
+    it("应等新页面加载完成，不把旧页面的完成状态当作结果", async () => {
+      mockTabsUpdate.mockResolvedValue({ id: 1, status: "complete" });
+      mockTabsGet.mockResolvedValue({ id: 1, url: "https://new-url.com", title: "New Page", status: "complete" });
+      const done = vi.fn();
+
+      const navigating = service.navigate("https://new-url.com", { tabId: 1 }).then(done);
+      await vi.waitFor(() => expect(mockTabsUpdate).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(done).not.toHaveBeenCalled();
+
+      const listener = mockOnUpdated.addListener.mock.calls[0][0];
+      listener(1, { status: "loading" });
+      listener(1, { status: "complete" });
+      await navigating;
+      expect(done).toHaveBeenCalledWith(expect.objectContaining({ tabId: 1, url: "https://new-url.com" }));
+    });
+
     it("应拒绝导航到 chrome:// URL", async () => {
       await expect(service.navigate("chrome://settings")).rejects.toThrow("Agent DOM operation not allowed for URL:");
     });
@@ -414,7 +431,11 @@ describe("AgentDomService", () => {
         discarded: true,
         status: "complete",
       });
-      mockTabsReload.mockResolvedValue(undefined);
+      mockTabsReload.mockImplementation(async () => {
+        const listener = mockOnUpdated.addListener.mock.calls[0][0];
+        listener(1, { status: "loading" });
+        listener(1, { status: "complete" });
+      });
       // reload 后再次 get
       mockTabsGet.mockResolvedValueOnce({
         id: 1,

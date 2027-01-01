@@ -21,6 +21,7 @@ import type {
   ExecuteScriptOptions,
 } from "@App/app/service/agent/core/types";
 import { decodeDataUrl, writeWorkspaceFile } from "@App/app/service/agent/core/opfs_helpers";
+import { navigateAndWait } from "@App/app/service/agent/core/tab_navigation";
 import { assertDomUrlAllowed } from "./dom_policy";
 
 type ReadPageInjectedOptions = {
@@ -62,17 +63,17 @@ export class AgentDomService {
     const timeout = options?.timeout ?? 30000;
     const waitUntil = options?.waitUntil ?? true;
 
-    let tabId: number;
-    if (options?.tabId) {
-      await chrome.tabs.update(options.tabId, { url });
-      tabId = options.tabId;
-    } else {
-      const tab = await chrome.tabs.create({ url });
-      tabId = tab.id!;
-    }
+    const targetTabId = options?.tabId;
+    const open = () => (targetTabId ? chrome.tabs.update(targetTabId, { url }) : chrome.tabs.create({ url }));
 
+    let tabId: number;
     if (waitUntil) {
-      await this.waitForPageLoad(tabId, timeout);
+      const result = await navigateAndWait(open, timeout);
+      if (!result.loaded) throw new Error("Page load timed out");
+      tabId = result.tabId;
+    } else {
+      const tab = await open();
+      tabId = targetTabId || tab!.id!;
     }
 
     const tab = await chrome.tabs.get(tabId);
@@ -320,8 +321,11 @@ export class AgentDomService {
       assertDomUrlAllowed(tab.url || "");
       // 检测 tab 是否被 discard
       if (tab.discarded) {
-        await chrome.tabs.reload(tabId);
-        await this.waitForPageLoad(tabId, 30000);
+        const { loaded } = await navigateAndWait(async () => {
+          await chrome.tabs.reload(tabId);
+          return tab;
+        }, 30000);
+        if (!loaded) throw new Error("Page load timed out");
       }
       return tabId;
     }
@@ -332,34 +336,6 @@ export class AgentDomService {
     // 校验当前活动 tab 的 URL 是否在黑名单中
     assertDomUrlAllowed(tabs[0].url || "");
     return tabs[0].id;
-  }
-
-  // 等待页面加载完成
-  private waitForPageLoad(tabId: number, timeout: number): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        chrome.tabs.onUpdated.removeListener(listener);
-        reject(new Error("Page load timed out"));
-      }, timeout);
-
-      const listener = (updatedTabId: number, changeInfo: { status?: string }) => {
-        if (updatedTabId === tabId && changeInfo.status === "complete") {
-          clearTimeout(timer);
-          chrome.tabs.onUpdated.removeListener(listener);
-          resolve();
-        }
-      };
-
-      // 先检查当前状态
-      chrome.tabs.get(tabId).then((tab) => {
-        if (tab.status === "complete") {
-          clearTimeout(timer);
-          resolve();
-        } else {
-          chrome.tabs.onUpdated.addListener(listener);
-        }
-      });
-    });
   }
 
   // 默认模式点击

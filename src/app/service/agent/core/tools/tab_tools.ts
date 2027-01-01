@@ -3,6 +3,7 @@ import type { ToolExecutor } from "@App/app/service/agent/core/tool_registry";
 import type { MessageSend } from "@Packages/message/types";
 import { extractHtmlWithSelectors } from "@App/app/service/offscreen/client";
 import { assertDomUrlAllowed } from "@App/app/service/agent/service_worker/dom_policy";
+import { navigateAndWait } from "../tab_navigation";
 import { stripHtmlTags } from "./web_fetch";
 import { requireNumber, requireString, optionalString, optionalNumber, optionalBoolean } from "./param_utils";
 import { raceWithAbort, throwIfAborted } from "../abort_utils";
@@ -265,31 +266,11 @@ export function createTabTools(deps: {
       if (tabId != null) {
         const waitUntilLoaded = optionalBoolean(args, "wait_until_loaded", true)!;
 
-        await chrome.tabs.update(tabId, { url });
-
+        const navigate = () => chrome.tabs.update(tabId, { url });
         if (waitUntilLoaded) {
-          await new Promise<void>((resolve, reject) => {
-            const timerId = setTimeout(() => {
-              chrome.tabs.onUpdated.removeListener(listener);
-              resolve();
-            }, 30_000);
-            const onAbort = () => {
-              clearTimeout(timerId);
-              chrome.tabs.onUpdated.removeListener(listener);
-              reject(new Error("Aborted"));
-            };
-            const listener = (updatedTabId: number, changeInfo: { status?: string }) => {
-              if (updatedTabId === tabId && changeInfo.status === "complete") {
-                clearTimeout(timerId);
-                signal?.removeEventListener("abort", onAbort);
-                chrome.tabs.onUpdated.removeListener(listener);
-                resolve();
-              }
-            };
-            chrome.tabs.onUpdated.addListener(listener);
-            signal?.addEventListener("abort", onAbort, { once: true });
-            if (signal?.aborted) onAbort();
-          });
+          await navigateAndWait(navigate, 30_000, signal);
+        } else {
+          await navigate();
         }
 
         const tab = await chrome.tabs.get(tabId);

@@ -448,6 +448,7 @@ describe("open_tab with tab_id (navigate)", () => {
   it("should navigate and wait for load by default", async () => {
     mockTabsUpdate.mockResolvedValue({ id: 42 });
     mockOnUpdatedAddListener.mockImplementation((listener: (tabId: number, info: { status?: string }) => void) => {
+      listener(42, { status: "loading" });
       listener(42, { status: "complete" });
     });
     mockTabsGet.mockResolvedValue({
