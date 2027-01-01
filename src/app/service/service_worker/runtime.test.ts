@@ -10,10 +10,10 @@ import {
   SCRIPT_TYPE_NORMAL,
 } from "@App/app/repo/scripts";
 import { buildScriptRunResourceBasic, getCombinedMeta, scriptURLPatternResults } from "./utils";
-import type { SystemConfig } from "@App/pkg/config/config";
+import { SystemConfig } from "@App/pkg/config/config";
 import { SenderRuntime, type Group } from "@Packages/message/server";
 import type { ServiceWorkerMessageSend, WindowMessageBody } from "@Packages/message/window_message";
-import type { IMessageQueue } from "@Packages/message/message_queue";
+import { MessageQueue, type IMessageQueue } from "@Packages/message/message_queue";
 import type { ValueService } from "./value";
 import type { ScriptService } from "./script";
 import type { ResourceService } from "./resource";
@@ -1037,6 +1037,44 @@ describe("getScriptsForTab 附加边界场景", () => {
     });
 
     expect(result).toBeNull();
+  });
+
+  it("隐身 popup 只写入 storage 关闭总开关后，刷新页面不应再下发脚本", async () => {
+    const { runtime, scriptRes } = createFullContext();
+    const systemConfig = new SystemConfig(new MessageQueue());
+    // 与本文件其他用例相同：不要走真实 i18n / matchLanguage。
+    vi.spyOn(systemConfig, "getLanguage").mockResolvedValue("zh-CN");
+    (runtime as unknown as { systemConfig: SystemConfig }).systemConfig = systemConfig;
+    await chrome.storage.local.clear();
+    await runtime.applyScriptMatchInfo(scriptRes);
+
+    await expect(systemConfig.getEnableScriptIncognito()).resolves.toBe(true);
+    const before = await runtime.getScriptsForTab({
+      url: pageUrl,
+      tabId: 12,
+      frameId: 0,
+      incognito: true,
+    });
+    expect(before).not.toBeNull();
+
+    // 模拟 Helium 隐身窗口：popup 已把开关写入共享 storage，但 SW 仍持有旧缓存。
+    await chrome.storage.local.set({ system_enable_script_incognito: false });
+
+    const after = await runtime.getScriptsForTab({
+      url: pageUrl,
+      tabId: 12,
+      frameId: 0,
+      incognito: true,
+    });
+    expect(after).toBeNull();
+
+    const normalTab = await runtime.getScriptsForTab({
+      url: pageUrl,
+      tabId: 11,
+      frameId: 0,
+      incognito: false,
+    });
+    expect(normalTab).not.toBeNull();
   });
 
   it("URL 在黑名单时返回 null", async () => {

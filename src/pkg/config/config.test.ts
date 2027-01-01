@@ -135,6 +135,74 @@ describe("SystemConfig 双 storage 与懒迁移", () => {
       expect(syncData["system_enable_script"]).toBeUndefined();
     });
 
+    it.each(["system_enable_script", "system_enable_script_incognito"])(
+      "隐身窗口首次读取时应保留并迁移旧版 %s 的关闭状态",
+      async (key) => {
+        const extension = chrome.extension as unknown as { inIncognitoContext: boolean };
+        const original = extension.inIncognitoContext;
+        extension.inIncognitoContext = true;
+        try {
+          await chrome.storage.sync.set({ [key]: false });
+
+          await expect(config.getEnableScript()).resolves.toBe(false);
+          await expect(chrome.storage.local.get(key)).resolves.toEqual({ [key]: false });
+          expect((await chrome.storage.sync.get(key))[key]).toBeUndefined();
+        } finally {
+          extension.inIncognitoContext = original;
+        }
+      }
+    );
+
+    it("其他上下文关闭隐身总开关后，即使本实例已缓存开启值也应读到关闭", async () => {
+      await expect(config.getEnableScriptIncognito()).resolves.toBe(true);
+
+      // split 隐身进程里，popup 写入的是共享 storage；对端 SW 不一定收到 runtime 消息。
+      await chrome.storage.local.set({ system_enable_script_incognito: false });
+
+      await expect(config.getEnableScriptIncognito()).resolves.toBe(false);
+    });
+
+    it("隐身开关的旧读取结果不应覆盖等待期间收到的关闭通知", async () => {
+      await chrome.storage.local.set({ system_enable_script_incognito: true });
+      await expect(config.getEnableScriptIncognito()).resolves.toBe(true);
+
+      // mock 会同步取出旧值，在读取的 Promise 恢复前模拟另一实例写入并广播。
+      const reading = config.getEnableScriptIncognito();
+      const writing = chrome.storage.local.set({ system_enable_script_incognito: false });
+      mq.emit("systemConfigChange", { key: "enable_script_incognito", value: false, prev: true });
+      await writing;
+
+      await expect(reading).resolves.toBe(false);
+    });
+
+    it("隐身总开关尚未落盘时，应继续使用本实例刚写入的值", async () => {
+      const extension = chrome.extension as unknown as { inIncognitoContext: boolean };
+      const original = extension.inIncognitoContext;
+      const key = "system_enable_script_incognito";
+      await chrome.storage.local.set({ [key]: true });
+      await expect(config.getEnableScriptIncognito()).resolves.toBe(true);
+
+      const storage: {
+        set(items: Record<string, unknown>, done: () => void): void;
+      } = chrome.storage.local;
+      const set = storage.set.bind(storage);
+      let finishWrite: (() => void) | undefined;
+      vi.spyOn(storage, "set").mockImplementationOnce((items, done) => {
+        finishWrite = () => set(items, done);
+      });
+
+      extension.inIncognitoContext = true;
+      try {
+        config.setEnableScript(false);
+        await expect(chrome.storage.local.get(key)).resolves.toEqual({ [key]: true });
+        await expect(config.getEnableScriptIncognito()).resolves.toBe(false);
+      } finally {
+        extension.inIncognitoContext = original;
+        finishWrite?.();
+      }
+      await expect(chrome.storage.local.get(key)).resolves.toEqual({ [key]: false });
+    });
+
     it("external_access_enabled 应写入 local storage 而非 sync", async () => {
       config.setExternalAccessEnabled(true);
 
