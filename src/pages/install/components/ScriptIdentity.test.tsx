@@ -41,6 +41,18 @@ describe("ScriptIdentity 身份卡", () => {
     expect(screen.getByTestId("version-new")).toHaveTextContent("2.3.1");
   });
 
+  it("重新安装相同版本时只显示一个版本号", () => {
+    render(
+      <ScriptIdentity
+        {...base}
+        version={{ kind: "update", oldVersion: "2.3.1", newVersion: "2.3.1", changed: false }}
+      />
+    );
+    expect(screen.getByTestId("version-single")).toHaveTextContent("v2.3.1");
+    expect(screen.queryByTestId("version-old")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("version-new")).not.toBeInTheDocument();
+  });
+
   it("反特性渲染为警示徽章", () => {
     render(
       <ScriptIdentity {...base} antifeatures={["referral-link"]} version={{ kind: "install", version: "1.0.0" }} />
