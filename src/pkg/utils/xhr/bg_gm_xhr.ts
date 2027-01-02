@@ -12,7 +12,7 @@ export type RequestResultParams = {
   responseHeaders: string;
   finalUrl: string;
   /** 等待 webRequest 提供该响应的 headers；之后读取上面各项才是最终响应的 */
-  waitForHeaders?(responseURL: string | undefined): Promise<void>;
+  waitForHeaders?(responseURL: string | undefined, status: number | undefined): Promise<void>;
   /** 脚本已断开，放弃正在进行的等待 */
   stopWaiting?(): void;
 };
@@ -241,7 +241,8 @@ export class BgGMXhr {
     stackAsyncTask(this.taskId, async () => {
       let msg: TMessageCommAction | undefined;
       if (!this.isConnDisconnected) {
-        await this.resultParams.waitForHeaders?.(result.responseURL);
+        const status = this.details.redirect === "manual" ? undefined : result.status;
+        await this.resultParams.waitForHeaders?.(result.responseURL, status);
         msg = this.createMessage(result);
         await this.strategy?.fixMsg(msg);
       }

@@ -136,12 +136,14 @@ const recordHeaders = (
     responseHeaders,
     statusCode,
   }: Pick<chrome.webRequest.OnHeadersReceivedDetails, "url" | "responseHeaders" | "statusCode">
-) =>
+) => {
   headersReceivedMap.set(markerID, {
     url: stripRequestMarker(url, markerID).replace(/#.*$/s, ""), // 与 responseURL 一致，不含 fragment
     responseHeaders,
     statusCode,
   });
+  reportWaiters.get(markerID)?.();
+};
 
 // 重定向后使用的规则：匹配条件换成目标的，并且不再带上 cookie
 const toRedirectRule = (
@@ -1810,7 +1812,6 @@ export default class GMApi {
           const markerID = scXhrRequests.get(reqId);
           if (!markerID) return;
           recordHeaders(markerID, details);
-          reportWaiters.get(markerID)?.();
 
           // 判断请求是否与gmXhrRequest关联
           const modifier = headerModifierMap.get(markerID);

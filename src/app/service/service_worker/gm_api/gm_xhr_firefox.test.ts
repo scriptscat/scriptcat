@@ -103,31 +103,36 @@ describe("Firefox 后台的 GM_xmlhttpRequest", () => {
   });
 
   it.each([
-    ["全部", false],
-    ["重定向前一跳以外的", true],
-  ])("webRequest 事件始终没有送达（%s）时不会一直等待，finalUrl 与 headers 取自响应", async (_name, firstHop) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { url, resolve, messages } = await request({ url: "https://api.test/a" });
-    if (firstHop) {
-      emit("onBeforeRequest", "1", url);
-      emit("onBeforeSendHeaders", "1", url);
-      emit("onHeadersReceived", "1", url, { statusCode: 302, responseHeaders: [{ name: "location", value: "/b" }] });
+    ["全部", false, false],
+    ["重定向前一跳以外的", true, false],
+    ["已得知重定向目标，但目标网址的请求没有报告", true, true],
+  ])(
+    "webRequest 事件始终没有送达（%s）时不会一直等待，finalUrl 与 headers 取自响应",
+    async (_n, firstHop, redirect) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { url, resolve, messages } = await request({ url: "https://api.test/a" });
+      if (firstHop) {
+        emit("onBeforeRequest", "1", url);
+        emit("onBeforeSendHeaders", "1", url);
+        emit("onHeadersReceived", "1", url, { statusCode: 302, responseHeaders: [{ name: "location", value: "/b" }] });
+      }
+      if (redirect) emit("onBeforeRedirect", "1", url, { redirectUrl: `https://api.test/b${new URL(url).hash}` });
+
+      resolve(responseFrom("https://api.test/b", { headers: { "x-final": "yes" } }));
+
+      await vi.waitFor(
+        async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+          expect(messages.at(-1)?.action).toBe("onloadend");
+        },
+        { interval: 5 }
+      );
+      const data = await loaded(messages);
+      expect(data.finalUrl).toBe("https://api.test/b");
+      expect(data.responseHeaders).toContain("x-final:yes");
+      expect(data.responseHeaders).not.toContain("location");
     }
-
-    resolve(responseFrom("https://api.test/b", { headers: { "x-final": "yes" } }));
-
-    await vi.waitFor(
-      async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(messages.at(-1)?.action).toBe("onloadend");
-      },
-      { interval: 5 }
-    );
-    const data = await loaded(messages);
-    expect(data.finalUrl).toBe("https://api.test/b");
-    expect(data.responseHeaders).toContain("x-final:yes");
-    expect(data.responseHeaders).not.toContain("location");
-  });
+  );
 
   it.each([
     ["响应到达时已报告", true],
@@ -165,10 +170,56 @@ describe("Firefox 后台的 GM_xmlhttpRequest", () => {
     for (let i = 0; i < 50; i++) await Promise.resolve();
     expect(second.messages.at(-1)?.action).toBe("onloadend");
 
-    emit("onBeforeSendHeaders", "9", second.url);
+    // 事件只是晚到：第一个请求自己的事件就能恢复等待
+    emit("onBeforeSendHeaders", "1", first.url);
     const third = await send("3");
     await vi.advanceTimersByTimeAsync(500);
     expect(third.messages.map(({ action }) => action)).not.toContain("onload");
+  });
+
+  it.each([
+    ["POST 后 303 回到原网址", 303],
+    ["带账号密码重试", 401],
+  ])("前后两次响应的网址相同（%s）时，等到最终响应的 headers 才交给脚本", async (_name, statusCode) => {
+    const { url, resolve, messages } = await request({ url: "https://api.test/a", method: "POST" });
+    resolve(responseFrom("https://api.test/a"));
+    emit("onBeforeRequest", "1", url);
+    emit("onBeforeSendHeaders", "1", url);
+    emit("onHeadersReceived", "1", url, { statusCode, responseHeaders: [{ name: "Set-Cookie", value: "previous=1" }] });
+    await settle();
+    expect(messages.map(({ action }) => action)).not.toContain("onload");
+
+    emit("onBeforeSendHeaders", "1", url);
+    emit("onHeadersReceived", "1", url, { statusCode: 200, responseHeaders: [{ name: "x-final", value: "yes" }] });
+
+    expect((await loaded(messages)).responseHeaders).toBe("x-final:yes");
+  });
+
+  it("只等到相同网址的前一次响应时，headers 取自响应自身", async () => {
+    const { url, resolve, messages } = await request({ url: "https://api.test/a", method: "POST" });
+    resolve(responseFrom("https://api.test/a", { headers: { "x-final": "yes" } }));
+    emit("onBeforeRequest", "1", url);
+    emit("onBeforeSendHeaders", "1", url);
+    emit("onHeadersReceived", "1", url, {
+      statusCode: 303,
+      responseHeaders: [{ name: "Set-Cookie", value: "previous=1" }],
+    });
+    emit("onCompleted", "1", url, { statusCode: 303 });
+
+    const { responseHeaders } = await loaded(messages);
+    expect(responseHeaders).toContain("x-final:yes");
+    expect(responseHeaders).not.toContain("previous");
+  });
+
+  it("由 onResponseStarted 得到 headers 时，请求还没结束也不再等待", async () => {
+    const { url, resolve, messages } = await request({ url: "https://api.test/a" });
+    emit("onBeforeRequest", "1", url);
+    emit("onBeforeSendHeaders", "1", url);
+    resolve(responseFrom("https://api.test/a"));
+    await settle();
+    emit("onResponseStarted", "1", url, { statusCode: 200, responseHeaders: [{ name: "Set-Cookie", value: "a=1" }] });
+
+    expect((await loaded(messages)).responseHeaders).toBe("Set-Cookie:a=1");
   });
 
   it("浏览器报告请求已结束却没有给出 headers 时不再等待", async () => {

@@ -58,6 +58,9 @@ export const headerModifierMap = new Map<
 >();
 export const dnrHeaderModifierGate = new DNRHeaderModifierGate();
 
+// 收到这些状态码后，浏览器可能对同一网址再发一次请求（如 POST 后 303 回到原网址、带账号密码重试）
+const RESENT_STATUS = new Set([301, 302, 303, 307, 308, 401, 407]);
+
 export class SWRequestResultParams {
   resultParamFinalUrl: string = "";
   resultParamStatusCode: number = 0;
@@ -70,20 +73,29 @@ export class SWRequestResultParams {
   /**
    * Firefox 的 onHeadersReceived 常晚于响应送达，而 Set-Cookie 与 redirect: "manual" 时的 Location 只有它能提供，
    * 所以在第一次回传响应前等它
+   * @param status 响应自身的状态码；redirect: "manual" 时响应不提供，传入 undefined
    */
-  async waitForHeaders(responseURL: string | undefined) {
-    if (this.headersWaited || !isFirefox() || !responseURL || !/^https?:/.test(responseURL)) return;
+  async waitForHeaders(responseURL: string | undefined, status: number | undefined) {
+    if (this.headersWaited || !responseURL || !/^https?:/.test(responseURL)) return;
     this.headersWaited = true;
-    const { origin } = new URL(responseURL);
-    if (unreportedOrigins.has(origin)) return;
     const { markerID } = this;
-    const reported = await waitForReport(
-      markerID,
-      // 重定向后只看最终网址：前一跳报告过，不代表最终网址也会报告
-      () => redirectedUrls.get(markerID)?.replace(/#.*$/s, "") === responseURL,
-      () => headersReceivedMap.get(markerID)?.url === responseURL
-    );
-    if (!reported) unreportedOrigins.add(origin);
+    // 网址相同不代表是最终响应的，还要排除重定向或重试之前的
+    const isPrevious = () => {
+      const recorded = headersReceivedMap.get(markerID)?.statusCode;
+      return !!status && !!recorded && recorded !== status && RESENT_STATUS.has(recorded);
+    };
+    const { origin } = new URL(responseURL);
+    if (isFirefox() && !unreportedOrigins.has(origin)) {
+      const reported = await waitForReport(
+        markerID,
+        // 前一跳报告过，不代表最终网址也会报告。最终网址的请求发出时会清除前一跳的 headers，
+        // 仍有记录就说明还只是从重定向得知了网址
+        () => redirectedUrls.get(markerID)?.replace(/#.*$/s, "") === responseURL && !headersReceivedMap.has(markerID),
+        () => headersReceivedMap.get(markerID)?.url === responseURL && !isPrevious()
+      );
+      if (!reported) unreportedOrigins.add(origin);
+    }
+    if (isPrevious()) headersReceivedMap.delete(markerID);
   }
 
   stopWaiting() {
