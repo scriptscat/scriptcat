@@ -63,6 +63,8 @@
   "scheduled_script": "定时脚本",
   "watching_chip": "监听中",
   "watch_superseded": "此脚本已在其他地方更改。为避免覆盖已安装的脚本，已停止监听文件。",
+  "watch_removed": "此脚本已被删除，文件监听已停止。",
+  "watch_stopped_actions": "点击「安装」或「更新」会安装当前显示的本地代码。如需继续使用本地文件，请重新开启监听。",
   "watching_title": "正在监听文件变化",
   "watching_file_desc": "保存 {{file}} 会自动重新安装并同步脚本",
   "watching_last_sync": "最后更新 {{time}}",

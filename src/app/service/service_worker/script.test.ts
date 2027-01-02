@@ -250,13 +250,15 @@ describe("local watch install ordering", () => {
   }, 1000);
 
   it.each([true, false])("revokes the session on removal (trash enabled: %s)", async (trashEnabled) => {
-    const { service, scriptDAO, systemConfig, codeDAO } = buildService();
+    const { service, scriptDAO, systemConfig, codeDAO, mq } = buildService();
     const uuid = randomUUID();
     const script = makeScript({ uuid, namespace: uuid });
     vi.spyOn(systemConfig, "getTrashEnabled").mockResolvedValue(trashEnabled);
     const watch = { id: "watch", start: false };
     await service.installScript({ script, code: "local", watch: { ...watch, start: true } });
+    const publish = vi.spyOn(mq, "publish");
     await service.deleteScripts([script.uuid]);
+    expect(publish).toHaveBeenCalledWith("localWatchInvalidated", { uuid, id: watch.id, reason: "removed" });
     const stale = await service.installScript({ script, code: "stale", watch });
     expect(stale.watchSuperseded).toBe(true);
     expect(await scriptDAO.get(script.uuid)).toBeUndefined();

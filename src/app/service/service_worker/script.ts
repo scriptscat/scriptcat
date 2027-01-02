@@ -110,6 +110,7 @@ export type TScriptInstallParam = {
 
 export type TScriptInstallReturn = {
   watchSuperseded?: true;
+  watchStopReason?: TLocalWatchInvalidated["reason"];
   installSuperseded?: true;
   update: boolean; // 是否为更新操作（true 表示更新，false 表示新增）
   updatetime: number | undefined; // 实际生效的更新时间（时间戳，毫秒）
@@ -334,8 +335,10 @@ export class ScriptService {
     return ordered.reduceRight((next, uuid) => () => stackAsyncTask(`script-install:${uuid}`, next), write)();
   }
 
-  private watchInvalidated(uuid: string, id: string | undefined) {
-    if (id !== undefined) this.mq.publish<TLocalWatchInvalidated>("localWatchInvalidated", { uuid, id });
+  private watchInvalidated(uuid: string, id: string | undefined, reason?: TLocalWatchInvalidated["reason"]) {
+    if (id !== undefined) {
+      this.mq.publish<TLocalWatchInvalidated>("localWatchInvalidated", { uuid, id, ...(reason && { reason }) });
+    }
   }
 
   private async revokeLocalWatch(uuid: string) {
@@ -411,7 +414,14 @@ export class ScriptService {
     const previousWatchId = (await chrome.storage.session.get(watchKey))[watchKey] as string | undefined;
     const oldScript = await this.scriptDAO.get(script.uuid);
     if (watch && (!watch.id || (!watch.start && (previousWatchId !== watch.id || !oldScript)))) {
-      return { result: { update: false, updatetime: undefined, watchSuperseded: true } };
+      return {
+        result: {
+          update: false,
+          updatetime: undefined,
+          watchSuperseded: true,
+          ...(!oldScript && { watchStopReason: "removed" }),
+        },
+      };
     }
     const logger = this.logger.with({
       name: script.name,
@@ -565,7 +575,7 @@ export class ScriptService {
       await this.scriptDAO.deletes(uuids);
       for (const script of scripts) {
         this.pendingInstalls.delete(script.uuid);
-        this.watchInvalidated(script.uuid, await this.revokeLocalWatch(script.uuid));
+        this.watchInvalidated(script.uuid, await this.revokeLocalWatch(script.uuid), "removed");
       }
       await this.scriptCodeDAO.deletes(uuids);
       // 编译缓存是可重建缓存(runtime.ts:394-398 取不到会自动重建),直接丢弃
@@ -598,7 +608,7 @@ export class ScriptService {
       await this.scriptDAO.deletes(uuids);
       for (const script of scripts) {
         this.pendingInstalls.delete(script.uuid);
-        this.watchInvalidated(script.uuid, await this.revokeLocalWatch(script.uuid));
+        this.watchInvalidated(script.uuid, await this.revokeLocalWatch(script.uuid), "removed");
       }
       await this.scriptCodeDAO.deletes(uuids);
       await this.compiledResourceDAO.deletes(uuids);

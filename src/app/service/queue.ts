@@ -25,7 +25,7 @@ export type TInstallScript = {
   codeInstall?: { replacedWatchId?: string };
 };
 
-export type TLocalWatchInvalidated = { uuid: string; id: string };
+export type TLocalWatchInvalidated = { uuid: string; id: string; reason?: "removed" };
 
 export type TDeleteScript = { uuid: string; storageName: string; type: SCRIPT_TYPE; deleteBy?: InstallSource };
 

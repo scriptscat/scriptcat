@@ -241,6 +241,7 @@ export interface UseInstallData {
   /** 最后一次因文件变更自动重装的本地化时间(未发生过则为 undefined) */
   lastSync?: string;
   watchSuperseded: boolean;
+  watchStopReason?: "removed" | "replaced";
   toggleWatch: () => void | Promise<void>;
   install: (opts?: InstallOptions) => Promise<void>;
   close: (opts?: { noMoreUpdates?: boolean }) => Promise<void>;
@@ -271,13 +272,14 @@ export function useInstallData(): UseInstallData {
   const [enabled, setEnabledState] = useState(false);
   const [localFile, setLocalFile] = useState(false);
   const [watching, setWatching] = useState(false);
-  const [watchSuperseded, setWatchSuperseded] = useState(false);
+  const [watchStopReason, setWatchStopReason] = useState<UseInstallData["watchStopReason"]>();
   const watchRef = useRef<LocalWatch | null>(null);
   const [watchFileName, setWatchFileName] = useState<string>();
   const [lastSync, setLastSync] = useState<string>();
   const [reloadKey, setReloadKey] = useState(0);
   const actionRef = useRef<Script | Subscribe | null>(null);
   const infoRef = useRef<ScriptInfo | null>(null);
+  const oldMetadataRef = useRef<SCMetadata | undefined>(undefined);
   const handleRef = useRef<FileSystemFileHandle | null>(null);
   const skillUuidRef = useRef<string | null>(null);
   const skillDataRef = useRef<SkillInstallData | null>(null);
@@ -332,6 +334,7 @@ export function useInstallData(): UseInstallData {
       if (cancelled) return;
       actionRef.current = action;
       infoRef.current = info;
+      oldMetadataRef.current = oldMetadata;
       isUpdateRef.current = oldVersion !== null;
       setEnabledState(action.status === SCRIPT_STATUS_ENABLE);
       setState({
@@ -455,11 +458,11 @@ export function useInstallData(): UseInstallData {
   }, []);
 
   const stopWatch = useCallback(
-    (superseded = false) => {
+    (reason?: UseInstallData["watchStopReason"]) => {
       disposeWatch();
       setWatching(false);
-      if (superseded) {
-        setWatchSuperseded(true);
+      if (reason) {
+        setWatchStopReason(reason);
         setOutcome({ phase: "idle" });
       }
     },
@@ -578,11 +581,27 @@ export function useInstallData(): UseInstallData {
   const syncWatchedCode = useCallback((script: Script, code: string) => {
     const info = infoRef.current;
     if (!info) return;
-    info.code = code;
+    const updatedInfo = { ...info, code, metadata: script.metadata };
+    infoRef.current = updatedInfo;
     actionRef.current = script;
     setLastSync(new Date().toLocaleTimeString());
     setOutcome({ phase: "idle" });
-    setState((s) => (s.status === "ready" ? { status: "ready", view: { ...s.view, code } } : s));
+    const oldMetadata = oldMetadataRef.current;
+    setState((s) => {
+      if (s.status !== "ready") return s;
+      return {
+        status: "ready",
+        view: assembleInstallView({
+          isUpdate: s.view.isUpdate,
+          scriptInfo: updatedInfo,
+          action: script,
+          code,
+          oldVersion: s.view.version.kind === "update" ? s.view.version.oldVersion : null,
+          oldCode: s.view.oldCode,
+          oldMetadata,
+        }),
+      };
+    });
   }, []);
 
   const onWatchedCodeChanged = useCallback(
@@ -595,7 +614,7 @@ export function useInstallData(): UseInstallData {
         const result = await scriptClient.install({ script, code: newCode, watch: { id: watch.id, start: false } });
         if (watchRef.current !== watch) return;
         if (result.watchSuperseded) {
-          stopWatch(true);
+          stopWatch(result.watchStopReason ?? "replaced");
           return;
         }
         if (!result.installSuperseded) syncWatchedCode(script, newCode);
@@ -630,15 +649,15 @@ export function useInstallData(): UseInstallData {
         code === info.code ? action : (await prepareScriptByCode(code, info.url, watch.uuid, false)).script;
       const script = { ...prepared, status: action.status };
       if (watchRef.current !== watch) return;
-      watch.unsubscribe = subscribeMessage<TLocalWatchInvalidated>("localWatchInvalidated", ({ uuid, id }) => {
+      watch.unsubscribe = subscribeMessage<TLocalWatchInvalidated>("localWatchInvalidated", ({ uuid, id, reason }) => {
         if (watchRef.current === watch && uuid === watch.uuid && id === watch.id) {
-          stopWatch(true);
+          stopWatch(reason ?? "replaced");
         }
       });
       const result = await scriptClient.install({ script, code, watch: { id: watch.id, start: true } });
       if (watchRef.current !== watch) return;
       if (result.installSuperseded) {
-        stopWatch(true);
+        stopWatch("replaced");
         return;
       }
       watch.tracker = {
@@ -652,7 +671,7 @@ export function useInstallData(): UseInstallData {
       startFileTrack(handle, watch.tracker);
       syncWatchedCode(script, code);
       setWatchFileName(handle.name);
-      setWatchSuperseded(false);
+      setWatchStopReason(undefined);
       setWatching(true);
     } catch (e) {
       if (watchRef.current === watch) {
@@ -728,7 +747,8 @@ export function useInstallData(): UseInstallData {
     watching,
     watchFileName,
     lastSync,
-    watchSuperseded,
+    watchSuperseded: watchStopReason !== undefined,
+    watchStopReason,
     toggleWatch,
     install,
     close,

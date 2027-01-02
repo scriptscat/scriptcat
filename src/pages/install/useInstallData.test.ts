@@ -822,13 +822,24 @@ describe("useInstallData 数据流编排", () => {
     expect(unmountFileTrack).toHaveBeenCalledTimes(1);
     expect(scriptClient.install).toHaveBeenCalledTimes(1);
 
+    const updated = { ...script, metadata: { ...metadata, version: ["2.0.0"], connect: ["api.example.test"] } };
+    vi.mocked(prepareScriptByCode).mockResolvedValueOnce({ script: updated });
     localCode = "on disk after replacement";
     await act(async () => result.current.toggleWatch());
     expect(result.current.watching).toBe(true);
     expect(result.current.watchSuperseded).toBe(false);
     const second = vi.mocked(scriptClient.install).mock.calls[1][0];
     expect(second.watch?.id).not.toBe(firstWatchId);
-    expect(second).toEqual({ script, code: localCode, watch: { id: second.watch?.id, start: true } });
+    expect(second).toEqual({ script: updated, code: localCode, watch: { id: second.watch?.id, start: true } });
+    expect(result.current.state).toMatchObject({
+      status: "ready",
+      view: { code: localCode, version: { version: "2.0.0" } },
+    });
+    const state = result.current.state;
+    if (state.status !== "ready") throw new Error("Expected the rewatched script preview");
+    expect(state.view.permissions).toContainEqual(
+      expect.objectContaining({ kind: "connect", values: ["api.example.test"] })
+    );
   });
 
   it("本地文件变更解析失败时,重试不应把无效代码与旧脚本动作配对", async () => {
