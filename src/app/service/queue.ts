@@ -22,7 +22,6 @@ export type TInstallScript = {
   script: TInstallScriptParams;
   update: boolean;
   upsertBy?: InstallSource;
-  codeInstall?: { replacedWatchId?: string };
 };
 
 export type TLocalWatchInvalidated = { uuid: string; id: string; reason?: "removed" };

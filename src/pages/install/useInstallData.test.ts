@@ -818,7 +818,7 @@ describe("useInstallData 数据流编排", () => {
     await act(async () => event({ uuid: script.uuid, id: firstWatchId! }));
     await act(async () => finishPreparation({ script }));
     expect(result.current.watching).toBe(false);
-    expect(result.current.watchSuperseded).toBe(true);
+    expect(result.current.watchStopReason).toBe("replaced");
     expect(unmountFileTrack).toHaveBeenCalledTimes(1);
     expect(scriptClient.install).toHaveBeenCalledTimes(1);
 
@@ -827,7 +827,7 @@ describe("useInstallData 数据流编排", () => {
     localCode = "on disk after replacement";
     await act(async () => result.current.toggleWatch());
     expect(result.current.watching).toBe(true);
-    expect(result.current.watchSuperseded).toBe(false);
+    expect(result.current.watchStopReason).toBeUndefined();
     const second = vi.mocked(scriptClient.install).mock.calls[1][0];
     expect(second.watch?.id).not.toBe(firstWatchId);
     expect(second).toEqual({ script: updated, code: localCode, watch: { id: second.watch?.id, start: true } });
@@ -840,6 +840,10 @@ describe("useInstallData 数据流编排", () => {
     expect(state.view.permissions).toContainEqual(
       expect.objectContaining({ kind: "connect", values: ["api.example.test"] })
     );
+    const removal = vi.mocked(subscribeMessage).mock.calls[1][1] as (data: TLocalWatchInvalidated) => void;
+    await act(async () => removal({ uuid: script.uuid, id: second.watch!.id, reason: "removed" }));
+    expect(result.current.watching).toBe(false);
+    expect(result.current.watchStopReason).toBe("removed");
   });
 
   it("本地文件变更解析失败时,重试不应把无效代码与旧脚本动作配对", async () => {
@@ -1331,7 +1335,7 @@ describe("useInstallData 提交中的忙态与防重入", () => {
 
     await act(async () => finishInstall());
     expect(result.current.watching).toBe(!superseded);
-    expect(result.current.watchSuperseded).toBe(superseded);
+    expect(result.current.watchStopReason).toBe(superseded ? "replaced" : undefined);
     expect(startFileTrack).toHaveBeenCalledTimes(superseded ? 0 : 1);
   });
 

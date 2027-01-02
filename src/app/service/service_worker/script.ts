@@ -348,6 +348,15 @@ export class ScriptService {
     return id;
   }
 
+  private async invalidateRemovedWatch(uuid: string, logger: Logger) {
+    this.pendingInstalls.delete(uuid);
+    try {
+      this.watchInvalidated(uuid, await this.revokeLocalWatch(uuid), "removed");
+    } catch (error) {
+      logger.error("could not invalidate local watch after script removal", { uuid }, Logger.E(error));
+    }
+  }
+
   // 安装脚本 / 更新脚本
   async installScript(
     param: TScriptInstallParam,
@@ -357,16 +366,24 @@ export class ScriptService {
     const { uuid } = script;
     const committed = await this.withScriptWrites([uuid], () => this.writeInstall(param));
     if (!committed.pending) return committed.result;
-    const { pending, replacedWatchId, result } = committed;
+    const { pending, result } = committed;
     try {
       // 网络后处理不持有写锁；重入时只允许最新安装发布和更新待办。
-      await this.resourceService.updateResourceByTypes(script, ["require", "require-css", "resource"]);
+      await this.resourceService
+        .updateResourceByTypes(script, ["require", "require-css", "resource"])
+        .catch((error: unknown) => {
+          this.logger.error("install resource refresh failed", { uuid }, Logger.E(error));
+          throw error;
+        });
       return await this.withScriptWrites([uuid], async () => {
-        if (this.pendingInstalls.get(uuid) !== pending) return { ...result, installSuperseded: true };
+        if (this.pendingInstalls.get(uuid) !== pending) {
+          if (param.watch) return { ...result, installSuperseded: true };
+          this.logger.warn("script installation superseded", { uuid });
+          throw new Error("script installation superseded");
+        }
         this.publishInstallScript(script, {
           update: result.update,
           upsertBy: param.upsertBy,
-          codeInstall: replacedWatchId === undefined ? {} : { replacedWatchId },
         });
         if (!options?.skipUpdateCacheReconcile) {
           try {
@@ -377,9 +394,6 @@ export class ScriptService {
         }
         return result;
       });
-    } catch (error) {
-      this.logger.error("install resource refresh failed", { uuid }, Logger.E(error));
-      throw error;
     } finally {
       if (this.pendingInstalls.get(uuid) === pending) this.pendingInstalls.delete(uuid);
     }
@@ -406,7 +420,6 @@ export class ScriptService {
   private async writeInstall(param: TScriptInstallParam): Promise<{
     result: TScriptInstallReturn;
     pending?: symbol;
-    replacedWatchId?: string;
   }> {
     param.upsertBy = param.upsertBy || "user";
     const { script, upsertBy, createtime, updatetime, watch } = param;
@@ -525,7 +538,7 @@ export class ScriptService {
       const pending = Symbol();
       this.pendingInstalls.set(script.uuid, pending);
       logger.info("install success");
-      return { result: { update, updatetime: script.updatetime }, pending, replacedWatchId };
+      return { result: { update, updatetime: script.updatetime }, pending };
     })().catch(async (e: unknown) => {
       logger.error("install error", Logger.E(e));
       if (!codeInstalled && replacedWatchId !== undefined) {
@@ -574,8 +587,7 @@ export class ScriptService {
       );
       await this.scriptDAO.deletes(uuids);
       for (const script of scripts) {
-        this.pendingInstalls.delete(script.uuid);
-        this.watchInvalidated(script.uuid, await this.revokeLocalWatch(script.uuid), "removed");
+        await this.invalidateRemovedWatch(script.uuid, logger);
       }
       await this.scriptCodeDAO.deletes(uuids);
       // 编译缓存是可重建缓存(runtime.ts:394-398 取不到会自动重建),直接丢弃
@@ -607,8 +619,7 @@ export class ScriptService {
     try {
       await this.scriptDAO.deletes(uuids);
       for (const script of scripts) {
-        this.pendingInstalls.delete(script.uuid);
-        this.watchInvalidated(script.uuid, await this.revokeLocalWatch(script.uuid), "removed");
+        await this.invalidateRemovedWatch(script.uuid, logger);
       }
       await this.scriptCodeDAO.deletes(uuids);
       await this.compiledResourceDAO.deletes(uuids);
@@ -704,7 +715,6 @@ export class ScriptService {
         script,
         update: false,
         upsertBy: "user",
-        codeInstall: replacedWatchId === undefined ? {} : { replacedWatchId },
       });
     }
     logger.info("restore done", { restored: restored.length, conflicts: conflicts.length });

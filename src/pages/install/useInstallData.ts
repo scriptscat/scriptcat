@@ -240,7 +240,6 @@ export interface UseInstallData {
   watchFileName?: string;
   /** 最后一次因文件变更自动重装的本地化时间(未发生过则为 undefined) */
   lastSync?: string;
-  watchSuperseded: boolean;
   watchStopReason?: "removed" | "replaced";
   toggleWatch: () => void | Promise<void>;
   install: (opts?: InstallOptions) => Promise<void>;
@@ -747,7 +746,6 @@ export function useInstallData(): UseInstallData {
     watching,
     watchFileName,
     lastSync,
-    watchSuperseded: watchStopReason !== undefined,
     watchStopReason,
     toggleWatch,
     install,
