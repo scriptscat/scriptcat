@@ -11,6 +11,7 @@ const mockTabsCreate = vi.fn();
 const mockTabsUpdate = vi.fn();
 const mockTabsReload = vi.fn();
 const mockCaptureVisibleTab = vi.fn();
+const mockOnBeforeNavigate = vi.fn();
 const mockOnUpdated = {
   addListener: vi.fn(),
   removeListener: vi.fn(),
@@ -43,6 +44,7 @@ beforeEach(() => {
   (chrome.tabs as any).reload = mockTabsReload;
   (chrome.tabs as any).captureVisibleTab = mockCaptureVisibleTab;
   (chrome.tabs as any).onUpdated = mockOnUpdated;
+  vi.spyOn(chrome.webNavigation.onBeforeNavigate, "addListener").mockImplementation(mockOnBeforeNavigate);
   (chrome.tabs as any).onCreated = mockOnCreated;
   (chrome.tabs as any).onRemoved = mockOnRemoved;
   (chrome as any).permissions = {
@@ -50,6 +52,11 @@ beforeEach(() => {
     request: mockPermissionsRequest,
   };
 });
+
+const emitLoaded = (url: string) => {
+  mockOnBeforeNavigate.mock.calls[0][0]({ tabId: 1, frameId: 0, url });
+  mockOnUpdated.addListener.mock.calls[0][0](1, { status: "complete" }, { id: 1, url });
+};
 
 // ---- 守卫单元测试 ----
 describe("assertDomUrlAllowed", () => {
@@ -179,6 +186,21 @@ describe("AgentDomService", () => {
 
       expect(mockTabsCreate).toHaveBeenCalledWith({ url: "https://new-url.com" });
       expect(result.tabId).toBe(5);
+    });
+
+    it("应等新页面加载完成，不把旧页面的完成状态当作结果", async () => {
+      mockTabsUpdate.mockResolvedValue({ id: 1, status: "complete" });
+      mockTabsGet.mockResolvedValue({ id: 1, url: "https://new-url.com", title: "New Page", status: "complete" });
+      const done = vi.fn();
+
+      const navigating = service.navigate("https://new-url.com", { tabId: 1 }).then(done);
+      await vi.waitFor(() => expect(mockTabsUpdate).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(done).not.toHaveBeenCalled();
+
+      emitLoaded("https://new-url.com/");
+      await navigating;
+      expect(done).toHaveBeenCalledWith(expect.objectContaining({ tabId: 1, url: "https://new-url.com" }));
     });
 
     it("应拒绝导航到 chrome:// URL", async () => {
@@ -414,7 +436,9 @@ describe("AgentDomService", () => {
         discarded: true,
         status: "complete",
       });
-      mockTabsReload.mockResolvedValue(undefined);
+      mockTabsReload.mockImplementation(async () => {
+        emitLoaded("https://example.com/");
+      });
       // reload 后再次 get
       mockTabsGet.mockResolvedValueOnce({
         id: 1,

@@ -11,6 +11,10 @@ export type RequestResultParams = {
   statusCode: number;
   responseHeaders: string;
   finalUrl: string;
+  /** 等待 webRequest 提供该响应的 headers；之后读取上面各项才是最终响应的 */
+  waitForHeaders?(responseURL: string | undefined, status: number | undefined): Promise<void>;
+  /** 脚本已断开，放弃正在进行的等待 */
+  stopWaiting?(): void;
 };
 
 type BgGMXhrCallbackResult = Record<string, any> & {
@@ -215,29 +219,37 @@ export class BgGMXhr {
     });
   };
 
-  callback(result: BgGMXhrCallbackResult) {
+  private createMessage(result: BgGMXhrCallbackResult): TMessageCommAction {
     const { finalUrl } = this.resultParams;
     const { responseURL } = result;
-    // webRequest 事件可能晚于响应送达（Firefox 中响应很快或命中缓存时），此时记录的是空值或重定向前一跳的，以响应自身的为准。
+    // 没有等到最终响应的 webRequest 事件时，记录的是空值或重定向前一跳的，以响应自身的为准。
     // responseURL 不含 fragment；manual 时脚本要读取的是重定向响应，只有 webRequest 能提供
     const isOutdated =
       this.details.redirect !== "manual" && !!responseURL && finalUrl.replace(/#.*$/s, "") !== responseURL;
-    const data = {
-      ...result,
-      finalUrl: isOutdated ? responseURL : finalUrl,
-      responseHeaders: (!isOutdated && this.resultParams.responseHeaders) || result.responseHeaders || "",
+    return {
+      action: `on${result.eventType}`,
+      data: {
+        ...result,
+        finalUrl: isOutdated ? responseURL : finalUrl,
+        responseHeaders: (!isOutdated && this.resultParams.responseHeaders) || result.responseHeaders || "",
+      },
     };
+  }
+
+  callback(result: BgGMXhrCallbackResult) {
     const eventType = result.eventType;
-    const msg: TMessageCommAction = {
-      action: `on${eventType}`,
-      data: data,
-    };
     stackAsyncTask(this.taskId, async () => {
-      await this.strategy?.fixMsg(msg);
+      let msg: TMessageCommAction | undefined;
+      if (!this.isConnDisconnected) {
+        const status = this.details.redirect === "manual" ? undefined : result.status;
+        await this.resultParams.waitForHeaders?.(result.responseURL, status);
+        msg = this.createMessage(result);
+        await this.strategy?.fixMsg(msg);
+      }
       if (eventType === "loadend") {
         this.onloaded?.();
       }
-      if (this.isConnDisconnected) return;
+      if (this.isConnDisconnected || !msg) return;
       this.msgConn.sendMessage(msg);
     });
   }
@@ -494,6 +506,7 @@ export class BgGMXhr {
   private readonly handleDisconnect = () => {
     this.isConnDisconnected = true;
     this.abort?.();
+    this.resultParams.stopWaiting?.();
   };
 
   do() {

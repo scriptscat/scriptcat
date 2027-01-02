@@ -47,13 +47,15 @@ import { encodeRValue, type TKeyValuePair } from "@App/pkg/utils/message_value";
 import { createObjectURL } from "../../offscreen/client";
 import type { GMXhrStrategy } from "./gm_xhr";
 import {
+  finishedRequests,
   GMXhrFetchStrategy,
   GMXhrXhrStrategy,
-  nwErrorResultPromises,
   nwErrorResults,
   redirectedUrls,
+  reportWaiters,
   scXhrRequests,
   SWRequestResultParams,
+  unreportedOrigins,
 } from "./gm_xhr";
 import { dnrHeaderModifierGate, headerModifierMap, headersReceivedMap } from "./gm_xhr";
 import { BgGMXhr } from "@App/pkg/utils/xhr/bg_gm_xhr";
@@ -127,6 +129,22 @@ const headersSettled = (markerID: string) => {
     .finally(modifier.release);
 };
 
+const recordHeaders = (
+  markerID: string,
+  {
+    url,
+    responseHeaders,
+    statusCode,
+  }: Pick<chrome.webRequest.OnHeadersReceivedDetails, "url" | "responseHeaders" | "statusCode">
+) => {
+  headersReceivedMap.set(markerID, {
+    url: stripRequestMarker(url, markerID).replace(/#.*$/s, ""), // 与 responseURL 一致，不含 fragment
+    responseHeaders,
+    statusCode,
+  });
+  reportWaiters.get(markerID)?.();
+};
+
 // 重定向后使用的规则：匹配条件换成目标的，并且不再带上 cookie
 const toRedirectRule = (
   rule: chrome.declarativeNetRequest.Rule,
@@ -146,7 +164,8 @@ const cleanupOnAPIError = (requestId: string) => {
   if (!markerID) return;
   redirectedUrls.delete(markerID);
   nwErrorResults.delete(markerID);
-  nwErrorResultPromises.delete(markerID);
+  finishedRequests.delete(markerID);
+  reportWaiters.get(markerID)?.(true);
   scXhrRequests.delete(markerID);
   headersReceivedMap.delete(markerID);
   headersSettled(markerID); // 处理完毕
@@ -1072,7 +1091,7 @@ export default class GMApi {
       const loadendCleanUp = () => {
         redirectedUrls.delete(markerID);
         nwErrorResults.delete(markerID);
-        nwErrorResultPromises.delete(markerID);
+        finishedRequests.delete(markerID);
         const reqId = scXhrRequests.get(markerID);
         if (reqId) scXhrRequests.delete(reqId);
         scXhrRequests.delete(markerID);
@@ -1687,7 +1706,8 @@ export default class GMApi {
           const markerID = scXhrRequests.get(details.requestId);
           if (!markerID) return;
           nwErrorResults.set(markerID, details.error);
-          nwErrorResultPromises.get(markerID)?.();
+          finishedRequests.add(markerID);
+          reportWaiters.get(markerID)?.();
 
           headersSettled(markerID); // 错误发生，不处理 header modifiers
         }
@@ -1709,6 +1729,7 @@ export default class GMApi {
           return undefined;
         }
         if (isInitiatedBySC(details)) {
+          if (unreportedOrigins.size) unreportedOrigins.delete(new URL(details.url).origin);
           const reqId = details.requestId;
           const requestHeaders = details.requestHeaders;
           if (requestHeaders) {
@@ -1726,6 +1747,7 @@ export default class GMApi {
           // 开始下一跳时，前一跳的 headers 不再是最终响应的，不能交给脚本。
           // 不在 onBeforeRedirect 中清除：Chrome 在 redirect: "manual" 时也会触发它，而脚本要读取该响应的 Location
           headersReceivedMap.delete(markerID);
+          reportWaiters.get(markerID)?.();
         }
         return undefined;
       },
@@ -1789,10 +1811,7 @@ export default class GMApi {
 
           const markerID = scXhrRequests.get(reqId);
           if (!markerID) return;
-          headersReceivedMap.set(markerID, {
-            responseHeaders: details.responseHeaders,
-            statusCode: details.statusCode,
-          });
+          recordHeaders(markerID, details);
 
           // 判断请求是否与gmXhrRequest关联
           const modifier = headerModifierMap.get(markerID);
@@ -1863,10 +1882,7 @@ export default class GMApi {
           const markerID = scXhrRequests.get(reqId);
           if (!markerID) return;
           if (details.responseHeaders && details.statusCode) {
-            headersReceivedMap.set(markerID, {
-              responseHeaders: details.responseHeaders,
-              statusCode: details.statusCode,
-            });
+            recordHeaders(markerID, details);
           }
 
           headersSettled(markerID); // onResponseStarted 已触发，headers 已固定
@@ -1877,6 +1893,29 @@ export default class GMApi {
         types: ["xmlhttprequest"],
       },
       respOpt
+    );
+
+    chrome.webRequest.onCompleted.addListener(
+      (details) => {
+        const lastError = chrome.runtime.lastError;
+        if (lastError) {
+          console.error("chrome.runtime.lastError in chrome.webRequest.onCompleted:", lastError);
+          // webRequest API 出错不进行后续处理
+          cleanupOnAPIError(details?.requestId);
+          return undefined;
+        }
+        if (isInitiatedBySC(details)) {
+          const markerID = scXhrRequests.get(details.requestId);
+          if (!markerID) return;
+          finishedRequests.add(markerID);
+          reportWaiters.get(markerID)?.();
+        }
+      },
+      {
+        urls: ["<all_urls>"],
+        types: ["xmlhttprequest"],
+        tabId: chrome.tabs.TAB_ID_NONE, // 只限于后台 service_worker / offscreen
+      }
     );
   }
 

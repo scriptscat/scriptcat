@@ -2,6 +2,8 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { pickScriptFiles } from "./filePicker";
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -28,5 +30,36 @@ describe("filePicker", () => {
     );
     const items = await pickScriptFiles();
     expect(items).toEqual([]);
+  });
+
+  // Firefox 没有 showOpenFilePicker
+  const openFileInput = () => {
+    let input!: HTMLInputElement;
+    vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(function (this: HTMLInputElement) {
+      // eslint-disable-next-line @typescript-eslint/no-this-alias
+      input = this;
+    });
+    const picked = pickScriptFiles();
+    return { input, picked };
+  };
+
+  it("窗口重获焦点很久之后才收到选择结果时，仍返回所选文件", async () => {
+    vi.useFakeTimers();
+    const { input, picked } = openFileInput();
+    const file = new File(["// ==UserScript=="], "a.user.js");
+
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    Object.defineProperty(input, "files", { value: [file] });
+    input.dispatchEvent(new Event("change"));
+
+    expect(await picked).toEqual([{ file, handle: null }]);
+  });
+
+  it("文件框取消选择时返回空数组", async () => {
+    vi.useFakeTimers();
+    const { input, picked } = openFileInput();
+    input.dispatchEvent(new Event("cancel"));
+    expect(await picked).toEqual([]);
   });
 });

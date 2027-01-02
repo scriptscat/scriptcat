@@ -447,9 +447,13 @@ describe("activate_tab", () => {
 describe("open_tab with tab_id (navigate)", () => {
   it("should navigate and wait for load by default", async () => {
     mockTabsUpdate.mockResolvedValue({ id: 42 });
-    mockOnUpdatedAddListener.mockImplementation((listener: (tabId: number, info: { status?: string }) => void) => {
-      listener(42, { status: "complete" });
-    });
+    mockOnUpdatedAddListener.mockImplementation(
+      (listener: (tabId: number, info: { status?: string }, tab: { url: string }) => void) => {
+        const tab = { url: "https://new-page.com/" };
+        listener(42, { status: "loading" }, tab);
+        listener(42, { status: "complete" }, tab);
+      }
+    );
     mockTabsGet.mockResolvedValue({
       id: 42,
       url: "https://new-page.com",
@@ -493,11 +497,14 @@ describe("open_tab with tab_id (navigate)", () => {
 
   it("should ignore updates from other tabs", async () => {
     mockTabsUpdate.mockResolvedValue({ id: 42 });
-    mockOnUpdatedAddListener.mockImplementation((listener: (tabId: number, info: { status?: string }) => void) => {
-      listener(99, { status: "complete" }); // 其他 tab
-      listener(42, { status: "loading" }); // 目标 tab 还在加载
-      listener(42, { status: "complete" }); // 目标 tab 加载完成
-    });
+    mockOnUpdatedAddListener.mockImplementation(
+      (listener: (tabId: number, info: { status?: string }, tab: { url: string }) => void) => {
+        const tab = { url: "https://new-page.com/" };
+        listener(99, { status: "complete" }, tab); // 其他 tab
+        listener(42, { status: "loading" }, tab); // 目标 tab 还在加载
+        listener(42, { status: "complete" }, tab); // 目标 tab 加载完成
+      }
+    );
     mockTabsGet.mockResolvedValue({
       id: 42,
       url: "https://new-page.com",

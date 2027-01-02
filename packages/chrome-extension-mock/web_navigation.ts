@@ -1,4 +1,10 @@
+const createEvent = () => ({ addListener() {}, removeListener() {} });
+
 export default class WebNavigation {
+  onBeforeNavigate = createEvent();
+
+  onErrorOccurred = createEvent();
+
   // 默认无框架资料；需要框架的测试自行 spyOn 覆写返回值。
   getAllFrames(
     _details: chrome.webNavigation.GetAllFrameDetails
