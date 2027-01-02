@@ -38,7 +38,7 @@ export const createGrantNoneScope = (GMInfo: unknown): ScriptScope => {
   const named = Object.create(namedPrototype);
   defineValue(named, "GM", GM);
   defineValue(named, "GM_info", GMInfo);
-  return { context: global, named };
+  return { context: globalThis, named };
 };
 
 export const createSandboxScope = (gmContext: unknown): ScriptScope => ({

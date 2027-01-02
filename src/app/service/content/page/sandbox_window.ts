@@ -274,7 +274,7 @@ let defaultGlobalSnapshot: GlobalSnapshot | undefined;
  * 每个框架要花数毫秒，因此有脚本要执行时才做；但须先于任何脚本，否则沙盒会带上其他脚本写到 window 上的变量
  */
 export const captureGlobals = (): GlobalSnapshot =>
-  (defaultGlobalSnapshot ??= createGlobalSnapshot({ realmGlobal: global, hostWindow: window }));
+  (defaultGlobalSnapshot ??= createGlobalSnapshot({ realmGlobal: globalThis, hostWindow: window }));
 
 // 取自 EventTarget.prototype，不读 window 实例属性（同源窗口可抢先加自有属性或访问器）
 const { addEventListener, removeEventListener } = process.env.VI_TESTING === "true" ? window : EventTarget.prototype;
@@ -287,11 +287,11 @@ const isPrimitive = (x: any) => x !== Object(x);
 // 拦截上下文
 export const createProxyContext = <const Context extends GMWorldContext>(
   context: any,
-  roots: RealmRoots = { realmGlobal: global, hostWindow: window }
+  roots: RealmRoots = { realmGlobal: globalThis, hostWindow: window }
 ): Context => {
   // 为避免做成混乱。 ScriptCat脚本中 self, globalThis, parent 为固定值不能修改
 
-  const isDefaultRealm = roots.realmGlobal === global && roots.hostWindow === window;
+  const isDefaultRealm = roots.realmGlobal === globalThis && roots.hostWindow === window;
   const { descriptors, eventKeys, consoleDescs, consolePrototype } = isDefaultRealm
     ? captureGlobals()
     : createGlobalSnapshot(roots);
