@@ -25,6 +25,8 @@ export type TInstallScript = {
   codeInstall?: { replacedWatchId?: string };
 };
 
+export type TLocalWatchInvalidated = { uuid: string; id: string };
+
 export type TDeleteScript = { uuid: string; storageName: string; type: SCRIPT_TYPE; deleteBy?: InstallSource };
 
 export const CLOUD_SYNC_QUEUE_KEY = "cloud_sync_queue";

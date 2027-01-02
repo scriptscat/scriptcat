@@ -19,7 +19,7 @@ import {
   externalAccessClient,
   installCompleteClient,
 } from "@App/pages/store/features/script";
-import type { TInstallScript } from "@App/app/service/queue";
+import type { TLocalWatchInvalidated } from "@App/app/service/queue";
 import { subscribeMessage } from "@App/pages/store/global";
 import type { SkillConfigField } from "@App/app/service/agent/core/types";
 import { loadHandle } from "@App/pkg/utils/filehandle-db";
@@ -598,7 +598,7 @@ export function useInstallData(): UseInstallData {
           stopWatch(true);
           return;
         }
-        syncWatchedCode(script, newCode);
+        if (!result.installSuperseded) syncWatchedCode(script, newCode);
       } catch (e) {
         if (watchRef.current === watch) setOutcome({ phase: "failed", message: (e as Error)?.message || String(e) });
       }
@@ -630,13 +630,17 @@ export function useInstallData(): UseInstallData {
         code === info.code ? action : (await prepareScriptByCode(code, info.url, watch.uuid, false)).script;
       const script = { ...prepared, status: action.status };
       if (watchRef.current !== watch) return;
-      watch.unsubscribe = subscribeMessage<TInstallScript>("installScript", ({ script, codeInstall }) => {
-        if (watchRef.current === watch && script.uuid === watch.uuid && codeInstall?.replacedWatchId === watch.id) {
+      watch.unsubscribe = subscribeMessage<TLocalWatchInvalidated>("localWatchInvalidated", ({ uuid, id }) => {
+        if (watchRef.current === watch && uuid === watch.uuid && id === watch.id) {
           stopWatch(true);
         }
       });
-      await scriptClient.install({ script, code, watch: { id: watch.id, start: true } });
+      const result = await scriptClient.install({ script, code, watch: { id: watch.id, start: true } });
       if (watchRef.current !== watch) return;
+      if (result.installSuperseded) {
+        stopWatch(true);
+        return;
+      }
       watch.tracker = {
         uuid: watch.uuid,
         fileName: handle.name,

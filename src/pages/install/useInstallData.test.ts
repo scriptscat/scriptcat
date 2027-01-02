@@ -78,7 +78,7 @@ import { prepareScriptByCode, prepareSubscribeByCode, fetchScriptBody, parseMeta
 import { loadHandle } from "@App/pkg/utils/filehandle-db";
 import { startFileTrack, unmountFileTrack } from "@App/pkg/utils/file-tracker";
 import { subscribeMessage } from "@App/pages/store/global";
-import type { TInstallScript } from "@App/app/service/queue";
+import type { TLocalWatchInvalidated } from "@App/app/service/queue";
 import { notify } from "@App/pages/components/ui/toast";
 import { assembleInstallView, useInstallData } from "./useInstallData";
 
@@ -774,7 +774,7 @@ describe("useInstallData 数据流编排", () => {
     (prepareScriptByCode as Mock).mockResolvedValue({
       script: { name: "本地脚本", metadata, status: SCRIPT_STATUS_ENABLE, uuid: "u9" } as unknown as Script,
     });
-    (scriptClient.install as Mock).mockResolvedValue(undefined);
+    vi.mocked(scriptClient.install).mockResolvedValue({ update: true, updatetime: undefined });
 
     const result = await renderReady();
 
@@ -806,19 +806,16 @@ describe("useInstallData 数据流编排", () => {
     const first = vi.mocked(scriptClient.install).mock.calls[0][0];
     const firstWatchId = first.watch?.id;
     expect(first.script.uuid).toBe(script.uuid);
-    const event = vi.mocked(subscribeMessage).mock.calls[0][1] as (data: TInstallScript) => void;
-    const changedScript = { ...script };
-    await act(async () => event({ script: changedScript, update: true }));
-    await act(async () => event({ script: { ...changedScript, uuid: "different" }, update: true, codeInstall: {} }));
+    const event = vi.mocked(subscribeMessage).mock.calls[0][1] as (data: TLocalWatchInvalidated) => void;
+    await act(async () => event({ uuid: "different", id: firstWatchId! }));
+    await act(async () => event({ uuid: script.uuid, id: "different" }));
     expect(result.current.watching).toBe(true);
 
     let finishPreparation!: (prepared: { script: Script }) => void;
     const pending = new Promise<{ script: Script }>((resolve) => (finishPreparation = resolve));
     vi.mocked(prepareScriptByCode).mockReturnValueOnce(pending);
     await act(async () => vi.mocked(startFileTrack).mock.calls[0][1].setCode("already queued"));
-    await act(async () =>
-      event({ script: changedScript, update: true, codeInstall: { replacedWatchId: firstWatchId } })
-    );
+    await act(async () => event({ uuid: script.uuid, id: firstWatchId! }));
     await act(async () => finishPreparation({ script }));
     expect(result.current.watching).toBe(false);
     expect(result.current.watchSuperseded).toBe(true);
@@ -844,7 +841,7 @@ describe("useInstallData 数据流编排", () => {
     (parseMetadata as Mock).mockReturnValue(metadata);
     const oldScript = { ...makeAction(metadata), uuid: "u9" };
     (prepareScriptByCode as Mock).mockResolvedValue({ script: oldScript });
-    (scriptClient.install as Mock).mockResolvedValue(undefined);
+    vi.mocked(scriptClient.install).mockResolvedValue({ update: true, updatetime: undefined });
 
     const result = await renderReady();
     await act(async () => result.current.toggleWatch());
@@ -1288,7 +1285,7 @@ describe("MCP 来源的安装请求", () => {
 });
 
 describe("useInstallData 提交中的忙态与防重入", () => {
-  it("开启监听会先真的装一次,这期间置忙态并挡住重复点击", async () => {
+  it.each([false, true])("开启监听期间挡住重复点击并处理安装被取代 (%s)", async (superseded) => {
     window.history.replaceState({}, "", "/install.html?file=fid1");
     const metadata = { name: ["本地脚本"], version: ["1.0.0"] };
     (loadHandle as Mock).mockResolvedValue({
@@ -1300,8 +1297,12 @@ describe("useInstallData 提交中的忙态与防重入", () => {
       script: { name: "本地脚本", metadata, status: SCRIPT_STATUS_ENABLE, uuid: "u9" } as unknown as Script,
     });
     let finishInstall!: () => void;
-    (scriptClient.install as Mock).mockImplementation(
-      () => new Promise<void>((resolve) => (finishInstall = resolve as () => void))
+    vi.mocked(scriptClient.install).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishInstall = () =>
+            resolve({ update: true, updatetime: undefined, ...(superseded && { installSuperseded: true }) });
+        })
     );
 
     const result = await renderReady();
@@ -1318,7 +1319,9 @@ describe("useInstallData 提交中的忙态与防重入", () => {
     expect(scriptClient.install).toHaveBeenCalledTimes(1);
 
     await act(async () => finishInstall());
-    expect(result.current.watching).toBe(true);
+    expect(result.current.watching).toBe(!superseded);
+    expect(result.current.watchSuperseded).toBe(superseded);
+    expect(startFileTrack).toHaveBeenCalledTimes(superseded ? 0 : 1);
   });
 
   it("安装在飞行中时再次调用 install 不会重复提交", async () => {
