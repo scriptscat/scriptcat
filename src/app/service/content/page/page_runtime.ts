@@ -103,10 +103,7 @@ export class PageRuntime {
       // 名称的中间一级（如 GM.cookie.set 的 GM）不一定是函数
       if (!granted[name]) return undefined;
       const implementation = localApis[name] || ((...args: unknown[]) => callHost(name, args));
-      const api = createFunctionWithArity(
-        (self, args) => capturedApply(implementation, self, args),
-        apiLengths[name]
-      );
+      const api = createFunctionWithArity((self, args) => capturedApply(implementation, self, args), apiLengths[name]);
       defineValue(api, "name", `bound ${name}`, false);
       return api;
     });

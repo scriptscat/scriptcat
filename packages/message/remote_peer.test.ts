@@ -206,7 +206,11 @@ describe("RemotePeer", () => {
 
     expect(received.inspect.length).toBe(3);
     expect(formalParameterCount(received.inspect)).toBe(3);
-    expect(received.inspect("one")).toEqual({ label: "source owner", required: ["one", undefined, undefined], args: ["one"] });
+    expect(received.inspect("one")).toEqual({
+      label: "source owner",
+      required: ["one", undefined, undefined],
+      args: ["one"],
+    });
     expect(received.inspect("one", "two", "three", "extra")).toEqual({
       label: "source owner",
       required: ["one", "two", "three"],

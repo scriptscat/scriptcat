@@ -10,16 +10,16 @@ const originalUrl = window.location.href;
 const setPageUrl = (url: string) =>
   (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
 
-const pageExternal = () => window.external as unknown as {
-  Scriptcat?: App.ExternalScriptCat;
-  Tampermonkey?: App.ExternalTampermonkey;
-};
+const pageExternal = () =>
+  window.external as unknown as {
+    Scriptcat?: App.ExternalScriptCat;
+    Tampermonkey?: App.ExternalTampermonkey;
+  };
 
 const formalParameterCount = (fn: unknown): number => {
   if (typeof fn !== "function") throw new Error("Expected a function");
   const source = Function.prototype.toString.call(fn);
-  const parameters =
-    source.match(/^function(?:\s+\w+)?\(([^)]*)\)/)?.[1] ?? source.match(/^\(([^)]*)\)\s*=>/)?.[1];
+  const parameters = source.match(/^function(?:\s+\w+)?\(([^)]*)\)/)?.[1] ?? source.match(/^\(([^)]*)\)\s*=>/)?.[1];
   if (parameters === undefined) throw new Error("Expected a function with a parenthesized formal list");
   return parameters.trim() ? parameters.split(",").length : 0;
 };
@@ -27,11 +27,7 @@ const formalParameterCount = (fn: unknown): number => {
 const exposeThroughPageBridge = (scriptcat: App.ExternalScriptCat) => {
   const key = "external-exposure-test";
   const content = new RemotePeer<PageMethods>(new SyncChannel(key, "host"), {} as HostMethods, hostValueConverter);
-  new RemotePeer<HostMethods>(
-    new SyncChannel(key, "page"),
-    { exposeExternal },
-    pageValueConverter
-  );
+  new RemotePeer<HostMethods>(new SyncChannel(key, "page"), { exposeExternal }, pageValueConverter);
   content.invoke("exposeExternal", [scriptcat]);
 };
 
@@ -45,14 +41,12 @@ describe("页面端 window.external 暴露", () => {
     setPageUrl("https://greasyfork.org/");
     Reflect.deleteProperty(window, "external");
     const response = { installed: true, version: "1.2.3" } as App.IsInstalledResponse;
-    const isInstalled = vi.fn((
-      name: string,
-      namespace: string,
-      callback?: (result: App.IsInstalledResponse) => void
-    ) => {
-      expect([name, namespace]).toEqual(["demo", "https://example.com/"]);
-      callback?.(response);
-    });
+    const isInstalled = vi.fn(
+      (name: string, namespace: string, callback?: (result: App.IsInstalledResponse) => void) => {
+        expect([name, namespace]).toEqual(["demo", "https://example.com/"]);
+        callback?.(response);
+      }
+    );
 
     exposeThroughPageBridge({ isInstalled });
 
@@ -62,7 +56,12 @@ describe("页面端 window.external 暴露", () => {
     expect(external.Tampermonkey?.isInstalled).toBe(external.Scriptcat?.isInstalled);
     const callback = vi.fn();
     Reflect.apply(external.Scriptcat!.isInstalled, external.Scriptcat, ["demo", "https://example.com/"]);
-    Reflect.apply(external.Scriptcat!.isInstalled, external.Scriptcat, ["demo", "https://example.com/", callback, "extra"]);
+    Reflect.apply(external.Scriptcat!.isInstalled, external.Scriptcat, [
+      "demo",
+      "https://example.com/",
+      callback,
+      "extra",
+    ]);
 
     expect(isInstalled).toHaveBeenCalledTimes(2);
     expect(isInstalled.mock.calls.map((args) => args.length)).toEqual([2, 4]);
@@ -104,9 +103,11 @@ describe("页面端 window.external 暴露", () => {
         openOptions() {},
       },
     } as unknown as External;
-    const isInstalled = vi.fn((_name: string, _namespace: string, callback: (result: App.IsInstalledResponse) => void) => {
-      callback({ installed: true } as App.IsInstalledResponse);
-    });
+    const isInstalled = vi.fn(
+      (_name: string, _namespace: string, callback: (result: App.IsInstalledResponse) => void) => {
+        callback({ installed: true } as App.IsInstalledResponse);
+      }
+    );
 
     exposeExternal({ isInstalled });
 

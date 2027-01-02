@@ -54,12 +54,7 @@ export const createFunctionWithArity = (
   length: unknown
 ): AnyFunction => {
   const arity =
-    typeof length === "number" &&
-    length >= 0 &&
-    length <= MAX_REMOTE_FUNCTION_ARITY &&
-    length % 1 === 0
-      ? length
-      : 0;
+    typeof length === "number" && length >= 0 && length <= MAX_REMOTE_FUNCTION_ARITY && length % 1 === 0 ? length : 0;
   const call = (self: unknown, received: IArguments, formals: unknown[]) => {
     const args: unknown[] = listOf([]);
     const receivedCount = getArgumentCount(received);
@@ -88,11 +83,28 @@ export const createFunctionWithArity = (
         return call(this, arguments, [a0, a1, a2, a3, a4]);
       };
     case 6:
-      return function arity6(this: unknown, a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown, a4?: unknown, a5?: unknown) {
+      return function arity6(
+        this: unknown,
+        a0?: unknown,
+        a1?: unknown,
+        a2?: unknown,
+        a3?: unknown,
+        a4?: unknown,
+        a5?: unknown
+      ) {
         return call(this, arguments, [a0, a1, a2, a3, a4, a5]);
       };
     case 7:
-      return function arity7(this: unknown, a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown, a4?: unknown, a5?: unknown, a6?: unknown) {
+      return function arity7(
+        this: unknown,
+        a0?: unknown,
+        a1?: unknown,
+        a2?: unknown,
+        a3?: unknown,
+        a4?: unknown,
+        a5?: unknown,
+        a6?: unknown
+      ) {
         return call(this, arguments, [a0, a1, a2, a3, a4, a5, a6]);
       };
     case 8:
