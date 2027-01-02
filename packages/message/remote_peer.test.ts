@@ -4,7 +4,7 @@ import { hostValueConverter } from "@App/app/service/content/host_values";
 import type { ResponseStream } from "@App/app/service/content/gm_api/response_stream";
 import { createPageStream, pageValueConverter } from "@App/app/service/content/page/page_values";
 import { pageAddEventListener } from "./common";
-import { JsonText, RemotePeer } from "./remote_peer";
+import { createFunctionWithArity, JsonText, RemotePeer } from "./remote_peer";
 import { SyncChannel } from "./sync_channel";
 
 let counter = 0;
@@ -44,6 +44,13 @@ const sendToHost = (value: unknown): any => {
 
 /** 以 host 的返回值交给页面，返回页面收到的内容 */
 const sendToPage = (value: unknown): any => connect({ give: () => value }).page.invoke("give", []);
+
+const formalParameterCount = (fn: (...args: unknown[]) => unknown): number => {
+  const source = Function.prototype.toString.call(fn);
+  const parameters = source.match(/^function(?:\s+\w+)?\(([^)]*)\)/)?.[1];
+  if (parameters === undefined) throw new Error(`Expected a function with a parenthesized formal list: ${source}`);
+  return parameters.trim() ? parameters.split(",").length : 0;
+};
 
 describe("RemotePeer", () => {
   beforeEach(() => {
@@ -184,6 +191,38 @@ describe("RemotePeer", () => {
     const callback = () => {};
     const { page } = connect({ echo: (fn) => fn });
     expect(page.invoke("echo", [callback])).toBe(callback);
+  });
+
+  it("远程函数用真实形参并保留 this 与实参数量", () => {
+    const source = {
+      label: "source owner",
+      inspect(this: { label: string }, first: unknown, second: unknown, third: unknown) {
+        // This regression checks whether the bridge preserves extra arguments beyond the formal list.
+        // eslint-disable-next-line prefer-rest-params
+        return { label: this.label, required: [first, second, third], args: Array.from(arguments) };
+      },
+    };
+    const received = sendToPage(source);
+
+    expect(received.inspect.length).toBe(3);
+    expect(formalParameterCount(received.inspect)).toBe(3);
+    expect(received.inspect("one")).toEqual({ label: "source owner", required: ["one", undefined, undefined], args: ["one"] });
+    expect(received.inspect("one", "two", "three", "extra")).toEqual({
+      label: "source owner",
+      required: ["one", "two", "three"],
+      args: ["one", "two", "three", "extra"],
+    });
+  });
+
+  it("page 的 Reflect.apply 被改写后，真实形参包装器仍可调用", () => {
+    const wrapper = createFunctionWithArity((_self, args) => args, 2);
+    vi.spyOn(Reflect, "apply").mockImplementation(() => {
+      throw new Error("page Reflect.apply was changed");
+    });
+
+    expect(wrapper("first", "second", "extra")).toEqual(["first", "second", "extra"]);
+    expect(wrapper.length).toBe(2);
+    expect(formalParameterCount(wrapper)).toBe(2);
   });
 
   it("opaqueKey 指定的内容不传给 content.js，交回时是原来的值，且不影响嵌套对象里的同名键", () => {

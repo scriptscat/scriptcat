@@ -30,13 +30,89 @@ type Wire = unknown;
 
 type AnyFunction = (...args: any[]) => unknown;
 
+const MAX_REMOTE_FUNCTION_ARITY = 8;
+const { getOwnPropertyDescriptor } = Object;
+
 const getFunctionLength = (fn: AnyFunction): number => {
   try {
-    const length = fn.length;
-    return Number.isSafeInteger(length) && length >= 0 ? length : 0;
+    const length = getOwnPropertyDescriptor(fn, "length")?.value;
+    return typeof length === "number" && length >= 0 && length % 1 === 0 ? length : 0;
   } catch {
     // Callable proxies can throw when their length property is read.
     return 0;
+  }
+};
+
+const getArgumentCount = (received: IArguments): number => {
+  const length = getOwnPropertyDescriptor(received, "length")?.value;
+  return typeof length === "number" && length >= 0 && length % 1 === 0 ? length : 0;
+};
+
+/** Wrap a callable with a supported number of real formal parameters. */
+export const createFunctionWithArity = (
+  invoke: (self: unknown, args: unknown[]) => unknown,
+  length: unknown
+): AnyFunction => {
+  const arity =
+    typeof length === "number" &&
+    length >= 0 &&
+    length <= MAX_REMOTE_FUNCTION_ARITY &&
+    length % 1 === 0
+      ? length
+      : 0;
+  const call = (self: unknown, received: IArguments, formals: unknown[]) => {
+    const args: unknown[] = listOf([]);
+    const receivedCount = getArgumentCount(received);
+    for (let i = 0; i < receivedCount; i++) args[i] = i < formals.length ? formals[i] : received[i];
+    return invoke(self, args);
+  };
+  switch (arity) {
+    case 1:
+      return function arity1(this: unknown, a0?: unknown) {
+        return call(this, arguments, [a0]);
+      };
+    case 2:
+      return function arity2(this: unknown, a0?: unknown, a1?: unknown) {
+        return call(this, arguments, [a0, a1]);
+      };
+    case 3:
+      return function arity3(this: unknown, a0?: unknown, a1?: unknown, a2?: unknown) {
+        return call(this, arguments, [a0, a1, a2]);
+      };
+    case 4:
+      return function arity4(this: unknown, a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown) {
+        return call(this, arguments, [a0, a1, a2, a3]);
+      };
+    case 5:
+      return function arity5(this: unknown, a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown, a4?: unknown) {
+        return call(this, arguments, [a0, a1, a2, a3, a4]);
+      };
+    case 6:
+      return function arity6(this: unknown, a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown, a4?: unknown, a5?: unknown) {
+        return call(this, arguments, [a0, a1, a2, a3, a4, a5]);
+      };
+    case 7:
+      return function arity7(this: unknown, a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown, a4?: unknown, a5?: unknown, a6?: unknown) {
+        return call(this, arguments, [a0, a1, a2, a3, a4, a5, a6]);
+      };
+    case 8:
+      return function arity8(
+        this: unknown,
+        a0?: unknown,
+        a1?: unknown,
+        a2?: unknown,
+        a3?: unknown,
+        a4?: unknown,
+        a5?: unknown,
+        a6?: unknown,
+        a7?: unknown
+      ) {
+        return call(this, arguments, [a0, a1, a2, a3, a4, a5, a6, a7]);
+      };
+    default:
+      return function arity0(this: unknown) {
+        return call(this, arguments, []);
+      };
   }
 };
 
@@ -81,7 +157,8 @@ export interface ValueConverter {
   explicitThis(self: unknown, fn: AnyFunction): unknown;
 }
 
-const listOf = <T extends unknown[]>(items: T): T => Object.setPrototypeOf(items, null);
+const { setPrototypeOf } = Object;
+const listOf = <T extends unknown[]>(items: T): T => setPrototypeOf(items, null);
 
 const arrayPrototype = Object.getPrototypeOf([]);
 const promisePrototype = Object.getPrototypeOf((async () => {})());
@@ -376,17 +453,12 @@ export class RemotePeer<Remote extends Record<keyof Remote, AnyFunction>> {
     }
   }
 
-  private createRemoteFunction(id: number, length: number): AnyFunction {
-    const call = (self: unknown, args: unknown[]) => this.request(id, args, self, undefined);
+  private createRemoteFunction(id: number, length: unknown): AnyFunction {
     const { explicitThis } = this.converter;
-    const remote = function remote(this: unknown, ...args: unknown[]) {
-      return call(explicitThis(this, remote), args);
-    };
-    // Keep the source function's observable arity across the bridge. In particular,
-    // userscript APIs use Function.length to distinguish callback and Promise forms.
-    if (Number.isSafeInteger(length) && length >= 0) {
-      Object.defineProperty(remote, "length", { value: length, configurable: true });
-    }
+    const remote = createFunctionWithArity(
+      (self, args) => this.request(id, args, explicitThis(self, remote), undefined),
+      length
+    );
     return remote;
   }
 
