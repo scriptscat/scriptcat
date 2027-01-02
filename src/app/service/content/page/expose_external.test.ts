@@ -3,6 +3,7 @@ import { RemotePeer } from "@Packages/message/remote_peer";
 import { SyncChannel } from "@Packages/message/sync_channel";
 import { hostValueConverter } from "../host_values";
 import type { HostMethods, PageMethods } from "./page_contract";
+import { pageValueConverter } from "./page_values";
 import { exposeExternal } from "./expose_external";
 
 const originalUrl = window.location.href;
@@ -29,7 +30,7 @@ const exposeThroughPageBridge = (scriptcat: App.ExternalScriptCat) => {
   new RemotePeer<HostMethods>(
     new SyncChannel(key, "page"),
     { exposeExternal },
-    hostValueConverter
+    pageValueConverter
   );
   content.invoke("exposeExternal", [scriptcat]);
 };

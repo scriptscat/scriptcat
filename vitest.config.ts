@@ -25,7 +25,7 @@ const tplPlugin = {
 //   - module-level sharedInitCopy captured against wrong window: create_context.test.ts
 //   - 沙盒断言依赖 vmThreads 中不可用的原生 happy-dom Window 语义：exec_script.test.ts
 //   - inject.js 的启动与两个环境间的传值，依赖 vmThreads 的 VM 上下文里缺少或不同的原生流、Blob、类型化数组与
-//     performance 访问器：page_startup、page_runtime、page_host、page_bridge、remote_peer、response_stream、runtime 的 test.ts
+//     performance 访问器：expose_external、page_startup、page_runtime、page_host、page_bridge、remote_peer、response_stream、runtime 的 test.ts
 //   - 替换 Dexie 的 IndexedDB 来源并打开 dao.ts 的 Dexie 单例，共享模块会泄漏给其它文件：migrate.test.ts、logger.test.ts
 //   - 浏览器类型在模块加载时判断，需在导入前设为 Firefox：gm_xhr_firefox.test.ts
 const ISOLATED = [
@@ -37,6 +37,7 @@ const ISOLATED = [
   "src/app/service/content/exec_script.test.ts",
   "src/app/service/content/page/page_startup.test.ts",
   "src/app/service/content/page/page_runtime.test.ts",
+  "src/app/service/content/page/expose_external.test.ts",
   "src/app/service/content/page_host.test.ts",
   "src/app/service/content/gm_api/response_stream.test.ts",
   "src/app/service/service_worker/runtime.test.ts",
