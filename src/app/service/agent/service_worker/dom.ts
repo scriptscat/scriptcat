@@ -68,7 +68,7 @@ export class AgentDomService {
 
     let tabId: number;
     if (waitUntil) {
-      const result = await navigateAndWait(open, timeout);
+      const result = await navigateAndWait(url, open, timeout);
       if (!result.loaded) throw new Error("Page load timed out");
       tabId = result.tabId;
     } else {
@@ -321,10 +321,14 @@ export class AgentDomService {
       assertDomUrlAllowed(tab.url || "");
       // 检测 tab 是否被 discard
       if (tab.discarded) {
-        const { loaded } = await navigateAndWait(async () => {
-          await chrome.tabs.reload(tabId);
-          return tab;
-        }, 30000);
+        const { loaded } = await navigateAndWait(
+          tab.url!,
+          async () => {
+            await chrome.tabs.reload(tabId);
+            return tab;
+          },
+          30000
+        );
         if (!loaded) throw new Error("Page load timed out");
       }
       return tabId;

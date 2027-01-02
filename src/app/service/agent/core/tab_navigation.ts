@@ -1,50 +1,74 @@
+import { raceWithAbort, throwIfAborted } from "./abort_utils";
+
+// 浏览器可能改写协议（升级到 https）或查询参数（去除跟踪参数），只比较其余部分
+const isSamePage = (a: string, b: string) => {
+  const [x, y] = [new URL(a), new URL(b)];
+  return x.host ? x.host === y.host && x.pathname === y.pathname : x.href === y.href;
+};
+
 /**
- * 发起导航并等待新页面加载完成。
+ * 导航到 url 并等待新页面加载完成。
  *
- * 不能在导航后读取 tab.status 判断：Firefox 的 tabs.update 返回时，标签页可能仍是旧页面的 complete，
- * 旧页面的 complete 事件也可能在之后才送达。所以在导航前开始监听，只认导航开始之后的 complete。
+ * tabs.onUpdated 不说明事件属于哪次导航，旧页面的 loading 与 complete 常在发起导航之后才送达，
+ * 所以先由 webNavigation 确认新导航已经开始：两种浏览器中，旧页面的事件都在它之前。
  */
 export async function navigateAndWait(
+  url: string,
   navigate: () => Promise<chrome.tabs.Tab | undefined>,
   timeoutMs: number,
   signal?: AbortSignal
 ): Promise<{ tabId: number; loaded: boolean }> {
-  const restored = new Set<number>();
+  const target = new URL(url).href;
   const started = new Set<number>();
+  const restored = new Set<number>();
   const completed = new Set<number>();
   let tabId: number | undefined;
   let onLoaded = () => {};
-  const listener = (
-    updatedTabId: number,
-    { status, url, discarded }: { status?: string; url?: string; discarded?: boolean }
-  ) => {
-    if (discarded === false) restored.add(updatedTabId);
-    // 只改 hash 时 Firefox 没有 loading，但 complete 会带上新网址。
-    // 恢复已丢弃的标签页时，它会先补发一次同样形式的旧页面 complete，不能算
-    if (status === "loading" || (url && !restored.has(updatedTabId))) started.add(updatedTabId);
-    if (status === "complete" && started.has(updatedTabId)) completed.add(updatedTabId);
-    if (tabId !== undefined && completed.has(tabId)) onLoaded();
+  const complete = (id: number) => {
+    completed.add(id);
+    if (id === tabId) onLoaded();
+  };
+
+  const onBeforeNavigate = (details: { tabId: number; frameId: number; url: string }) => {
+    if (details.frameId === 0 && isSamePage(details.url, target)) started.add(details.tabId);
+  };
+  const onUpdated = (id: number, change: { status?: string; discarded?: boolean }, tab: chrome.tabs.Tab) => {
+    if (change.discarded === false) restored.add(id);
+    if (change.status !== "complete") return;
+    // 停留在同一文档时（只改 hash 等）没有 onBeforeNavigate，以网址判断。
+    // 恢复已丢弃的标签页时，Firefox 会先为旧页面补发一次 complete，网址也相同，不能算
+    if (started.has(id) || (tab.url === target && !restored.has(id))) complete(id);
+  };
+  const onErrorOccurred = async (details: { tabId: number; frameId: number }) => {
+    if (details.frameId !== 0 || !started.has(details.tabId)) return;
+    // Chrome 中返回 204 或触发下载的导航不会再有 complete，标签页停在原页面
+    const tab = await chrome.tabs.get(details.tabId).catch(() => undefined);
+    if (tab?.status === "complete") complete(details.tabId);
   };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
-  chrome.tabs.onUpdated.addListener(listener);
+  chrome.webNavigation.onBeforeNavigate.addListener(onBeforeNavigate);
+  chrome.webNavigation.onErrorOccurred.addListener(onErrorOccurred);
+  chrome.tabs.onUpdated.addListener(onUpdated);
   try {
     const id = (tabId = (await navigate())!.id!);
+    throwIfAborted(signal);
     const loaded =
       completed.has(id) ||
-      (await new Promise<boolean>((resolve, reject) => {
-        onLoaded = () => resolve(true);
-        timer = setTimeout(() => resolve(false), timeoutMs);
-        onAbort = () => reject(new Error("Aborted"));
-        signal?.addEventListener("abort", onAbort, { once: true });
-        if (signal?.aborted) onAbort();
-      }));
-    // Chrome 中返回 204 或触发下载的导航不会有任何事件，标签页停在原页面
-    return { tabId: id, loaded: loaded || (await chrome.tabs.get(id)).status === "complete" };
+      (await raceWithAbort(
+        new Promise<boolean>((resolve) => {
+          onLoaded = () => resolve(true);
+          timer = setTimeout(() => resolve(false), timeoutMs);
+        }),
+        signal
+      )) ||
+      (await chrome.tabs.get(id)).status === "complete";
+    throwIfAborted(signal);
+    return { tabId: id, loaded };
   } finally {
     clearTimeout(timer);
-    if (onAbort) signal?.removeEventListener("abort", onAbort);
-    chrome.tabs.onUpdated.removeListener(listener);
+    chrome.webNavigation.onBeforeNavigate.removeListener(onBeforeNavigate);
+    chrome.webNavigation.onErrorOccurred.removeListener(onErrorOccurred);
+    chrome.tabs.onUpdated.removeListener(onUpdated);
   }
 }

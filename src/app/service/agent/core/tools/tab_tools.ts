@@ -268,7 +268,7 @@ export function createTabTools(deps: {
 
         const navigate = () => chrome.tabs.update(tabId, { url });
         if (waitUntilLoaded) {
-          await navigateAndWait(navigate, 30_000, signal);
+          await navigateAndWait(url, navigate, 30_000, signal);
         } else {
           await navigate();
         }
