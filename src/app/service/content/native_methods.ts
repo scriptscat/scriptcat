@@ -1,4 +1,5 @@
 const { apply } = Reflect;
+export const capturedApply = apply;
 
 // 启动时保存的原型方法，首个参数为 this。
 // 页面改写原型上的方法后，能以伪造的返回值左右运行时的行为

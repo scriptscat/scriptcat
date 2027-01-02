@@ -4,7 +4,7 @@ import { hostValueConverter } from "@App/app/service/content/host_values";
 import type { ResponseStream } from "@App/app/service/content/gm_api/response_stream";
 import { createPageStream, pageValueConverter } from "@App/app/service/content/page/page_values";
 import { pageAddEventListener } from "./common";
-import { JsonText, RemotePeer } from "./remote_peer";
+import { createFunctionWithArity, JsonText, RemotePeer } from "./remote_peer";
 import { SyncChannel } from "./sync_channel";
 
 let counter = 0;
@@ -45,6 +45,12 @@ const sendToHost = (value: unknown): any => {
 /** 以 host 的返回值交给页面，返回页面收到的内容 */
 const sendToPage = (value: unknown): any => connect({ give: () => value }).page.invoke("give", []);
 
+const formalParameterCount = (fn: (...args: unknown[]) => unknown): number => {
+  const parameters = Function.prototype.toString.call(fn).match(/^function(?:\s+\w+)?\(([^)]*)\)/)?.[1];
+  if (parameters === undefined) throw new Error("Expected a function with a parenthesized formal list");
+  return parameters.trim() ? parameters.split(",").length : 0;
+};
+
 describe("RemotePeer", () => {
   beforeEach(() => {
     uncloneable = [];
@@ -53,6 +59,28 @@ describe("RemotePeer", () => {
   afterEach(() => {
     expect(uncloneable).toEqual([]);
     vi.restoreAllMocks();
+  });
+
+  it("arity factory 返回带真实形参的包装器", () => {
+    for (let arity = 0; arity <= 4; arity++) {
+      const wrapper = createFunctionWithArity((_self, args) => args, arity);
+      expect(formalParameterCount(wrapper)).toBe(arity);
+    }
+  });
+
+  it("超过支持范围时使用零形参包装器并转发全部实参", () => {
+    const wrapper = createFunctionWithArity((_self, args) => args, 5);
+
+    expect(formalParameterCount(wrapper)).toBe(0);
+    expect(wrapper.length).toBe(0);
+    expect(wrapper("one", "two", "three", "four", "five", "extra")).toEqual([
+      "one",
+      "two",
+      "three",
+      "four",
+      "five",
+      "extra",
+    ]);
   });
 
   it("同步得到返回值，对方抛出的错误保留类型、文字、堆栈与附加内容", () => {
@@ -184,6 +212,30 @@ describe("RemotePeer", () => {
     const callback = () => {};
     const { page } = connect({ echo: (fn) => fn });
     expect(page.invoke("echo", [callback])).toBe(callback);
+  });
+
+  it("远程函数用真实形参并保留 this 与实参数量", () => {
+    const source = {
+      label: "source owner",
+      inspect(this: { label: string }, first: unknown, second: unknown, third: unknown) {
+        // This regression checks whether the bridge preserves extra arguments beyond the formal list.
+        // eslint-disable-next-line prefer-rest-params
+        return { label: this.label, required: [first, second, third], args: Array.from(arguments) };
+      },
+    };
+    const received = sendToPage(source);
+
+    expect(received.inspect.length).toBe(3);
+    expect(received.inspect("one")).toEqual({
+      label: "source owner",
+      required: ["one", undefined, undefined],
+      args: ["one"],
+    });
+    expect(received.inspect("one", "two", "three", "extra")).toEqual({
+      label: "source owner",
+      required: ["one", "two", "three"],
+      args: ["one", "two", "three", "extra"],
+    });
   });
 
   it("opaqueKey 指定的内容不传给 content.js，交回时是原来的值，且不影响嵌套对象里的同名键", () => {

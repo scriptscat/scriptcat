@@ -1,6 +1,7 @@
 import { captureGlobals } from "./sandbox_window";
 import { defineValue } from "../global";
-import { RemotePeer } from "@Packages/message/remote_peer";
+import { capturedApply } from "../native_methods";
+import { createFunctionWithArity, RemotePeer } from "@Packages/message/remote_peer";
 import { SyncChannel } from "@Packages/message/sync_channel";
 import type { TScriptInfo } from "@App/app/repo/scripts";
 import type { ScriptFunc } from "../types";
@@ -71,16 +72,23 @@ export class PageRuntime {
     const scriptFunc = this.functions.get(flag);
     if (!scriptFunc) return;
     this.functions.delete(flag);
-    const { uuid, info, apis } = init;
+    const { uuid, info, apis, apiLengths } = init;
     const values = new ValueReplica(init.values);
     this.running.set(uuid, { info, values });
     const scope: ScriptScope = apis
-      ? createSandboxScope(this.createGMContext(uuid, info, apis, values, init.urlChange))
+      ? createSandboxScope(this.createGMContext(uuid, info, apis, apiLengths ?? {}, values, init.urlChange))
       : createGrantNoneScope(info);
     runInScope(scope, scriptFunc, init.name);
   }
 
-  private createGMContext(uuid: string, info: unknown, apis: string[], values: ValueReplica, urlChange: boolean) {
+  private createGMContext(
+    uuid: string,
+    info: unknown,
+    apis: string[],
+    apiLengths: Record<string, number>,
+    values: ValueReplica,
+    urlChange: boolean
+  ) {
     const context = Object.create(null);
     context.GM = Object.create(null);
     context.GM.info = context.GM_info = info;
@@ -94,7 +102,8 @@ export class PageRuntime {
     mountApis(context, apis, (name) => {
       // 名称的中间一级（如 GM.cookie.set 的 GM）不一定是函数
       if (!granted[name]) return undefined;
-      const api = localApis[name] || ((...args: unknown[]) => callHost(name, args));
+      const implementation = localApis[name] || ((...args: unknown[]) => callHost(name, args));
+      const api = createFunctionWithArity((self, args) => capturedApply(implementation, self, args), apiLengths[name]);
       defineValue(api, "name", `bound ${name}`, false);
       return api;
     });

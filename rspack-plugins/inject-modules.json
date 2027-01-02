@@ -15,5 +15,5 @@
     "src/app/service/content/page_realm.ts",
     "src/inject.ts"
   ],
-  "maxSize": 20000
+  "maxSize": 26000
 }

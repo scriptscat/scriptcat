@@ -30,6 +30,61 @@ type Wire = unknown;
 
 type AnyFunction = (...args: any[]) => unknown;
 
+const MAX_REMOTE_FUNCTION_ARITY = 4;
+const { getOwnPropertyDescriptor } = Object;
+
+const getFunctionLength = (fn: AnyFunction): number => {
+  try {
+    const length = getOwnPropertyDescriptor(fn, "length")?.value;
+    return typeof length === "number" && length >= 0 && length % 1 === 0 ? length : 0;
+  } catch {
+    // Callable proxies can throw when their length property is read.
+    return 0;
+  }
+};
+
+const getArgumentCount = (received: IArguments): number => {
+  const length = getOwnPropertyDescriptor(received, "length")?.value;
+  return typeof length === "number" && length >= 0 && length % 1 === 0 ? length : 0;
+};
+
+/** Wrap a callable with a supported number of real formal parameters. */
+export const createFunctionWithArity = (
+  invoke: (self: unknown, args: unknown[]) => unknown,
+  length: unknown
+): AnyFunction => {
+  const arity =
+    typeof length === "number" && length >= 0 && length <= MAX_REMOTE_FUNCTION_ARITY && length % 1 === 0 ? length : 0;
+  const call = (self: unknown, received: IArguments, formals: unknown[]) => {
+    const args: unknown[] = listOf([]);
+    const receivedCount = getArgumentCount(received);
+    for (let i = 0; i < receivedCount; i++) args[i] = i < formals.length ? formals[i] : received[i];
+    return invoke(self, args);
+  };
+  switch (arity) {
+    case 1:
+      return function arity1(this: unknown, a0?: unknown) {
+        return call(this, arguments, [a0]);
+      };
+    case 2:
+      return function arity2(this: unknown, a0?: unknown, a1?: unknown) {
+        return call(this, arguments, [a0, a1]);
+      };
+    case 3:
+      return function arity3(this: unknown, a0?: unknown, a1?: unknown, a2?: unknown) {
+        return call(this, arguments, [a0, a1, a2]);
+      };
+    case 4:
+      return function arity4(this: unknown, a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown) {
+        return call(this, arguments, [a0, a1, a2, a3]);
+      };
+    default:
+      return function arity0(this: unknown) {
+        return call(this, arguments, []);
+      };
+  }
+};
+
 const enum MemberFlag {
   Enumerable = 1,
   /** 第三、四项为读取与写入函数，否则第三项为值 */
@@ -71,7 +126,8 @@ export interface ValueConverter {
   explicitThis(self: unknown, fn: AnyFunction): unknown;
 }
 
-const listOf = <T extends unknown[]>(items: T): T => Object.setPrototypeOf(items, null);
+const { setPrototypeOf } = Object;
+const listOf = <T extends unknown[]>(items: T): T => setPrototypeOf(items, null);
 
 const arrayPrototype = Object.getPrototypeOf([]);
 const promisePrototype = Object.getPrototypeOf((async () => {})());
@@ -196,7 +252,7 @@ export class RemotePeer<Remote extends Record<keyof Remote, AnyFunction>> {
     if (typeof value === "function") {
       const remoteId = this.remoteIds.get(value);
       if (remoteId !== undefined) return [Tag.Yours, remoteId];
-      return [Tag.Function, this.expose(value, owner)];
+      return [Tag.Function, this.expose(value, owner), getFunctionLength(value as AnyFunction)];
     }
     // symbol 不能跨环境复制
     if (typeof value === "symbol") return undefined;
@@ -271,9 +327,11 @@ export class RemotePeer<Remote extends Record<keyof Remote, AnyFunction>> {
     const enumerable = descriptor.enumerable ? MemberFlag.Enumerable : 0;
     if (this.converter.liveAccessors && (descriptor.get || descriptor.set)) {
       wire[at + 1] = enumerable | MemberFlag.Accessor;
-      wire[at + 2] = [Tag.Function, this.expose(changedValueReader(source, name), undefined)];
+      const read = changedValueReader(source, name);
+      wire[at + 2] = [Tag.Function, this.expose(read, undefined), getFunctionLength(read)];
+      const write = (value: unknown) => void (source[name] = value);
       wire[at + 3] = descriptor.set
-        ? [Tag.Function, this.expose((value: unknown) => void (source[name] = value), undefined)]
+        ? [Tag.Function, this.expose(write, undefined), getFunctionLength(write)]
         : undefined;
       return;
     }
@@ -312,7 +370,7 @@ export class RemotePeer<Remote extends Record<keyof Remote, AnyFunction>> {
       case Tag.Seen:
         return seen[content];
       case Tag.Function:
-        return this.remember(this.createRemoteFunction(content), content);
+        return this.remember(this.createRemoteFunction(content, data[2]), content);
     }
     const index = seen.length;
     seen[index] = undefined;
@@ -364,12 +422,13 @@ export class RemotePeer<Remote extends Record<keyof Remote, AnyFunction>> {
     }
   }
 
-  private createRemoteFunction(id: number): AnyFunction {
-    const call = (self: unknown, args: unknown[]) => this.request(id, args, self, undefined);
+  private createRemoteFunction(id: number, length: unknown): AnyFunction {
     const { explicitThis } = this.converter;
-    return function remote(this: unknown, ...args: unknown[]) {
-      return call(explicitThis(this, remote), args);
-    };
+    const remote = createFunctionWithArity(
+      (self, args) => this.request(id, args, explicitThis(self, remote), undefined),
+      length
+    );
+    return remote;
   }
 
   private remember<T extends object>(value: T, id: number): T {
