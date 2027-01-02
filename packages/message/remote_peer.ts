@@ -30,6 +30,16 @@ type Wire = unknown;
 
 type AnyFunction = (...args: any[]) => unknown;
 
+const getFunctionLength = (fn: AnyFunction): number => {
+  try {
+    const length = fn.length;
+    return Number.isSafeInteger(length) && length >= 0 ? length : 0;
+  } catch {
+    // Callable proxies can throw when their length property is read.
+    return 0;
+  }
+};
+
 const enum MemberFlag {
   Enumerable = 1,
   /** 第三、四项为读取与写入函数，否则第三项为值 */
@@ -196,7 +206,7 @@ export class RemotePeer<Remote extends Record<keyof Remote, AnyFunction>> {
     if (typeof value === "function") {
       const remoteId = this.remoteIds.get(value);
       if (remoteId !== undefined) return [Tag.Yours, remoteId];
-      return [Tag.Function, this.expose(value, owner)];
+      return [Tag.Function, this.expose(value, owner), getFunctionLength(value as AnyFunction)];
     }
     // symbol 不能跨环境复制
     if (typeof value === "symbol") return undefined;
@@ -271,9 +281,11 @@ export class RemotePeer<Remote extends Record<keyof Remote, AnyFunction>> {
     const enumerable = descriptor.enumerable ? MemberFlag.Enumerable : 0;
     if (this.converter.liveAccessors && (descriptor.get || descriptor.set)) {
       wire[at + 1] = enumerable | MemberFlag.Accessor;
-      wire[at + 2] = [Tag.Function, this.expose(changedValueReader(source, name), undefined)];
+      const read = changedValueReader(source, name);
+      wire[at + 2] = [Tag.Function, this.expose(read, undefined), getFunctionLength(read)];
+      const write = (value: unknown) => void (source[name] = value);
       wire[at + 3] = descriptor.set
-        ? [Tag.Function, this.expose((value: unknown) => void (source[name] = value), undefined)]
+        ? [Tag.Function, this.expose(write, undefined), getFunctionLength(write)]
         : undefined;
       return;
     }
@@ -312,7 +324,7 @@ export class RemotePeer<Remote extends Record<keyof Remote, AnyFunction>> {
       case Tag.Seen:
         return seen[content];
       case Tag.Function:
-        return this.remember(this.createRemoteFunction(content), content);
+        return this.remember(this.createRemoteFunction(content, data[2]), content);
     }
     const index = seen.length;
     seen[index] = undefined;
@@ -364,12 +376,18 @@ export class RemotePeer<Remote extends Record<keyof Remote, AnyFunction>> {
     }
   }
 
-  private createRemoteFunction(id: number): AnyFunction {
+  private createRemoteFunction(id: number, length: number): AnyFunction {
     const call = (self: unknown, args: unknown[]) => this.request(id, args, self, undefined);
     const { explicitThis } = this.converter;
-    return function remote(this: unknown, ...args: unknown[]) {
+    const remote = function remote(this: unknown, ...args: unknown[]) {
       return call(explicitThis(this, remote), args);
     };
+    // Keep the source function's observable arity across the bridge. In particular,
+    // userscript APIs use Function.length to distinguish callback and Promise forms.
+    if (Number.isSafeInteger(length) && length >= 0) {
+      Object.defineProperty(remote, "length", { value: length, configurable: true });
+    }
+    return remote;
   }
 
   private remember<T extends object>(value: T, id: number): T {

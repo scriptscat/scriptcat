@@ -22,7 +22,11 @@ describe("PageRuntime 与页面的 window", () => {
       if (target === pageWindow) steps.push("copy");
       return getOwnPropertyDescriptors(target as object) as any;
     });
-    const methods = { ready: () => void steps.push("ready") };
+    const methods = {
+      ready: () => void steps.push("ready"),
+      register: () => {},
+      callApi: () => undefined,
+    };
     host = new RemotePeer<PageMethods>(new SyncChannel("page-runtime-test", "host"), methods, pageValueConverter);
     new PageRuntime("page-runtime-test").start();
   });
@@ -46,5 +50,48 @@ describe("PageRuntime 与页面的 window", () => {
 
     host.invoke("closeRegistrar", ["entry"]);
     expect(Reflect.ownKeys(pageWindow)).toEqual(before);
+  });
+
+  it("隔离脚本里的 GM API 保留声明函数的形参数量", () => {
+    let lengths: number[] = [];
+    type FunctionWithLength = { length: number };
+    type GMContextWithLengths = {
+      GM_setValue: FunctionWithLength;
+      GM_getTab: FunctionWithLength;
+      GM: { xmlHttpRequest: FunctionWithLength };
+      GM_addElement: FunctionWithLength;
+    };
+    const script = function () {
+      return function () {
+        return function (this: GMContextWithLengths) {
+          lengths = [
+            this.GM_setValue.length,
+            this.GM_getTab.length,
+            this.GM.xmlHttpRequest.length,
+            this.GM_addElement.length,
+          ];
+        };
+      };
+    };
+    host.invoke("openRegistrar", ["entry"]);
+    (pageWindow.entry as (key: string, flag: string, script: (...args: never[]) => unknown) => void)(
+      "page-runtime-test",
+      "flag",
+      script
+    );
+    host.invoke("run", [
+      "flag",
+      {
+        uuid: "test-script",
+        name: "test",
+        info: {},
+        apis: ["GM_setValue", "GM_getTab", "GM.xmlHttpRequest", "GM_addElement"],
+        apiLengths: { GM_setValue: 2, GM_getTab: 1, "GM.xmlHttpRequest": 1, GM_addElement: 2 },
+        values: [],
+        urlChange: false,
+      },
+    ]);
+
+    expect(lengths).toEqual([2, 1, 1, 2]);
   });
 });

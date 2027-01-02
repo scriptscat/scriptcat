@@ -67,6 +67,9 @@ export class PageScript implements RunningScript {
       name,
       info: this.info,
       apis: this.context ? Object.keys(this.context.grantedAPIs) : null,
+      apiLengths: this.context
+        ? Object.fromEntries(Object.entries(this.context.grantedAPIs).map(([name, api]) => [name, api.length]))
+        : null,
       values: Object.entries(value).map(([key, item]) => [key, toStoredValue(item)]),
       urlChange: !!metadata.grant?.includes("window.onurlchange"),
     };

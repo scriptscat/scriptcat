@@ -16,6 +16,8 @@ export type PageScriptInit = {
   info: ReturnType<typeof evaluateGMInfo>;
   /** 脚本可用的 GM 函数名；@grant none 时为 null */
   apis: string[] | null;
+  /** 对应 content.js GM 方法的 Function.length，页面包装器需保持对外可观察的签名 */
+  apiLengths: Record<string, number> | null;
   values: ValueEntry[];
   /** 是否声明了 @grant window.onurlchange */
   urlChange: boolean;
