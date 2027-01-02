@@ -64,12 +64,14 @@ describe("PageRuntime 与页面的 window", () => {
     const script = function () {
       return function () {
         return function (this: GMContextWithLengths) {
-          lengths = [
-            this.GM_setValue.length,
-            this.GM_getTab.length,
-            this.GM.xmlHttpRequest.length,
-            this.GM_addElement.length,
-          ];
+          return () => {
+            lengths = [
+              this.GM_setValue.length,
+              this.GM_getTab.length,
+              this.GM.xmlHttpRequest.length,
+              this.GM_addElement.length,
+            ];
+          };
         };
       };
     };
