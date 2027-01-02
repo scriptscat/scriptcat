@@ -187,6 +187,10 @@ export class ScriptClient extends Client {
     return this.doThrow("install", { ...params } satisfies TScriptInstallParam);
   }
 
+  stopLocalWatch(uuid: string, id: string): Promise<void> {
+    return this.doThrow("stopLocalWatch", { uuid, id });
+  }
+
   deletes(uuids: string[]) {
     return this.do("deletes", uuids);
   }

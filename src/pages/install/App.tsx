@@ -38,6 +38,7 @@ export default function App() {
     setEnabled,
     localFile,
     watching,
+    watchStopReason,
     watchFileName,
     lastSync,
     toggleWatch,
@@ -257,6 +258,16 @@ export default function App() {
           />
         )}
         {watching && <WatchingBanner fileName={watchFileName || ""} lastSync={lastSync} />}
+        {watchStopReason && (
+          <div
+            data-testid="watch-superseded"
+            role="status"
+            className="rounded-lg border border-border bg-muted px-4 py-3 text-sm text-foreground"
+          >
+            {watchStopReason === "removed" ? t("install:watch_removed") : t("install:watch_superseded")}{" "}
+            {t("install:watch_stopped_actions")}
+          </div>
+        )}
         {view.inTrash && (
           <div
             data-testid="in-trash-banner"

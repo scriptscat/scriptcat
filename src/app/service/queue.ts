@@ -18,7 +18,13 @@ export type TInstallScriptParams = {
   downloadUrl?: string; // 脚本下载URL
 };
 
-export type TInstallScript = { script: TInstallScriptParams; update: boolean; upsertBy?: InstallSource };
+export type TInstallScript = {
+  script: TInstallScriptParams;
+  update: boolean;
+  upsertBy?: InstallSource;
+};
+
+export type TLocalWatchInvalidated = { uuid: string; id: string; reason?: "removed" };
 
 export type TDeleteScript = { uuid: string; storageName: string; type: SCRIPT_TYPE; deleteBy?: InstallSource };
 

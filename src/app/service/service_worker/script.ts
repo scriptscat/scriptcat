@@ -8,7 +8,7 @@ import {
   type ScriptSourceErrorKind,
 } from "@App/pkg/utils/script";
 import { uuidv4 } from "@App/pkg/utils/uuid";
-import type { Group } from "@Packages/message/server";
+import type { Group, IGetSender } from "@Packages/message/server";
 import Logger from "@App/app/logger/logger";
 import LoggerCore from "@App/app/logger/core";
 import {
@@ -42,6 +42,7 @@ import type {
   TInstallScript,
   TSortedScript,
   TInstallScriptParams,
+  TLocalWatchInvalidated,
 } from "../queue";
 import { CLOUD_SYNC_QUEUE_KEY } from "../queue";
 import { buildScriptRunResourceBasic, selfMetadataUpdate } from "./utils";
@@ -103,10 +104,14 @@ export type TScriptInstallParam = {
   upsertBy?: InstallSource; // 安装/更新来源（用于标识脚本来源渠道）
   createtime?: number; // 导入时指定的创建时间（时间戳，毫秒）
   updatetime?: number; // 导入时指定的最后更新时间（时间戳，毫秒）
+  watch?: { id: string; start: boolean };
   overwriteSelfMetadata?: boolean; // 备份导入时用备份中的自定义元数据覆盖本地配置
 };
 
 export type TScriptInstallReturn = {
+  watchSuperseded?: true;
+  watchStopReason?: TLocalWatchInvalidated["reason"];
+  installSuperseded?: true;
   update: boolean; // 是否为更新操作（true 表示更新，false 表示新增）
   updatetime: number | undefined; // 实际生效的更新时间（时间戳，毫秒）
 };
@@ -315,10 +320,41 @@ export class ScriptService {
     return <[boolean, ScriptInfo, Record<string, any>]>entry?.value;
   }
 
-  publishInstallScript(scriptFull: Script, options: any) {
+  publishInstallScript(scriptFull: Script, options: Omit<TInstallScript, "script">) {
     const { uuid, type, status, name, namespace, origin, checkUpdateUrl, downloadUrl } = scriptFull;
     const script = { uuid, type, status, name, namespace, origin, checkUpdateUrl, downloadUrl } as TInstallScriptParams;
     return this.mq.publish<TInstallScript>("installScript", { script, ...options });
+  }
+
+  // 只记录尚未完成后处理的安装，不保留已完成的代次。
+  private readonly pendingInstalls = new Map<string, symbol>();
+
+  private withScriptWrites<T>(uuids: string[], write: () => Promise<T>): Promise<T> {
+    // 批量操作按统一顺序加锁，避免 UUID 交叠时互相等待。
+    const ordered = [...new Set(uuids)].sort();
+    return ordered.reduceRight((next, uuid) => () => stackAsyncTask(`script-install:${uuid}`, next), write)();
+  }
+
+  private watchInvalidated(uuid: string, id: string | undefined, reason?: TLocalWatchInvalidated["reason"]) {
+    if (id !== undefined) {
+      this.mq.publish<TLocalWatchInvalidated>("localWatchInvalidated", { uuid, id, ...(reason && { reason }) });
+    }
+  }
+
+  private async revokeLocalWatch(uuid: string) {
+    const key = `script-local-watch:${uuid}`;
+    const id = (await chrome.storage.session.get(key))[key] as string | undefined;
+    if (id !== undefined) await chrome.storage.session.remove(key);
+    return id;
+  }
+
+  private async invalidateRemovedWatch(uuid: string, logger: Logger) {
+    this.pendingInstalls.delete(uuid);
+    try {
+      this.watchInvalidated(uuid, await this.revokeLocalWatch(uuid), "removed");
+    } catch (error) {
+      logger.error("could not invalidate local watch after script removal", { uuid }, Logger.E(error));
+    }
   }
 
   // 安装脚本 / 更新脚本
@@ -326,10 +362,80 @@ export class ScriptService {
     param: TScriptInstallParam,
     options?: { skipUpdateCacheReconcile?: boolean }
   ): Promise<TScriptInstallReturn> {
+    const { script } = param;
+    const { uuid } = script;
+    const committed = await this.withScriptWrites([uuid], () => this.writeInstall(param));
+    if (!committed.pending) return committed.result;
+    const { pending, result } = committed;
+    try {
+      // 网络后处理不持有写锁；重入时只允许最新安装发布和更新待办。
+      await this.resourceService
+        .updateResourceByTypes(script, ["require", "require-css", "resource"])
+        .catch((error: unknown) => {
+          this.logger.error("install resource refresh failed", { uuid }, Logger.E(error));
+          throw error;
+        });
+      return await this.withScriptWrites([uuid], async () => {
+        if (this.pendingInstalls.get(uuid) !== pending) {
+          if (param.watch) return { ...result, installSuperseded: true };
+          this.logger.warn("script installation superseded", { uuid });
+          throw new Error("script installation superseded");
+        }
+        this.publishInstallScript(script, {
+          update: result.update,
+          upsertBy: param.upsertBy,
+        });
+        if (!options?.skipUpdateCacheReconcile) {
+          try {
+            this.scriptUpdateCheck.reconcileInstalledScript(script, param.code);
+          } catch (e) {
+            this.logger.error("reconcile batch update cache failed", Logger.E(e));
+          }
+        }
+        return result;
+      });
+    } finally {
+      if (this.pendingInstalls.get(uuid) === pending) this.pendingInstalls.delete(uuid);
+    }
+  }
+
+  private checkWatchSender(sender: IGetSender) {
+    const source = sender.getSender();
+    if (
+      source?.id !== chrome.runtime.id ||
+      source.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL("src/install.html")
+    ) {
+      throw new Error("Invalid local watch sender");
+    }
+  }
+
+  private stopLocalWatch({ uuid, id }: { uuid: string; id: string }, sender: IGetSender) {
+    this.checkWatchSender(sender);
+    return stackAsyncTask(`script-install:${uuid}`, async () => {
+      const key = `script-local-watch:${uuid}`;
+      if ((await chrome.storage.session.get(key))[key] === id) await chrome.storage.session.remove(key);
+    });
+  }
+
+  private async writeInstall(param: TScriptInstallParam): Promise<{
+    result: TScriptInstallReturn;
+    pending?: symbol;
+  }> {
     param.upsertBy = param.upsertBy || "user";
-    const { script, upsertBy, createtime, updatetime } = param;
-    // 删 storage cache
-    const compiledResourceUpdatePromise = this.compiledResourceDAO.delete(script.uuid);
+    const { script, upsertBy, createtime, updatetime, watch } = param;
+    const watchKey = `script-local-watch:${script.uuid}`;
+    const previousWatchId = (await chrome.storage.session.get(watchKey))[watchKey] as string | undefined;
+    const oldScript = await this.scriptDAO.get(script.uuid);
+    if (watch && (!watch.id || (!watch.start && (previousWatchId !== watch.id || !oldScript)))) {
+      return {
+        result: {
+          update: false,
+          updatetime: undefined,
+          watchSuperseded: true,
+          ...(!oldScript && { watchStopReason: "removed" }),
+        },
+      };
+    }
     const logger = this.logger.with({
       name: script.name,
       uuid: script.uuid,
@@ -338,7 +444,6 @@ export class ScriptService {
     });
     let update = false;
     // 判断是否已经安装
-    const oldScript = await this.scriptDAO.get(script.uuid);
     if (oldScript) {
       // 执行更新逻辑
       update = true;
@@ -395,6 +500,10 @@ export class ScriptService {
     ) {
       delete script.subscribeUrl;
     }
+    // 替换写入前撤销旧会话，避免 Service Worker 重启后仍接受旧请求。
+    const replacedWatchId = previousWatchId !== watch?.id ? previousWatchId : undefined;
+    if (replacedWatchId !== undefined) await chrome.storage.session.remove(watchKey);
+    let codeInstalled = false;
     return (async () => {
       if (trashedBeforeInstall) {
         await this.scriptCodeDAO.save({
@@ -421,30 +530,24 @@ export class ScriptService {
           code: param.code,
         });
       }
+      codeInstalled = true;
+      this.pendingInstalls.delete(script.uuid);
+      this.watchInvalidated(script.uuid, replacedWatchId);
+      if (watch?.start) await chrome.storage.session.set({ [watchKey]: watch.id });
+      await this.compiledResourceDAO.delete(script.uuid);
+      const pending = Symbol();
+      this.pendingInstalls.set(script.uuid, pending);
       logger.info("install success");
-
-      // Cache更新 & 下载资源
-      await Promise.all([
-        compiledResourceUpdatePromise,
-        this.resourceService.updateResourceByTypes(script, ["require", "require-css", "resource"]),
-      ]);
-      // 广播一下
-      // Runtime 会负责更新 CompiledResource
-      this.publishInstallScript(script, { update, upsertBy });
-      if (!options?.skipUpdateCacheReconcile) {
-        // 批量更新页的检查结果只是内存缓存,不会随安装自动变化,这里按新写入的脚本对账;
-        // 缓存对账失败不能把已写库并广播的安装报成失败
+      return { result: { update, updatetime: script.updatetime }, pending };
+    })().catch(async (e: unknown) => {
+      logger.error("install error", Logger.E(e));
+      if (!codeInstalled && replacedWatchId !== undefined) {
         try {
-          this.scriptUpdateCheck.reconcileInstalledScript(script, param.code);
-        } catch (e) {
-          logger.error("reconcile batch update cache failed", Logger.E(e));
+          await chrome.storage.session.set({ [watchKey]: replacedWatchId });
+        } catch (restoreError) {
+          logger.error("could not restore local watch session after install error", Logger.E(restoreError));
         }
       }
-
-      // 传回(由后台控制的)实际更新时间，让 editor 中的script能保持正确的更新时间
-      return { update, updatetime: script.updatetime };
-    })().catch((e: unknown) => {
-      logger.error("install error", Logger.E(e));
       throw e;
     });
   }
@@ -456,6 +559,10 @@ export class ScriptService {
 
   /** 删除脚本 = 移入回收站。彻底销毁走 purgeScripts */
   async deleteScripts(uuids: string[], deleteBy: InstallSource = "user") {
+    return this.withScriptWrites(uuids, () => this.deleteScriptsLocked(uuids, deleteBy));
+  }
+
+  private async deleteScriptsLocked(uuids: string[], deleteBy: InstallSource = "user") {
     const logger = this.logger.with({ uuids });
     const scripts = (await this.scriptDAO.gets(uuids)).filter((s) => !!s);
     if (!scripts.length) {
@@ -479,6 +586,9 @@ export class ScriptService {
         })
       );
       await this.scriptDAO.deletes(uuids);
+      for (const script of scripts) {
+        await this.invalidateRemovedWatch(script.uuid, logger);
+      }
       await this.scriptCodeDAO.deletes(uuids);
       // 编译缓存是可重建缓存(runtime.ts:394-398 取不到会自动重建),直接丢弃
       await this.compiledResourceDAO.deletes(uuids);
@@ -508,6 +618,9 @@ export class ScriptService {
     const logger = this.logger.with({ uuids });
     try {
       await this.scriptDAO.deletes(uuids);
+      for (const script of scripts) {
+        await this.invalidateRemovedWatch(script.uuid, logger);
+      }
       await this.scriptCodeDAO.deletes(uuids);
       await this.compiledResourceDAO.deletes(uuids);
       logger.info("delete without trash success");
@@ -527,6 +640,10 @@ export class ScriptService {
 
   /** 彻底删除:从回收站移除并销毁全部关联数据。单条删除 / 清空回收站 / 到期自动清理共用此入口 */
   async purgeScripts(uuids: string[]) {
+    return this.withScriptWrites(uuids, () => this.purgeScriptsLocked(uuids));
+  }
+
+  private async purgeScriptsLocked(uuids: string[]) {
     const logger = this.logger.with({ uuids });
     const scripts = (await this.trashScriptDAO.gets(uuids)).filter((s) => !!s);
     if (!scripts.length) {
@@ -555,6 +672,10 @@ export class ScriptService {
 
   /** 从回收站还原脚本。同 name+namespace 已被占用者拒绝还原并回报冲突 */
   async restoreScripts(uuids: string[]): Promise<TRestoreResult> {
+    return this.withScriptWrites(uuids, () => this.restoreScriptsLocked(uuids));
+  }
+
+  private async restoreScriptsLocked(uuids: string[]): Promise<TRestoreResult> {
     const logger = this.logger.with({ uuids });
     const trashed = (await this.trashScriptDAO.gets(uuids)).filter((s) => !!s);
     if (!trashed.length) {
@@ -577,6 +698,8 @@ export class ScriptService {
       const code = await this.trashScriptDAO.getCode(item.uuid);
       if (code === undefined) throw new Error(`trash script code not found: ${item.uuid}`);
       // 先恢复代码再写活跃表；后续任一步失败都回滚活跃数据并保留 OPFS 原件。
+      const replacedWatchId = await this.revokeLocalWatch(item.uuid);
+      this.watchInvalidated(item.uuid, replacedWatchId);
       await this.scriptCodeDAO.save({ uuid: item.uuid, code });
       try {
         await this.scriptDAO.save(script);
@@ -587,7 +710,12 @@ export class ScriptService {
         throw error;
       }
       restored.push(item.uuid);
-      this.mq.publish<TInstallScript>("installScript", { script, update: false, upsertBy: "user" });
+      this.pendingInstalls.delete(item.uuid);
+      this.mq.publish<TInstallScript>("installScript", {
+        script,
+        update: false,
+        upsertBy: "user",
+      });
     }
     logger.info("restore done", { restored: restored.length, conflicts: conflicts.length });
     return { restored, conflicts };
@@ -1909,7 +2037,11 @@ export class ScriptService {
     this.group.on("getAllScripts", this.getAllScripts.bind(this));
     this.group.on("getInstallInfo", this.getInstallInfo);
     // 消息层会把 IGetSender 作为第二参传入，不能直接 bind：否则 sender 会落进内部 options / deleteBy
-    this.group.on("install", (param: TScriptInstallParam) => this.installScript(param));
+    this.group.on("install", (param: TScriptInstallParam, sender) => {
+      if (param.watch) this.checkWatchSender(sender);
+      return this.installScript(param);
+    });
+    this.group.on("stopLocalWatch", this.stopLocalWatch.bind(this));
     this.group.on("deletes", (uuids: string[]) => this.deleteScripts(uuids));
     this.group.on("purges", this.purgeScripts.bind(this));
     this.group.on("restores", this.restoreScripts.bind(this));

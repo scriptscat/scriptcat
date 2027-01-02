@@ -9,12 +9,13 @@ export type FTInfo = {
 };
 
 const getHandleRecord = async (root: FileSystemFileHandle, observer: FileSystemObserverInstance) => {
-  for (const [fileHandle, ftInfo, fileObserver] of handleRecords) {
+  for (const entry of handleRecords) {
+    const [fileHandle, , fileObserver] = entry;
     if (fileObserver !== observer) continue;
     try {
       const isSame = await root.isSameEntry(fileHandle);
-      if (isSame) {
-        return ftInfo;
+      if (isSame && handleRecords.has(entry)) {
+        return entry;
       }
     } catch (e) {
       // 捕捉非预期错误
@@ -30,9 +31,10 @@ const callback = async (records: FileSystemChangeRecord[], observer: FileSystemO
       const { root, type } = record;
       if (!(root instanceof FileSystemFileHandle)) continue;
       // 只要 FileSystemObserver 侦测到档案改变，就试一下找记录和读档
-      const ftInfo = await getHandleRecord(root, observer);
+      const entry = await getHandleRecord(root, observer);
       // 如没有记录则忽略
-      if (!ftInfo) continue;
+      if (!entry || !handleRecords.has(entry)) continue;
+      const [, ftInfo] = entry;
       let file: File | null = null;
       try {
         const fRead = await root.getFile();
@@ -43,11 +45,12 @@ const callback = async (records: FileSystemChangeRecord[], observer: FileSystemO
       } catch (e) {
         // 档案改名或删掉时，或会被此捕捉（预期报错）
         console.warn(e);
-        unmountFileTrack(root);
+        if (!handleRecords.has(entry)) continue;
+        void unmountFileTrack(root, ftInfo);
         ftInfo.onFileError();
       }
       // 如读档失败则忽略
-      if (!file) continue;
+      if (!file || !handleRecords.has(entry)) continue;
       // 如成功读档但显示为失败，则重新 observe
       if (type === "errored") {
         observer.observe(root);
@@ -56,7 +59,7 @@ const callback = async (records: FileSystemChangeRecord[], observer: FileSystemO
       if (ftInfo.lastModified === file.lastModified) continue;
       ftInfo.lastModified = file.lastModified;
       const code = await file.text();
-      if (code && typeof code === "string") {
+      if (handleRecords.has(entry) && code && typeof code === "string") {
         ftInfo.setCode(code, false);
       }
     }
@@ -72,11 +75,12 @@ export const startFileTrack = (fileHandle: FileSystemFileHandle, ftInfo: FTInfo)
   fileObserver.observe(fileHandle);
 };
 
-export const unmountFileTrack = async (fileHandle: FileSystemFileHandle) => {
+export const unmountFileTrack = async (fileHandle: FileSystemFileHandle, watch?: FTInfo) => {
   try {
     for (const entry of handleRecords) {
-      const [fileHandleEntry, _ftInfo, fileObserver] = entry;
-      if (await fileHandle.isSameEntry(fileHandleEntry)) {
+      const [fileHandleEntry, ftInfo, fileObserver] = entry;
+      // 有会话记录时同步解除指定监听，避免旧回调在等待 isSameEntry 时继续执行。
+      if ((watch ? ftInfo === watch : await fileHandle.isSameEntry(fileHandleEntry)) && handleRecords.has(entry)) {
         handleRecords.delete(entry);
         fileObserver.disconnect();
         return true;

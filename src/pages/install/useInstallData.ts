@@ -19,6 +19,8 @@ import {
   externalAccessClient,
   installCompleteClient,
 } from "@App/pages/store/features/script";
+import type { TLocalWatchInvalidated } from "@App/app/service/queue";
+import { subscribeMessage } from "@App/pages/store/global";
 import type { SkillConfigField } from "@App/app/service/agent/core/types";
 import { loadHandle } from "@App/pkg/utils/filehandle-db";
 import { startFileTrack, unmountFileTrack, type FTInfo } from "@App/pkg/utils/file-tracker";
@@ -238,6 +240,7 @@ export interface UseInstallData {
   watchFileName?: string;
   /** 最后一次因文件变更自动重装的本地化时间(未发生过则为 undefined) */
   lastSync?: string;
+  watchStopReason?: "removed" | "replaced";
   toggleWatch: () => void | Promise<void>;
   install: (opts?: InstallOptions) => Promise<void>;
   close: (opts?: { noMoreUpdates?: boolean }) => Promise<void>;
@@ -253,6 +256,13 @@ export interface UseInstallData {
   retryInstall: () => void;
 }
 
+interface LocalWatch {
+  id: string;
+  uuid: string;
+  unsubscribe?: () => void;
+  tracker?: FTInfo;
+}
+
 export function useInstallData(): UseInstallData {
   const { t } = useTranslation(["install", "common"]);
   const [state, setState] = useState<InstallState>({ status: "loading" });
@@ -261,11 +271,14 @@ export function useInstallData(): UseInstallData {
   const [enabled, setEnabledState] = useState(false);
   const [localFile, setLocalFile] = useState(false);
   const [watching, setWatching] = useState(false);
+  const [watchStopReason, setWatchStopReason] = useState<UseInstallData["watchStopReason"]>();
+  const watchRef = useRef<LocalWatch | null>(null);
   const [watchFileName, setWatchFileName] = useState<string>();
   const [lastSync, setLastSync] = useState<string>();
   const [reloadKey, setReloadKey] = useState(0);
   const actionRef = useRef<Script | Subscribe | null>(null);
   const infoRef = useRef<ScriptInfo | null>(null);
+  const oldMetadataRef = useRef<SCMetadata | undefined>(undefined);
   const handleRef = useRef<FileSystemFileHandle | null>(null);
   const skillUuidRef = useRef<string | null>(null);
   const skillDataRef = useRef<SkillInstallData | null>(null);
@@ -320,6 +333,7 @@ export function useInstallData(): UseInstallData {
       if (cancelled) return;
       actionRef.current = action;
       infoRef.current = info;
+      oldMetadataRef.current = oldMetadata;
       isUpdateRef.current = oldVersion !== null;
       setEnabledState(action.status === SCRIPT_STATUS_ENABLE);
       setState({
@@ -432,12 +446,36 @@ export function useInstallData(): UseInstallData {
     };
   }, [t, reloadKey]);
 
-  // 卸载时停止监听
-  useEffect(() => {
-    return () => {
-      if (handleRef.current) void unmountFileTrack(handleRef.current);
-    };
+  const disposeWatch = useCallback(() => {
+    const watch = watchRef.current;
+    watchRef.current = null;
+    watch?.unsubscribe?.();
+    if (watch) {
+      void scriptClient.stopLocalWatch(watch.uuid, watch.id).catch((error) => console.warn(error));
+    }
+    if (watch?.tracker && handleRef.current) void unmountFileTrack(handleRef.current, watch.tracker);
   }, []);
+
+  const stopWatch = useCallback(
+    (reason?: UseInstallData["watchStopReason"]) => {
+      disposeWatch();
+      setWatching(false);
+      if (reason) {
+        setWatchStopReason(reason);
+        setOutcome({ phase: "idle" });
+      }
+    },
+    [disposeWatch]
+  );
+
+  useEffect(() => {
+    const onPageHide = () => stopWatch();
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      disposeWatch();
+    };
+  }, [disposeWatch, stopWatch]);
 
   const setEnabled = useCallback((v: boolean) => {
     setEnabledState(v);
@@ -539,58 +577,110 @@ export function useInstallData(): UseInstallData {
     leaveInstallPage();
   }, []);
 
-  // 监听文件变更后自动重装,并刷新视图代码
-  const onWatchedCodeChanged = useCallback(async (newCode: string) => {
+  const syncWatchedCode = useCallback((script: Script, code: string) => {
     const info = infoRef.current;
     if (!info) return;
-    try {
-      const { script } = await prepareScriptByCode(newCode, info.url, (actionRef.current as Script)?.uuid, false);
-      await scriptClient.install({ script, code: newCode });
-      info.code = newCode;
-      actionRef.current = script;
-      setLastSync(new Date().toLocaleTimeString());
-      setOutcome({ phase: "idle" });
-      setState((s) => (s.status === "ready" ? { status: "ready", view: { ...s.view, code: newCode } } : s));
-    } catch (e) {
-      setOutcome({ phase: "failed", message: (e as Error)?.message || String(e) });
-    }
+    const updatedInfo = { ...info, code, metadata: script.metadata };
+    infoRef.current = updatedInfo;
+    actionRef.current = script;
+    setLastSync(new Date().toLocaleTimeString());
+    setOutcome({ phase: "idle" });
+    const oldMetadata = oldMetadataRef.current;
+    setState((s) => {
+      if (s.status !== "ready") return s;
+      return {
+        status: "ready",
+        view: assembleInstallView({
+          isUpdate: s.view.isUpdate,
+          scriptInfo: updatedInfo,
+          action: script,
+          code,
+          oldVersion: s.view.version.kind === "update" ? s.view.version.oldVersion : null,
+          oldCode: s.view.oldCode,
+          oldMetadata,
+        }),
+      };
+    });
   }, []);
 
+  const onWatchedCodeChanged = useCallback(
+    async (watch: LocalWatch, newCode: string) => {
+      const info = infoRef.current;
+      if (!info || watchRef.current !== watch) return;
+      try {
+        const { script } = await prepareScriptByCode(newCode, info.url, watch.uuid, false);
+        if (watchRef.current !== watch) return;
+        const result = await scriptClient.install({ script, code: newCode, watch: { id: watch.id, start: false } });
+        if (watchRef.current !== watch) return;
+        if (result.watchSuperseded) {
+          stopWatch(result.watchStopReason ?? "replaced");
+          return;
+        }
+        if (!result.installSuperseded) syncWatchedCode(script, newCode);
+      } catch (e) {
+        if (watchRef.current === watch) setOutcome({ phase: "failed", message: (e as Error)?.message || String(e) });
+      }
+    },
+    [stopWatch, syncWatchedCode]
+  );
+
   const toggleWatch = useCallback(async () => {
+    if (submittingRef.current) return;
+    if (watchRef.current) {
+      stopWatch();
+      return;
+    }
     const handle = handleRef.current;
     const info = infoRef.current;
-    const action = actionRef.current;
-    if (!handle || !info || !action) return;
-    if (!watching) {
-      if (submittingRef.current) return;
-      submittingRef.current = true;
-      // 开启监听前先安装当前内容,再追踪后续变更(对照 v1.4 setupWatchFile)。
-      // 这一步就是一次真正的安装，必须置忙态，否则连点会装两次
-      setOutcome({ phase: "installing" });
-      try {
-        await scriptClient.install({ script: action as Script, code: info.code });
-        setOutcome({ phase: "idle" });
-      } catch (e) {
-        setOutcome({ phase: "failed", message: (e as Error)?.message || String(e) });
+    const action = actionRef.current as Script | null;
+    if (!handle || !info || !action || info.userSubscribe) return;
+    submittingRef.current = true;
+    setOutcome({ phase: "installing" });
+    const watch: LocalWatch = {
+      id: uuidv4(),
+      uuid: action.uuid,
+    };
+    watchRef.current = watch;
+    try {
+      // 用户主动重新开启时应从磁盘读取，不能安装停止监听前留下的预览代码。
+      const code = await (await handle.getFile()).text();
+      const prepared =
+        code === info.code ? action : (await prepareScriptByCode(code, info.url, watch.uuid, false)).script;
+      const script = { ...prepared, status: action.status };
+      if (watchRef.current !== watch) return;
+      watch.unsubscribe = subscribeMessage<TLocalWatchInvalidated>("localWatchInvalidated", ({ uuid, id, reason }) => {
+        if (watchRef.current === watch && uuid === watch.uuid && id === watch.id) {
+          stopWatch(reason ?? "replaced");
+        }
+      });
+      const result = await scriptClient.install({ script, code, watch: { id: watch.id, start: true } });
+      if (watchRef.current !== watch) return;
+      if (result.installSuperseded) {
+        stopWatch("replaced");
         return;
-      } finally {
-        submittingRef.current = false;
       }
-      const ftInfo: FTInfo = {
-        uuid: info.uuid,
+      watch.tracker = {
+        uuid: watch.uuid,
         fileName: handle.name,
-        setCode: (c) => void onWatchedCodeChanged(c),
-        onFileError: () => setWatching(false),
+        setCode: (nextCode) => void onWatchedCodeChanged(watch, nextCode),
+        onFileError: () => {
+          if (watchRef.current === watch) stopWatch();
+        },
       };
-      startFileTrack(handle, ftInfo);
+      startFileTrack(handle, watch.tracker);
+      syncWatchedCode(script, code);
       setWatchFileName(handle.name);
-      setLastSync(new Date().toLocaleTimeString());
+      setWatchStopReason(undefined);
       setWatching(true);
-    } else {
-      void unmountFileTrack(handle);
-      setWatching(false);
+    } catch (e) {
+      if (watchRef.current === watch) {
+        stopWatch();
+        setOutcome({ phase: "failed", message: (e as Error)?.message || String(e) });
+      }
+    } finally {
+      submittingRef.current = false;
     }
-  }, [watching, onWatchedCodeChanged]);
+  }, [onWatchedCodeChanged, stopWatch, syncWatchedCode]);
 
   const installSkill = useCallback(async () => {
     const uuid = skillUuidRef.current;
@@ -656,6 +746,7 @@ export function useInstallData(): UseInstallData {
     watching,
     watchFileName,
     lastSync,
+    watchStopReason,
     toggleWatch,
     install,
     close,
