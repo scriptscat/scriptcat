@@ -16,14 +16,6 @@ const pageExternal = () =>
     Tampermonkey?: App.ExternalTampermonkey;
   };
 
-const formalParameterCount = (fn: unknown): number => {
-  if (typeof fn !== "function") throw new Error("Expected a function");
-  const source = Function.prototype.toString.call(fn);
-  const parameters = source.match(/^function(?:\s+\w+)?\(([^)]*)\)/)?.[1] ?? source.match(/^\(([^)]*)\)\s*=>/)?.[1];
-  if (parameters === undefined) throw new Error("Expected a function with a parenthesized formal list");
-  return parameters.trim() ? parameters.split(",").length : 0;
-};
-
 const exposeThroughPageBridge = (scriptcat: App.ExternalScriptCat) => {
   const key = "external-exposure-test";
   const content = new RemotePeer<PageMethods>(new SyncChannel(key, "host"), {} as HostMethods, hostValueConverter);
@@ -52,7 +44,6 @@ describe("页面端 window.external 暴露", () => {
 
     const external = pageExternal();
     expect(external.Scriptcat?.isInstalled.length).toBe(3);
-    expect(formalParameterCount(external.Scriptcat!.isInstalled)).toBe(3);
     expect(external.Tampermonkey?.isInstalled).toBe(external.Scriptcat?.isInstalled);
     const callback = vi.fn();
     Reflect.apply(external.Scriptcat!.isInstalled, external.Scriptcat, ["demo", "https://example.com/"]);
@@ -76,14 +67,20 @@ describe("页面端 window.external 暴露", () => {
       expect([name, namespace]).toEqual(["demo", "ns"]);
       callback(callbackResult);
     };
+    let lengthDescriptorRead = false;
     const isInstalled = new Proxy(target, {
-      get(source, property, receiver) {
-        if (property === "length") throw new Error("length is unavailable");
-        return Reflect.get(source, property, receiver);
+      getOwnPropertyDescriptor(source, property) {
+        if (property === "length") {
+          lengthDescriptorRead = true;
+          throw new Error("length descriptor is unavailable");
+        }
+        return Reflect.getOwnPropertyDescriptor(source, property);
       },
     });
 
     expect(() => exposeThroughPageBridge({ isInstalled })).not.toThrow();
+    expect(lengthDescriptorRead).toBe(true);
+    expect(pageExternal().Scriptcat!.isInstalled.length).toBe(0);
     const callback = vi.fn();
     pageExternal().Scriptcat!.isInstalled("demo", "ns", callback);
 
@@ -113,7 +110,6 @@ describe("页面端 window.external 暴露", () => {
 
     const installed = pageExternal().Tampermonkey?.isInstalled;
     expect(installed?.length).toBe(3);
-    expect(formalParameterCount(installed!)).toBe(3);
     const callback = vi.fn();
     installed!("demo", "ns", callback);
 

@@ -30,7 +30,7 @@ type Wire = unknown;
 
 type AnyFunction = (...args: any[]) => unknown;
 
-const MAX_REMOTE_FUNCTION_ARITY = 8;
+const MAX_REMOTE_FUNCTION_ARITY = 4;
 const { getOwnPropertyDescriptor } = Object;
 
 const getFunctionLength = (fn: AnyFunction): number => {
@@ -77,49 +77,6 @@ export const createFunctionWithArity = (
     case 4:
       return function arity4(this: unknown, a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown) {
         return call(this, arguments, [a0, a1, a2, a3]);
-      };
-    case 5:
-      return function arity5(this: unknown, a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown, a4?: unknown) {
-        return call(this, arguments, [a0, a1, a2, a3, a4]);
-      };
-    case 6:
-      return function arity6(
-        this: unknown,
-        a0?: unknown,
-        a1?: unknown,
-        a2?: unknown,
-        a3?: unknown,
-        a4?: unknown,
-        a5?: unknown
-      ) {
-        return call(this, arguments, [a0, a1, a2, a3, a4, a5]);
-      };
-    case 7:
-      return function arity7(
-        this: unknown,
-        a0?: unknown,
-        a1?: unknown,
-        a2?: unknown,
-        a3?: unknown,
-        a4?: unknown,
-        a5?: unknown,
-        a6?: unknown
-      ) {
-        return call(this, arguments, [a0, a1, a2, a3, a4, a5, a6]);
-      };
-    case 8:
-      return function arity8(
-        this: unknown,
-        a0?: unknown,
-        a1?: unknown,
-        a2?: unknown,
-        a3?: unknown,
-        a4?: unknown,
-        a5?: unknown,
-        a6?: unknown,
-        a7?: unknown
-      ) {
-        return call(this, arguments, [a0, a1, a2, a3, a4, a5, a6, a7]);
       };
     default:
       return function arity0(this: unknown) {

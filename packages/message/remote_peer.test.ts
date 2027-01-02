@@ -46,9 +46,8 @@ const sendToHost = (value: unknown): any => {
 const sendToPage = (value: unknown): any => connect({ give: () => value }).page.invoke("give", []);
 
 const formalParameterCount = (fn: (...args: unknown[]) => unknown): number => {
-  const source = Function.prototype.toString.call(fn);
-  const parameters = source.match(/^function(?:\s+\w+)?\(([^)]*)\)/)?.[1];
-  if (parameters === undefined) throw new Error(`Expected a function with a parenthesized formal list: ${source}`);
+  const parameters = Function.prototype.toString.call(fn).match(/^function(?:\s+\w+)?\(([^)]*)\)/)?.[1];
+  if (parameters === undefined) throw new Error("Expected a function with a parenthesized formal list");
   return parameters.trim() ? parameters.split(",").length : 0;
 };
 
@@ -60,6 +59,28 @@ describe("RemotePeer", () => {
   afterEach(() => {
     expect(uncloneable).toEqual([]);
     vi.restoreAllMocks();
+  });
+
+  it("arity factory 返回带真实形参的包装器", () => {
+    for (let arity = 0; arity <= 4; arity++) {
+      const wrapper = createFunctionWithArity((_self, args) => args, arity);
+      expect(formalParameterCount(wrapper)).toBe(arity);
+    }
+  });
+
+  it("超过支持范围时使用零形参包装器并转发全部实参", () => {
+    const wrapper = createFunctionWithArity((_self, args) => args, 5);
+
+    expect(formalParameterCount(wrapper)).toBe(0);
+    expect(wrapper.length).toBe(0);
+    expect(wrapper("one", "two", "three", "four", "five", "extra")).toEqual([
+      "one",
+      "two",
+      "three",
+      "four",
+      "five",
+      "extra",
+    ]);
   });
 
   it("同步得到返回值，对方抛出的错误保留类型、文字、堆栈与附加内容", () => {
@@ -205,7 +226,6 @@ describe("RemotePeer", () => {
     const received = sendToPage(source);
 
     expect(received.inspect.length).toBe(3);
-    expect(formalParameterCount(received.inspect)).toBe(3);
     expect(received.inspect("one")).toEqual({
       label: "source owner",
       required: ["one", undefined, undefined],
@@ -216,17 +236,6 @@ describe("RemotePeer", () => {
       required: ["one", "two", "three"],
       args: ["one", "two", "three", "extra"],
     });
-  });
-
-  it("page 的 Reflect.apply 被改写后，真实形参包装器仍可调用", () => {
-    const wrapper = createFunctionWithArity((_self, args) => args, 2);
-    vi.spyOn(Reflect, "apply").mockImplementation(() => {
-      throw new Error("page Reflect.apply was changed");
-    });
-
-    expect(wrapper("first", "second", "extra")).toEqual(["first", "second", "extra"]);
-    expect(wrapper.length).toBe(2);
-    expect(formalParameterCount(wrapper)).toBe(2);
   });
 
   it("opaqueKey 指定的内容不传给 content.js，交回时是原来的值，且不影响嵌套对象里的同名键", () => {

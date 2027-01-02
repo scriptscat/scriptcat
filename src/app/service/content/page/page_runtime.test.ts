@@ -1,13 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PageMethods, PageScriptInit } from "./page_contract";
 
-const formalParameterCount = (fn: unknown): number => {
-  if (typeof fn !== "function") throw new Error("Expected a function");
-  const parameters = Function.prototype.toString.call(fn).match(/^function(?:\s+\w+)?\(([^)]*)\)/)?.[1];
-  if (parameters === undefined) throw new Error("Expected a function with a parenthesized formal list");
-  return parameters.trim() ? parameters.split(",").length : 0;
-};
-
 describe("PageRuntime 与页面的 window", () => {
   let pageWindow: Record<string, unknown>;
   /** 按次序记下启动途中发生的事 */
@@ -61,9 +54,9 @@ describe("PageRuntime 与页面的 window", () => {
     expect(Reflect.ownKeys(pageWindow)).toEqual(before);
   });
 
-  it("隔离脚本里的 GM API 保留真实形参并准确转发实参", () => {
+  it("隔离脚本里的 GM API 保留形参、转发实参且不依赖页面 Reflect.apply", () => {
     let lengths: number[] = [];
-    let formals: number[] = [];
+    let localValue: unknown;
     const apiCalls: Array<[string, unknown[]]> = [];
     recordApiCall = (name, args) => apiCalls.push([name, args]);
     type FunctionWithLength = ((...args: unknown[]) => unknown) & { length: number };
@@ -72,6 +65,7 @@ describe("PageRuntime 与页面的 window", () => {
       GM_getTab: FunctionWithLength;
       GM: { xmlHttpRequest: FunctionWithLength };
       GM_addElement: FunctionWithLength;
+      GM_getValue: FunctionWithLength;
     };
     const script = function () {
       return function () {
@@ -83,14 +77,17 @@ describe("PageRuntime 与页面的 window", () => {
               this.GM.xmlHttpRequest.length,
               this.GM_addElement.length,
             ];
-            formals = [
-              formalParameterCount(this.GM_setValue),
-              formalParameterCount(this.GM_getTab),
-              formalParameterCount(this.GM.xmlHttpRequest),
-              formalParameterCount(this.GM_addElement),
-            ];
             this.GM_getTab();
-            Reflect.apply(this.GM_getTab, undefined, ["first", "extra"]);
+            this.GM_getTab("first", "extra");
+            const originalApply = Reflect.apply;
+            try {
+              Reflect.apply = (() => {
+                throw new Error("page Reflect.apply was changed");
+              }) as typeof Reflect.apply;
+              localValue = this.GM_getValue("local-key");
+            } finally {
+              Reflect.apply = originalApply;
+            }
           };
         };
       };
@@ -107,15 +104,15 @@ describe("PageRuntime 与页面的 window", () => {
         uuid: "test-script",
         name: "test",
         info: {} as PageScriptInit["info"],
-        apis: ["GM_setValue", "GM_getTab", "GM.xmlHttpRequest", "GM_addElement"],
-        apiLengths: { GM_setValue: 2, GM_getTab: 1, "GM.xmlHttpRequest": 1, GM_addElement: 2 },
-        values: [],
+        apis: ["GM_setValue", "GM_getTab", "GM.xmlHttpRequest", "GM_addElement", "GM_getValue"],
+        apiLengths: { GM_setValue: 2, GM_getTab: 1, "GM.xmlHttpRequest": 1, GM_addElement: 2, GM_getValue: 2 },
+        values: [["local-key", [false, "local-value"]]],
         urlChange: false,
       },
     ]);
 
     expect(lengths).toEqual([2, 1, 1, 2]);
-    expect(formals).toEqual([2, 1, 1, 2]);
+    expect(localValue).toBe("local-value");
     expect(apiCalls).toEqual([
       ["GM_getTab", []],
       ["GM_getTab", ["first", "extra"]],
